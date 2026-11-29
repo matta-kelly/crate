@@ -3,6 +3,7 @@
 # A suite sets tmp (its folder) and engine before it sources this, and exits with $failed.
 : "${tmp:?a suite sets tmp}" "${engine:?a suite sets engine}"
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own; setup's rm of $tmp/* keeps it
+export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
 
 failed=0
 n=0

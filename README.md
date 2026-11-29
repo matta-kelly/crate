@@ -352,7 +352,9 @@ a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an im
   - the queue: `<bare>/crate/log.jsonl`, each check, land, postsubmit, mirror, release, cache, intake and status of that repo
   - a person: `$XDG_STATE_HOME/crate/log.jsonl` (`~/.local/state` when unset), each `up` of that user
 - the journal: on the server, each line of the queue's record is also one journal entry, `SYSLOG_IDENTIFIER=crate`,
-  the JSON line its message, so the node's log shipper carries it. A person's record stays in its file
+  the JSON line its message, so the node's log shipper carries it. A person's record stays in its file.
+  `CRATE_JOURNAL=off` keeps a server verb's record out of it: the shell suites set it, as their repos are not the
+  server's
 - the queue line: `crate apply` prints `crate: queue repo=<repo> depth=<changes> oldest=<seconds> worker=<what>` for
   each repo whose queue holds a change, so a queue that stops moving shows as a wait that grows in the server's log.
   `worker` is what apply did for it: `started`, `running` (one runs), `paused` (the machine is paused) or `error` (it

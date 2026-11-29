@@ -89,7 +89,7 @@ func dispatch(args []string) error {
 	if err := limit.CheckScale(); err != nil {
 		return err
 	}
-	record.Journal = server[flags.Arg(0)]
+	record.Journal = server[flags.Arg(0)] && os.Getenv(record.JournalEnv) != "off"
 	return run(flags.Args()[1:])
 }
 

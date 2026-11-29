@@ -6,6 +6,7 @@ set -uo pipefail
 root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")}  # the install to test: the built layout
 tmp=$(mktemp -d)
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own
+export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
 export XDG_CONFIG_HOME="$tmp/.config" # and its config: no GitHub token, so no status is posted
 unset CRATE_GITHUB_API
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t

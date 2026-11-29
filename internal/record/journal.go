@@ -7,8 +7,11 @@ import (
 
 // Journal is whether each line of the record also goes to the system journal, tagged crate, so the node's log
 // shipper carries the server's record with the rest of its logs. The server's verbs set it; a person's run leaves it
-// off.
+// off, and so does CRATE_JOURNAL=off (JournalEnv), which a test sets: its repos are not the server's.
 var Journal bool
+
+// JournalEnv names the variable that, set to off, keeps a server verb's record out of the journal.
+const JournalEnv = "CRATE_JOURNAL"
 
 // journalSocket is journald's native socket (sd_journal_send(3)); a test points it elsewhere.
 var journalSocket = "/run/systemd/journal/socket"
