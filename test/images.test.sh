@@ -51,6 +51,7 @@ publish = "$reg/o/thing"
 containerfile = "thing/Containerfile"
 inputs = ["thing"]
 point = "latest"
+test = "test \"\$(cat /note)\" = \"\$(cat thing/note)\""
 TOML
 printf 'FROM %s\nCOPY thing/note /note\nRUN echo thing > /etc/hostname\n' "$alpine" >thing/Containerfile
 echo one >thing/note
@@ -89,6 +90,13 @@ second=$(build_of "$(main_of "$tmp/repo.git")")
 if [ "$second" -gt "$first" ] && has "$second" && [ "$(digest latest)" = "$(digest "$second")" ]; then
   ok "a later change to the inputs publishes a larger build number, and latest moves to it"
 else not_ok "a later change to the inputs publishes a larger build number, and latest moves to it" "tags: $(tags); first $first, second $second"; fi
+
+# a test that fails in the build refuses the change: here the image holds one note, the tree another
+printf 'RUN echo other > /note\n' >>thing/Containerfile && git add -A && git commit -qm "feat: other note" && out=$(land)
+if grep -q "crate: not landed" <<<"$out" && grep -q "the image $reg/o/thing failed its test" <<<"$out"; then
+  ok "an image that fails its test, run inside it on the commit's tree, refuses the change"
+else not_ok "an image that fails its test, run inside it on the commit's tree, refuses the change" "$out"; fi
+git reset -q --hard HEAD~1
 
 # a recipe that fails refuses the change, which does not land
 printf 'RUN false\n' >>thing/Containerfile && git add -A && git commit -qm "feat: broken" && out=$(land)

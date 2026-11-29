@@ -314,6 +314,7 @@ publish = "ghcr.io/matta-kelly/caddy-cloudflare"   # its repository, no tag
 containerfile = "images/caddy-cloudflare/Containerfile"
 inputs = ["images/caddy-cloudflare"]               # the paths it is built from: they must hold the containerfile
 point = "latest"                                   # a tag that follows its newest build; for a reader with no pin
+test = "tests/image.sh"                            # run in each build, no network, on the commit's tree
 ```
 
 - the build: a rootless `podman build` of the commit's tree as git holds it, never a checkout. Each file has git's
@@ -322,6 +323,8 @@ point = "latest"                                   # a tag that follows its newe
   crate runs only `podman build`: no command of the repo's runs on the machine
 - the check: a run whose changes touch an image's inputs builds it, after `scripts/check.sh` passes, and keeps it on
   this machine as `localhost/crate-<repo>-image-<name>:<hash of its inputs>`. A build that fails refuses the change
+- the test: `test`, a shell command, runs in each build, with no network, at `/tmp/test`, the commit's tree: the image
+  proves what it holds from inside, and nothing of the repo's runs on the machine. A test that fails refuses the change
 - the tag: the build number of the last main that changed the inputs, the count of main's first-parent commits up to
   it. The same inputs keep the same tag, so a change elsewhere in the repo, a pin bump among them, publishes nothing:
   no loop where a pin's change rebuilds what it pins. A later change to the inputs has a larger number, so an update bot

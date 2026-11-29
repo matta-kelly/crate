@@ -90,6 +90,7 @@ type Image struct {
 	Containerfile string   `toml:"containerfile"` // its recipe, a path in the repo; the repo's tree is the build's context
 	Inputs        []string `toml:"inputs"`        // the paths whose files make it: only a change to one of them builds it again
 	Point         string   `toml:"point"`         // a tag that follows its newest build, for a reader that takes no pin; "" for none
+	Test          string   `toml:"test"`          // a shell command run in each build, with no network, on the commit's tree: it must pass
 }
 
 // Declaration is a crate.toml. A flat key it does not hold is empty.

@@ -117,3 +117,25 @@ func Copy(local, dest, authfile string, stderr io.Writer) error {
 
 // hashOf is the 16 hex of the sha256 of s.
 func hashOf(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:16] }
+
+// TestIn runs test in the image tag, with no network, on rev's tree at /tmp/test, as a dev image's smoke runs: the image
+// proves what it holds from inside, and nothing of the repo's runs on this machine. A test that fails is the change's
+// (fault.Own).
+func TestIn(ctx context.Context, root, rev, tag, test string, placement machine.Placement, out io.Writer) error {
+	var tree bytes.Buffer
+	if err := run(ctx, call{name: "git archive", limit: limit.Git(), dir: root, prog: "git",
+		args: []string{"-c", "tar.umask=0022", "archive", rev}}, &tree, out); err != nil {
+		return err
+	}
+	args := []string{"run", "-i", "--rm", "--network", "none", "--pull", "never"}
+	if placement != "" {
+		args = append(args, "--cgroup-parent="+string(placement))
+	}
+	script := "mkdir -p /tmp/test && tar -x -C /tmp/test && cd /tmp/test && " + test
+	args = append(args, tag, "sh", "-c", script)
+	if err := run(ctx, call{name: "the image's test", limit: limit.Smoke(), prog: "podman", args: args, stdin: &tree,
+		in: placement}, out, out); err != nil {
+		return fault.Own(err)
+	}
+	return nil
+}

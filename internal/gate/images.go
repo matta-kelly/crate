@@ -11,6 +11,7 @@ import (
 
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
+	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/ship"
 )
@@ -58,6 +59,14 @@ func (r *Repo) buildImages(ctx context.Context, dir, base string, decl declarati
 			step.End(err, img.Publish)
 			fmt.Fprintf(out, "crate: the image %s did not build: %v\n", img.Publish, err)
 			return err
+		}
+		if img.Test != "" {
+			if err := devimage.TestIn(ctx, dir, "HEAD", kept, img.Test, "", out); err != nil {
+				r.dropImage(kept)
+				step.End(err, img.Publish)
+				fmt.Fprintf(out, "crate: the image %s failed its test: %v\n", img.Publish, err)
+				return err
+			}
 		}
 		step.End(nil, img.Publish+" "+hash)
 	}
@@ -158,6 +167,12 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 		if err := devimage.BuildAt(context.Background(), r.Bare, main, img.Containerfile, kept, "", out); err != nil {
 			return fail(step, err)
 		}
+		if img.Test != "" {
+			if err := devimage.TestIn(context.Background(), r.Bare, main, kept, img.Test, "", out); err != nil {
+				r.dropImage(kept)
+				return fail(step, err)
+			}
+		}
 		step.End(nil, "built")
 	}
 	step = rec.Step(record.Push)
@@ -182,3 +197,6 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 	fmt.Fprintf(out, "crate: published %s\n", ref)
 	return nil
 }
+
+// dropImage takes a build that failed its test out of this machine's store, so no later run takes it as kept.
+func (r *Repo) dropImage(tag string) { _, _ = podman(limit.Podman(), "image", "rm", "-f", tag) }
