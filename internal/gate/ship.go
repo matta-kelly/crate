@@ -192,13 +192,13 @@ func (r *Repo) publishImage(commit string, decl declaration.Declaration, out io.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Push())
 	defer cancel()
-	pushed, err := ship.PushArtifact(ctx, files, decl.App.Publish, source, commit, when, tag, authfile)
+	pushed, err := ship.PushArtifact(ctx, files, ship.Quadlets(decl.App.Publish), source, commit, when, tag, authfile)
 	if err != nil {
-		return fail(step, fmt.Errorf("the run files' push to %s:%s: %w", ship.Artifact(decl.App.Publish), tag, err))
+		return fail(step, fmt.Errorf("the run files' push to %s:%s: %w", ship.Quadlets(decl.App.Publish).Repository, tag, err))
 	}
-	step.End(nil, ship.Artifact(decl.App.Publish)+"@"+pushed.Digest)
+	step.End(nil, ship.Quadlets(decl.App.Publish).Repository+"@"+pushed.Digest)
 
-	pin := ship.Pin(name, tag, ship.Artifact(decl.App.Publish), pushed.Digest)
+	pin := ship.Pin(name, tag, ship.Quadlets(decl.App.Publish).Repository, pushed.Digest)
 	if err := os.WriteFile(r.state("ship", "published"), []byte(commit+"\n"), 0o644); err != nil {
 		return fail(step, err)
 	}

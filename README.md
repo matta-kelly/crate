@@ -87,6 +87,7 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
   ([The merge queue](#the-merge-queue)); and, for `ship = "image"`, `[app] publish`, the repository the image ships to
   (`ghcr.io/<owner>/<name>`, no tag), and `[app] quadlets` or `deploy`, the folder of its run files ([The ship](#the-ship))
 - `[[images]]`: the images the repo publishes for a node or another repo to pin ([Declared images](#declared-images))
+- `[[artifacts]]`: the programs the repo publishes at each version, for a node to pin ([Declared artifacts](#declared-artifacts))
 
 ## The definition
 
@@ -334,6 +335,39 @@ test = "tests/image.sh"                            # run in each build, no netwo
   worker's start and `crate apply`. It logs in by the push login ([The ship](#the-ship)). Its state is in
   `<bare>/crate/images`: `published`, each `<publish>:<tag>` pushed, one a line; `run.log`, the runs' output
 
+## Declared artifacts
+
+A program a repo publishes at each version of one of its packages, as an OCI artifact, for a node to pin: a node agent,
+a CLI. A node fetches it by the OCI distribution API alone (its manifest by the pinned digest, then its layer), with no
+container engine.
+
+```toml
+ship = "source"                              # the repo has versions ([The merge queue](#the-merge-queue))
+
+[[artifacts]]
+publish = "ghcr.io/matta-kelly/monkeydo"     # its repository, no tag: each version is one
+containerfile = "release/Containerfile"      # the files of its last stage are the artifact
+package = "."                                # the package whose versions it ships; "." when left out
+```
+
+- the build: a rootless `podman build` of the commit's tree as git holds it, as for an image
+  ([Declared images](#declared-images)), with the version (`1.4.2`, no `v`) as the build argument `VERSION`, and the
+  files of its last stage written out (`--output type=local`). The recipe proves what it builds: a stage that runs the
+  program and compares what it says with `VERSION` fails the build when they differ. The last stage holds files alone,
+  usually `FROM scratch` and a `COPY --from` of the build
+- the check: a run whose changes make a version of the package (the release's rule, from the commit types) builds the
+  artifact with that version, after `scripts/check.sh` passes, and keeps it in `<bare>/crate/artifacts/kept`. A build
+  that fails refuses the change. A run that makes no version builds nothing
+- the artifact: `<publish>:<version>`, artifact type `application/vnd.<name>.v1`, one layer `<name>.tar.gz`
+  (`application/vnd.oci.image.layer.v1.tar+gzip`) with each file the same bytes for the same build (sorted names, owner
+  0, time 0, mode 0644, or 0755 for one that runs), its source the repo on GitHub, its revision the commit, its created
+  time the commit's
+- the publish: the release that tags the version starts it, from a process of its own (`crate artifacts <bare>`), also
+  started by the worker's start and `crate apply`: the kept build, else one from the tag, pushed by the push login
+  ([The ship](#the-ship)). It prints and records the pin line, `<name> <version> <publish> sha256:<manifest digest>`,
+  and says `published` ([Events](#events)). Its state is in `<bare>/crate/artifacts`: `published`, each
+  `<publish>:<version>` pushed, one a line; `run.log`, the runs' output
+
 ## Events
 
 crate says on its server what it did, so the step that follows need not wait for its timer: a file under
@@ -341,7 +375,8 @@ crate says on its server what it did, so the step that follows need not wait for
 happens, and a systemd path unit that watches it starts what follows. Nothing waits on an event, and none is needed:
 each watcher's timer still runs.
 
-- `published`: an image went to its registry, a green main's or a declared one's, so an update bot can propose it
+- `published`: an image or an artifact went to its registry, a green main's or a declared one's, so an update bot can
+  propose it
 - `mirrored-<repo>`: the repo's main went to its GitHub copy, so a node that pulls it can sync
 
 ## The record
@@ -349,7 +384,7 @@ each watcher's timer still runs.
 crate's record of what it did and how long each part took: one JSON line per step of a run, appended as the step
 ends, and a total line when the run ends. A run is one thing crate does: a check, a change's land through the queue,
 a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an image's publish), a push of dev images
-(cache), a declared image's publish (image) or a commit status (status).
+(cache), a declared image's publish (image), a declared artifact's publish (artifact) or a commit status (status).
 
 - the files
   - the queue: `<bare>/crate/log.jsonl`, each check, land, postsubmit, mirror, release, cache, intake and status of that repo

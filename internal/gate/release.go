@@ -109,41 +109,18 @@ func (r *Repo) Release(commit string, out io.Writer) {
 		fmt.Fprintf(out, "crate: %s's image publishes in the background; its pin line goes to %s and the record\n", short(main), r.state("ship", "run.log"))
 		return
 	}
-	packages := strings.Fields(decl.Packages)
-	if len(packages) == 0 {
-		packages = []string{"."}
-	}
+	packages := decl.PackageList()
 	for _, pkg := range packages {
-		prefix := pkg + "-v"
-		paths := []string{pkg}
-		if pkg == "." {
-			prefix = "v"
-			for _, other := range packages {
-				if other != "." {
-					paths = append(paths, ":(exclude)"+other)
-				}
-			}
-		}
-		last, err := r.git("describe", "--tags", "--abbrev=0", "--match", prefix+"[0-9]*", main)
+		version, last, err := r.nextVersion(main, pkg, packages)
 		if err != nil {
 			fmt.Fprintf(out, "crate: %s has no %s<version> tag to count from; set its first version on the server: %s\n",
-				pkg, prefix, r.FirstVersionCommand(prefix+"<version>"))
+				pkg, tagPrefix(pkg), r.FirstVersionCommand(tagPrefix(pkg)+"<version>"))
 			r.begin("release", "", main, nil).End(record.Fail, pkg+": no tag to count from")
 			continue
 		}
-		// A package whose files are as its last version left them is no new version, whatever its commits say: a
-		// red change and its revert ask a bump between them, and change nothing.
-		if _, err := r.git(append([]string{"diff", "--quiet", last, main, "--"}, paths...)...); err == nil {
+		if version == "" {
 			continue
 		}
-		rng := last + ".." + main
-		subjects, _ := r.git(append([]string{"log", "--format=%s", rng, "--"}, paths...)...)
-		bodies, _ := r.git(append([]string{"log", "--format=%b%x00", rng, "--"}, paths...)...)
-		bump := Bump(lines(subjects), strings.Split(bodies, "\x00"))
-		if bump == "" {
-			continue
-		}
-		version := prefix + NextVersion(strings.TrimPrefix(last, prefix), bump)
 		if _, err := r.git("tag", version, main); err != nil {
 			fmt.Fprintf(out, "crate: %v\n", err)
 			continue
@@ -151,20 +128,62 @@ func (r *Repo) Release(commit string, out io.Writer) {
 		fmt.Fprintf(out, "crate: %s is %s, after %s\n", pkg, version, last)
 		r.begin("release", "", main, nil).End(record.Pass, version)
 	}
+	if len(decl.Artifacts) > 0 {
+		if err := r.StartArtifacts(); err != nil {
+			fmt.Fprintf(out, "crate: the artifacts' publish did not start: %v; crate apply starts it again\n", err)
+		}
+	}
 	// Every version tag, so one a failed copy left behind goes with the next.
 	if !r.hasGithub() {
 		return
 	}
 	for _, pkg := range packages {
-		prefix := pkg + "-v"
-		if pkg == "." {
-			prefix = "v"
-		}
+		prefix := tagPrefix(pkg)
 		if _, err := r.git("push", "-q", "github", "refs/tags/"+prefix+"*:refs/tags/"+prefix+"*"); err != nil {
 			r.begin("release", "", main, nil).End(record.Fail, "the copy of the "+prefix+" tags to github")
 			fmt.Fprintln(out, "crate: the copy of the version tags to github failed; the next green main copies again")
 		}
 	}
+}
+
+// tagPrefix is what a package's version tags start with: v for the package at ".", <folder>-v for one in a folder.
+func tagPrefix(pkg string) string {
+	if pkg == "." {
+		return "v"
+	}
+	return pkg + "-v"
+}
+
+// nextVersion is the version tag commit makes of pkg, one of packages, with the last version tag it counts from: ""
+// when its files are as that version left them, or its commits ask no bump. An error is a package with no version tag
+// to count from. A check asks it of its run's tip, which the land makes main, so it builds what the release tags.
+func (r *Repo) nextVersion(commit, pkg string, packages []string) (version, last string, err error) {
+	prefix := tagPrefix(pkg)
+	paths := []string{pkg}
+	if pkg == "." {
+		for _, other := range packages {
+			if other != "." {
+				paths = append(paths, ":(exclude)"+other)
+			}
+		}
+	}
+	last, err = r.git("describe", "--tags", "--abbrev=0", "--match", prefix+"[0-9]*", commit)
+	if err != nil {
+		return "", "", err
+	}
+	// A package whose files are as its last version left them is no new version, whatever its commits say: a red
+	// change and its revert ask a bump between them, and change nothing.
+	if _, err := r.git(append([]string{"diff", "--quiet", last, commit, "--"}, paths...)...); err == nil {
+		return "", last, nil
+	}
+	rng := last + ".." + commit
+	subjects, _ := r.git(append([]string{"log", "--format=%s", rng, "--"}, paths...)...)
+	bodies, _ := r.git(append([]string{"log", "--format=%b%x00", rng, "--"}, paths...)...)
+	bump := Bump(lines(subjects), strings.Split(bodies, "\x00"))
+	if bump == "" {
+		return "", last, nil
+	}
+	return prefix + NextVersion(strings.TrimPrefix(last, prefix), bump), last, nil
 }
 
 func lines(s string) []string {

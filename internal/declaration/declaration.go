@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -93,22 +94,47 @@ type Image struct {
 	Test          string   `toml:"test"`          // a shell command run in each build, with no network, on the commit's tree: it must pass
 }
 
+// Artifact is one [[artifacts]]: a program the repo builds at each version of one of its packages and publishes as an
+// OCI artifact, for a node to pin (internal/gate/artifacts.go).
+type Artifact struct {
+	Publish       string `toml:"publish"`       // its repository, with no tag: each version is one
+	Containerfile string `toml:"containerfile"` // its recipe, a path in the repo: the files of its last stage are the artifact
+	Package       string `toml:"package"`       // the package whose versions it ships, one of packages; "" for "."
+}
+
+// Pkg is the package whose versions the artifact ships.
+func (a Artifact) Pkg() string {
+	if a.Package == "" {
+		return "."
+	}
+	return a.Package
+}
+
 // Declaration is a crate.toml. A flat key it does not hold is empty.
 type Declaration struct {
-	Crate             string  `toml:"crate"`
-	Image             string  `toml:"image"`
-	Timeout           string  `toml:"timeout"`
-	Ship              string  `toml:"ship"`
-	Packages          string  `toml:"packages"`
-	Postsubmit        string  `toml:"postsubmit"`
-	PostsubmitTimeout string  `toml:"postsubmit_timeout"`
-	Batch             int     `toml:"batch"`
-	Name              string  `toml:"name"`
-	Services          string  `toml:"services"`
-	Dev               Dev     `toml:"dev"`
-	Tools             Tools   `toml:"tools"`
-	App               App     `toml:"app"`
-	Images            []Image `toml:"images"`
+	Crate             string     `toml:"crate"`
+	Image             string     `toml:"image"`
+	Timeout           string     `toml:"timeout"`
+	Ship              string     `toml:"ship"`
+	Packages          string     `toml:"packages"`
+	Postsubmit        string     `toml:"postsubmit"`
+	PostsubmitTimeout string     `toml:"postsubmit_timeout"`
+	Batch             int        `toml:"batch"`
+	Name              string     `toml:"name"`
+	Services          string     `toml:"services"`
+	Dev               Dev        `toml:"dev"`
+	Tools             Tools      `toml:"tools"`
+	App               App        `toml:"app"`
+	Images            []Image    `toml:"images"`
+	Artifacts         []Artifact `toml:"artifacts"`
+}
+
+// PackageList is the package folders, "." when packages names none.
+func (d Declaration) PackageList() []string {
+	if p := strings.Fields(d.Packages); len(p) > 0 {
+		return p
+	}
+	return []string{"."}
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -129,6 +155,9 @@ func Parse(data []byte) (Declaration, error) {
 		return Declaration{}, fmt.Errorf("crate.toml: %w", err)
 	}
 	if err := checkImages(d.Images); err != nil {
+		return Declaration{}, err
+	}
+	if err := checkArtifacts(d); err != nil {
 		return Declaration{}, err
 	}
 	if d.Batch < 0 {
@@ -215,6 +244,28 @@ func checkImages(images []Image) error {
 			return fmt.Errorf("crate.toml: [[images]] %s inputs leave out its containerfile %s", img.Publish, img.Containerfile)
 		}
 		seen[img.Publish] = true
+	}
+	return nil
+}
+
+func checkArtifacts(d Declaration) error {
+	seen := map[string]bool{}
+	for _, a := range d.Artifacts {
+		switch {
+		case a.Publish == "":
+			return fmt.Errorf("crate.toml: an [[artifacts]] has no publish: its repository")
+		case strings.Contains(a.Publish[strings.LastIndex(a.Publish, "/")+1:], ":"):
+			return fmt.Errorf("crate.toml: [[artifacts]] publish %s has a tag: crate tags each version", a.Publish)
+		case seen[a.Publish]:
+			return fmt.Errorf("crate.toml: two [[artifacts]] publish %s", a.Publish)
+		case a.Containerfile == "":
+			return fmt.Errorf("crate.toml: [[artifacts]] %s has no containerfile", a.Publish)
+		case d.Ship == "" || d.ShipsImage():
+			return fmt.Errorf("crate.toml: [[artifacts]] %s ships a version, and ship = %q makes none", a.Publish, d.Ship)
+		case !slices.Contains(d.PackageList(), a.Pkg()):
+			return fmt.Errorf("crate.toml: [[artifacts]] %s ships package %s, which packages does not name", a.Publish, a.Pkg())
+		}
+		seen[a.Publish] = true
 	}
 	return nil
 }

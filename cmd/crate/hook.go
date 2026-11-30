@@ -17,6 +17,7 @@ func init() {
 	register("ship", shipVerb)
 	register("cache", cacheVerb)
 	register("images", imagesVerb)
+	register("artifacts", artifactsVerb)
 }
 
 const (
@@ -159,6 +160,22 @@ func imagesVerb(args []string) error {
 		return err
 	}
 	if err := r.Images(os.Stdout); err != nil {
+		return commandExit(1)
+	}
+	return nil
+}
+
+// artifactsVerb publishes each declared artifact of the green main not yet published (gate.Artifacts). Its output is
+// the run's; detached, it goes to <bare>/crate/artifacts/run.log.
+func artifactsVerb(args []string) error {
+	if len(args) != 1 {
+		return usagef("crate artifacts <bare repo>")
+	}
+	r, err := gate.Open(args[0])
+	if err != nil {
+		return err
+	}
+	if err := r.Artifacts(os.Stdout); err != nil {
 		return commandExit(1)
 	}
 	return nil

@@ -51,6 +51,9 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 	if err == nil {
 		err = r.buildImages(ctx, dir, rn.base, decl, rec, out)
 	}
+	if err == nil {
+		err = r.buildArtifacts(ctx, dir, rn.tip, decl, rec, out)
+	}
 	note := strings.Join(shorts(rn.shas()), " ")
 	switch {
 	case ctx.Err() != nil:

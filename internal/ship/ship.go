@@ -32,7 +32,6 @@ import (
 
 // The artifact's parts. The layer's title is the name a node saves it by, and its .tar.gz says to unpack it.
 const (
-	LayerTitle     = "quadlets.tar.gz"
 	LayerMediaType = ocispec.MediaTypeImageLayerGzip
 	SourceKey      = "org.opencontainers.image.source"
 	RevisionKey    = "org.opencontainers.image.revision"
@@ -43,12 +42,22 @@ const (
 // The commit itself is the run files' revision.
 func Tag(build int) string { return strconv.Itoa(build) }
 
-// Artifact is the repository of the run files: the image's, then -quadlets.
-func Artifact(publish string) string { return publish + "-quadlets" }
+// Target is where an artifact goes and what it is: its repository, its artifact type, and its one layer's title.
+type Target struct {
+	Repository, Type, Title string
+}
 
-// ArtifactType is the run files' artifact type, from the image's last name: application/vnd.<name>.quadlets.v1.
-func ArtifactType(publish string) string {
-	return "application/vnd." + path.Base(publish) + ".quadlets.v1"
+// Quadlets is the target of an app's run files: the image's repository, then -quadlets; the type
+// application/vnd.<name>.quadlets.v1; the layer quadlets.tar.gz.
+func Quadlets(publish string) Target {
+	return Target{publish + "-quadlets", "application/vnd." + path.Base(publish) + ".quadlets.v1", "quadlets.tar.gz"}
+}
+
+// Program is the target of a declared artifact, a program at a version: publish itself; the type
+// application/vnd.<name>.v1; the layer <name>.tar.gz.
+func Program(publish string) Target {
+	name := path.Base(publish)
+	return Target{publish, "application/vnd." + name + ".v1", name + ".tar.gz"}
 }
 
 // Source is the https URL of a GitHub remote, as the image's source names it: git@github.com:o/r.git and
@@ -72,10 +81,11 @@ func Pin(name, tag, artifact, digest string) string {
 
 var version = regexp.MustCompile(`:VERSION$`)
 
-// File is one run file: its name in the folder and its text.
+// File is one file of an artifact: its path in the artifact, its bytes, and whether it runs (mode 0755, else 0644).
 type File struct {
 	Name string
 	Data []byte
+	Exec bool
 }
 
 // Stamp puts tag in place of the :VERSION that ends each Image= line of the .container files, and each image: line of
@@ -127,7 +137,7 @@ func Definition(name string, files []File) ([]File, error) {
 }
 
 // Pack is the files as a tar.gz that is the same bytes for the same files: sorted by name, owner and group 0, mode
-// 0644, time 0, and a gzip header with no name and no time.
+// 0644 (0755 for one that runs), time 0, and a gzip header with no name and no time.
 func Pack(files []File) ([]byte, error) {
 	sorted := append([]File(nil), files...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
@@ -138,10 +148,14 @@ func Pack(files []File) ([]byte, error) {
 	}
 	tw := tar.NewWriter(zw)
 	for _, f := range sorted {
+		mode := int64(0o644)
+		if f.Exec {
+			mode = 0o755
+		}
 		hdr := &tar.Header{
 			Typeflag: tar.TypeReg,
 			Name:     f.Name,
-			Mode:     0o644,
+			Mode:     mode,
 			Size:     int64(len(f.Data)),
 			ModTime:  time.Unix(0, 0),
 			Format:   tar.FormatUSTAR,
@@ -168,12 +182,12 @@ type Pushed struct {
 	Manifest []byte
 }
 
-// Package packs the artifact in store, and tags it: one layer, the run files, titled LayerTitle; the artifact type
-// from publish; the source; the commit as its revision; and the commit's time as its created time, so the same commit
-// packs the same manifest.
-func Package(ctx context.Context, store *memory.Store, layer []byte, publish, source, revision string, created time.Time, tag string) (ocispec.Descriptor, error) {
+// Package packs the artifact in store, and tags it: one layer, the files, titled as t says; t's artifact type; the
+// source; the commit as its revision; and the commit's time as its created time, so the same commit packs the same
+// manifest.
+func Package(ctx context.Context, store *memory.Store, layer []byte, t Target, source, revision string, created time.Time, tag string) (ocispec.Descriptor, error) {
 	desc := content.NewDescriptorFromBytes(LayerMediaType, layer)
-	desc.Annotations = map[string]string{ocispec.AnnotationTitle: LayerTitle}
+	desc.Annotations = map[string]string{ocispec.AnnotationTitle: t.Title}
 	if err := store.Push(ctx, desc, bytes.NewReader(layer)); err != nil {
 		return ocispec.Descriptor{}, err
 	}
@@ -181,7 +195,7 @@ func Package(ctx context.Context, store *memory.Store, layer []byte, publish, so
 	if source != "" {
 		annotations[SourceKey] = source
 	}
-	manifest, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, ArtifactType(publish), oras.PackManifestOptions{
+	manifest, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, t.Type, oras.PackManifestOptions{
 		Layers:              []ocispec.Descriptor{desc},
 		ManifestAnnotations: annotations,
 	})
@@ -191,23 +205,23 @@ func Package(ctx context.Context, store *memory.Store, layer []byte, publish, so
 	return manifest, store.Tag(ctx, manifest, tag)
 }
 
-// PushArtifact packs the run files and pushes them to <publish>-quadlets:tag, with the login for its registry in
-// authfile (podman's auth.json, the same format as docker's config).
-func PushArtifact(ctx context.Context, files []File, publish, source, revision string, created time.Time, tag, authfile string) (Pushed, error) {
+// PushArtifact packs the files and pushes them to t's repository as tag, with the login for its registry in authfile
+// (podman's auth.json, the same format as docker's config).
+func PushArtifact(ctx context.Context, files []File, t Target, source, revision string, created time.Time, tag, authfile string) (Pushed, error) {
 	layer, err := Pack(files)
 	if err != nil {
 		return Pushed{}, err
 	}
 	store := memory.New()
-	desc, err := Package(ctx, store, layer, publish, source, revision, created, tag)
+	desc, err := Package(ctx, store, layer, t, source, revision, created, tag)
 	if err != nil {
 		return Pushed{}, err
 	}
-	repo, err := remote.NewRepository(Artifact(publish))
+	repo, err := remote.NewRepository(t.Repository)
 	if err != nil {
 		return Pushed{}, err
 	}
-	repo.PlainHTTP = Plain(publish)
+	repo.PlainHTTP = Plain(t.Repository)
 	creds, err := credentials.NewFileStore(authfile)
 	if err != nil {
 		return Pushed{}, fmt.Errorf("the push login %s: %w", authfile, err)

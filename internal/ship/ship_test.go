@@ -19,9 +19,9 @@ import (
 
 func TestStampPutsTheTagInEachImageLine(t *testing.T) {
 	files, err := Stamp([]File{
-		{"app.container", []byte("[Container]\nImage=ghcr.io/o/app:VERSION\nExec=serve\n")},
-		{"app-migrate.container", []byte("[Container]\nImage=ghcr.io/o/app:VERSION  \n")},
-		{"app.network", []byte("[Network]\n")},
+		{Name: "app.container", Data: []byte("[Container]\nImage=ghcr.io/o/app:VERSION\nExec=serve\n")},
+		{Name: "app-migrate.container", Data: []byte("[Container]\nImage=ghcr.io/o/app:VERSION  \n")},
+		{Name: "app.network", Data: []byte("[Network]\n")},
 	}, "412")
 	if err != nil {
 		t.Fatal(err)
@@ -43,8 +43,8 @@ func TestStampPutsTheTagInEachImageLine(t *testing.T) {
 
 func TestStampPutsTheTagInEachImageOfADefinition(t *testing.T) {
 	files, err := Stamp([]File{
-		{"app.yaml", []byte("spec:\n  initContainers:\n    - name: migrate\n      image: ghcr.io/o/app:VERSION\n  containers:\n    - image: ghcr.io/o/app:VERSION\n      name: app\n")},
-		{"prod.yaml", []byte("kind: ConfigMap\n")},
+		{Name: "app.yaml", Data: []byte("spec:\n  initContainers:\n    - name: migrate\n      image: ghcr.io/o/app:VERSION\n  containers:\n    - image: ghcr.io/o/app:VERSION\n      name: app\n")},
+		{Name: "prod.yaml", Data: []byte("kind: ConfigMap\n")},
 	}, "412")
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestStampPutsTheTagInEachImageOfADefinition(t *testing.T) {
 }
 
 func TestADefinitionShipsAsAKubeAndTheTwoFilesItPlays(t *testing.T) {
-	files, err := Definition("shop", []File{{"app.yaml", []byte("kind: Pod\n")}, {"prod.yaml", []byte("kind: ConfigMap\n")}})
+	files, err := Definition("shop", []File{{Name: "app.yaml", Data: []byte("kind: Pod\n")}, {Name: "prod.yaml", Data: []byte("kind: ConfigMap\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,16 +70,16 @@ func TestADefinitionShipsAsAKubeAndTheTwoFilesItPlays(t *testing.T) {
 	if kube := got["shop.kube"]; !strings.Contains(kube, "[Kube]\nYaml=shop.yaml\nConfigMap=shop.prod.yaml\n") {
 		t.Fatalf("shop.kube: %q", kube)
 	}
-	if _, err := Definition("shop", []File{{"app.yaml", nil}}); err == nil {
+	if _, err := Definition("shop", []File{{Name: "app.yaml"}}); err == nil {
 		t.Fatal("a definition with no prod.yaml: expected a refusal")
 	}
 }
 
 func TestStampRefusesAVersionLeftOver(t *testing.T) {
 	for name, files := range map[string][]File{
-		"in the middle of an image": {{"app.container", []byte("Image=ghcr.io/o/app:VERSION-x\n")}},
-		"in another key":            {{"app.container", []byte("Image=ghcr.io/o/app:VERSION\nEnvironment=V=VERSION\n")}},
-		"in a file that is no unit": {{"app.container", []byte("Image=x:VERSION\n")}, {"notes.txt", []byte("VERSION\n")}},
+		"in the middle of an image": {{Name: "app.container", Data: []byte("Image=ghcr.io/o/app:VERSION-x\n")}},
+		"in another key":            {{Name: "app.container", Data: []byte("Image=ghcr.io/o/app:VERSION\nEnvironment=V=VERSION\n")}},
+		"in a file that is no unit": {{Name: "app.container", Data: []byte("Image=x:VERSION\n")}, {Name: "notes.txt", Data: []byte("VERSION\n")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Stamp(files, "412"); err == nil || !strings.Contains(err.Error(), "still holds VERSION") {
@@ -93,12 +93,12 @@ func TestStampRefusesAVersionLeftOver(t *testing.T) {
 }
 
 func TestPackIsTheSameBytesForTheSameFiles(t *testing.T) {
-	a, err := Pack([]File{{"b.container", []byte("B")}, {"a.container", []byte("A")}})
+	a, err := Pack([]File{{Name: "b.container", Data: []byte("B")}, {Name: "a.container", Data: []byte("A")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	b, err := Pack([]File{{"a.container", []byte("A")}, {"b.container", []byte("B")}})
+	b, err := Pack([]File{{Name: "a.container", Data: []byte("A")}, {Name: "b.container", Data: []byte("B")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,19 +132,46 @@ func TestPackIsTheSameBytesForTheSameFiles(t *testing.T) {
 	}
 }
 
+// A file that runs is packed 0755, so a program unpacked on a node runs.
+func TestPackExec(t *testing.T) {
+	layer, err := Pack([]File{{Name: "x/bin/x", Data: []byte("#!/bin/sh\n"), Exec: true}, {Name: "x/VERSION", Data: []byte("1\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(layer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	modes := map[string]int64{}
+	tr := tar.NewReader(zr)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes[h.Name] = h.Mode
+	}
+	if modes["x/bin/x"] != 0o755 || modes["x/VERSION"] != 0o644 {
+		t.Fatalf("modes: %v", modes)
+	}
+}
+
 // The node's side of the contract is monkeydo's lanes/releases: fetchArtifact fetches the manifest by its pinned
 // digest as application/vnd.oci.image.manifest.v1+json, and needs one layer or more, each with a sha256 digest, saved
 // by its org.opencontainers.image.title; the unpack in releases.go opens a layer whose title ends in .tar.gz. This
 // test holds the manifest to exactly those fields, and to the rest of the shape the brief names.
 func TestTheManifestIsTheShapeMonkeydoFetches(t *testing.T) {
 	ctx := context.Background()
-	layer, err := Pack([]File{{"app.container", []byte("Image=x:1\n")}})
+	layer, err := Pack([]File{{Name: "app.container", Data: []byte("Image=x:1\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	created := time.Date(2026, 11, 18, 12, 0, 0, 0, time.FixedZone("x", -8*3600))
 	store := memory.New()
-	desc, err := Package(ctx, store, layer, "ghcr.io/o/landl-dash", "https://github.com/o/landl-dash", "0123456789abcdef", created, "1")
+	desc, err := Package(ctx, store, layer, Quadlets("ghcr.io/o/landl-dash"), "https://github.com/o/landl-dash", "0123456789abcdef", created, "1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +233,7 @@ func TestTheManifestIsTheShapeMonkeydoFetches(t *testing.T) {
 		t.Errorf("created %q", m.Annotations["org.opencontainers.image.created"])
 	}
 	// The same commit packs the same manifest.
-	again, err := Package(ctx, memory.New(), layer, "ghcr.io/o/landl-dash", "https://github.com/o/landl-dash", "0123456789abcdef", created, "1")
+	again, err := Package(ctx, memory.New(), layer, Quadlets("ghcr.io/o/landl-dash"), "https://github.com/o/landl-dash", "0123456789abcdef", created, "1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,8 +255,11 @@ func TestTheNamesAndThePin(t *testing.T) {
 	if Tag(412) != "412" {
 		t.Error(Tag(412))
 	}
-	if Artifact("ghcr.io/o/x") != "ghcr.io/o/x-quadlets" || ArtifactType("ghcr.io/o/x") != "application/vnd.x.quadlets.v1" {
-		t.Error("artifact names")
+	if q := Quadlets("ghcr.io/o/x"); q != (Target{"ghcr.io/o/x-quadlets", "application/vnd.x.quadlets.v1", "quadlets.tar.gz"}) {
+		t.Errorf("Quadlets: %+v", q)
+	}
+	if p := Program("ghcr.io/o/x"); p != (Target{"ghcr.io/o/x", "application/vnd.x.v1", "x.tar.gz"}) {
+		t.Errorf("Program: %+v", p)
 	}
 	if got := Pin("x", "412", "ghcr.io/o/x-quadlets", "sha256:ab"); got != "x 412 ghcr.io/o/x-quadlets sha256:ab" {
 		t.Error(got)

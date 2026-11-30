@@ -32,6 +32,7 @@ const (
 	App      = "app"       // the app, started until healthy, and its routes
 	Check    = "check"     // scripts/check.sh
 	Revert   = "revert"    // postsubmit's revert of a red main
+	Artifact = "artifact"  // a declared artifact, built with its version, or kept from its check
 	Push     = "push"      // an image sent to the registry: a green main's app, where [app] publish names, or a dev image
 	RunFiles = "run files" // its run files, stamped and pushed beside it
 	Point    = "point"     // the dev image's :main moved to the green main's

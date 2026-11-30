@@ -73,6 +73,30 @@ func BuildNumber(root, rev string, inputs []string) (string, error) {
 // BuildAt builds rev's tree from containerfile, a path in it, as tag in this machine's store, in placement, and the end
 // of ctx stops it. A build that fails is the change's when the build itself said no (fault.Own).
 func BuildAt(ctx context.Context, root, rev, containerfile, tag string, placement machine.Placement, out io.Writer) error {
+	return buildTree(ctx, root, rev, []string{"-f", containerfile, "-t", tag}, placement, out)
+}
+
+// ExportAt builds rev's tree from containerfile, a path in it, with VERSION=version as its build argument, and writes
+// the files of its last stage to dest, a folder that must not exist (podman build --output). The build's image is not
+// kept. The end of ctx stops it; a build that fails is the change's (fault.Own).
+func ExportAt(ctx context.Context, root, rev, containerfile, version, dest string, out io.Writer) error {
+	iid, err := os.CreateTemp("", "crate-artifact-iid-")
+	if err != nil {
+		return err
+	}
+	iid.Close()
+	defer os.Remove(iid.Name())
+	err = buildTree(ctx, root, rev, []string{"-f", containerfile, "--build-arg", "VERSION=" + version,
+		"--output", "type=local,dest=" + dest, "--iidfile", iid.Name()}, "", out)
+	if id, _ := os.ReadFile(iid.Name()); len(id) > 0 {
+		_ = run(context.Background(), call{name: "podman image rm", limit: limit.Podman(), prog: "podman",
+			args: []string{"image", "rm", "-f", strings.TrimSpace(string(id))}}, io.Discard, io.Discard)
+	}
+	return err
+}
+
+// buildTree runs podman build with args on rev's tree, as git holds it, in placement.
+func buildTree(ctx context.Context, root, rev string, args []string, placement machine.Placement, out io.Writer) error {
 	dir, err := os.MkdirTemp("", "crate-image-")
 	if err != nil {
 		return err
@@ -88,12 +112,12 @@ func BuildAt(ctx context.Context, root, rev, containerfile, tag string, placemen
 		stdin: &tree}, out, out); err != nil {
 		return err
 	}
-	args := []string{"build", "--no-hostname"}
+	full := []string{"build", "--no-hostname"}
 	if placement != "" {
-		args = append(args, "--cgroup-parent="+string(placement))
+		full = append(full, "--cgroup-parent="+string(placement))
 	}
-	args = append(args, "-f", containerfile, "-t", tag, dir)
-	if err := run(ctx, call{name: "podman build", limit: limit.Build(), dir: dir, prog: "podman", args: args, in: placement},
+	full = append(append(full, args...), dir)
+	if err := run(ctx, call{name: "podman build", limit: limit.Build(), dir: dir, prog: "podman", args: full, in: placement},
 		out, out); err != nil {
 		return fault.Own(err)
 	}
