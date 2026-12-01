@@ -211,7 +211,11 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 │   │   (runs/<n>) and a system (crate-<repo>-check-<n>) whose tools volumes hold its setup
 │   ├── a run checks up to `batch` waiting changes (4 by default), on the tip of the run ahead: so each run checks
 │   │   what main will be. A change on that tip moves it there; any other has its commits rebased onto it, its author
-│   │   kept and crate the committer. A change that does not apply leaves, with the files it conflicts on
+│   │   kept and crate the committer
+│   ├── a conflict: decided on main alone, as a merge queue reports one only on the branch's own tip
+│   │   ├── a change that does not apply on main leaves, with the files it conflicts on
+│   │   └── a change that does not apply on a change ahead of it (in its batch, or in a run ahead) waits for that
+│   │       change to land or leave, and no run starts behind it until then. Its log says so
 │   ├── the head run passes: main moves to its tip by compare-and-swap, and its changes land. Then postsubmit, when
 │   │   the repo has one; once main is green, the copy to GitHub and the release
 │   ├── a run fails: the runs behind it start again without it. Its failure counts once every run ahead has passed;
@@ -267,8 +271,10 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   ^refs/heads/renovate/major-*"`. Each `crate apply` fetches them into `refs/intake/` and enters each head the queue has
   never held, as a push to `refs/queue/<sha>` would, under the door's rules; the record says `intake`. A head enters
   once (its change's log is kept), so one that landed or was refused is not checked again, and a new push to the
-  branch is a new head. A head the door's rules keep out does not enter, and its status says why. A branch left out (a
-  major) waits for a person to land it
+  branch is a new head. A head the door's rules keep out does not enter, and its status says why. A head refused for a
+  conflict conflicts with main itself, so once that main is green and copied, the branch conflicts on GitHub too, and
+  the bot rebases it (Renovate's `rebaseWhen`, `conflicted` when it does not automerge): a new head. A branch left out
+  (a major) waits for a person to land it
 - the status: crate's verdict on a change from the intake, as a commit status named `crate` on its head on GitHub,
   which the bot's pull request shows: `pending` as it enters, then `success` (landed), `failure` (refused) or
   `error` (crate could not check it). The token: `$XDG_CONFIG_HOME/crate/github-token` (`~/.config` when unset), a

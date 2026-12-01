@@ -19,8 +19,10 @@ import (
 // top, so the runs check side by side what main will be, in order. The head run that passes moves main to its tip;
 // a run that fails is decided once every run ahead of it has passed, and the runs behind it start again without it.
 // A run that crate could not check (an error: its machine failed, not the change) decides nothing: its changes stay
-// at the front and are checked again. The machine counts its errors in a row and pauses at machine.PauseAfter, and
-// while it is paused the worker starts no run, and stops once its runs under way have ended.
+// at the front and are checked again. A change that does not apply on the run ahead of it waits for that run to land
+// or leave, and no run starts behind it until then: its conflict is decided on main. The machine counts its errors in
+// a row and pauses at machine.PauseAfter, and while it is paused the worker starts no run, and stops once its runs
+// under way have ended.
 
 // run is one check of a batch of changes, on the tree of base and those changes.
 type run struct {
@@ -31,6 +33,7 @@ type run struct {
 	cancel  context.CancelFunc
 	done    bool
 	err     error // nil when its check passed
+	holds   bool  // the change after it does not apply on its tip, so it waits for this run to land or leave
 }
 
 func (rn *run) shas() []string { return shasOf(rn.changes) }
@@ -254,7 +257,8 @@ func firstLine(err error) string {
 	return text
 }
 
-// fill starts runs on free slots while the window has room and changes wait, each on the tip of the run ahead.
+// fill starts runs on free slots while the window has room and changes wait, each on the tip of the run ahead. A
+// change that does not apply on the run ahead of it ends the fill: it and the changes behind it wait for that run.
 func (w *worker) fill(q []Entry) {
 	at := 0
 	for _, rn := range w.runs {
@@ -263,6 +267,9 @@ func (w *worker) fill(q []Entry) {
 	waiting := q[min(at, len(q)):]
 	base := w.r.main()
 	if len(w.runs) > 0 {
+		if w.runs[len(w.runs)-1].holds {
+			return
+		}
 		base = w.runs[len(w.runs)-1].tip
 	}
 	for len(waiting) > 0 && len(w.runs) < w.window {
@@ -277,30 +284,42 @@ func (w *worker) fill(q []Entry) {
 		take := waiting[:n]
 		waiting = waiting[n:]
 		dir := w.r.state("runs", strconv.Itoa(slot))
-		tip, in, out, err := w.r.build(dir, base, take)
+		onMain := len(w.runs) == 0
+		t, err := w.r.build(dir, base, onMain, take)
 		if err != nil {
 			// A checkout that git cannot use (a lock a killed run left, a folder gone half) is made again, once.
 			fmt.Fprintf(w.out, "crate: run %d's checkout is made again: %v\n", slot, err)
 			w.r.dropWorktree(dir)
-			tip, in, out, err = w.r.build(dir, base, take)
+			t, err = w.r.build(dir, base, onMain, take)
 		}
 		if err != nil {
 			w.erred(shasOf(take), fmt.Errorf("crate could not make its tree: %w", err))
 			return
 		}
-		for sha, why := range out {
+		for sha, why := range t.out {
 			for _, e := range w.take([]string{sha}) {
 				w.r.verdict(e, "", why)
 			}
 		}
-		if len(in) == 0 {
+		if t.wait != "" {
+			appendTo(w.r.entryLog(t.wait), "crate: "+t.why)
+		}
+		if len(t.in) == 0 {
+			if t.wait != "" {
+				// build waits only behind a change ahead, so with none in its tree, a run is ahead.
+				w.runs[len(w.runs)-1].holds = true
+				return
+			}
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		rn := &run{slot: slot, changes: in, base: base, tip: tip, cancel: cancel}
+		rn := &run{slot: slot, changes: t.in, base: base, tip: t.tip, cancel: cancel, holds: t.wait != ""}
 		w.busy[slot] = true
 		w.runs = append(w.runs, rn)
-		base = tip
+		if rn.holds {
+			waiting = nil
+		}
+		base = t.tip
 		go func() {
 			err := w.check(ctx, rn)
 			if ctx.Err() != nil {

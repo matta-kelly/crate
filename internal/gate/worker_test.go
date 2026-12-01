@@ -286,7 +286,8 @@ func TestAJumpLandsFirst(t *testing.T) {
 	f.empty()
 }
 
-// A change that does not apply on the changes ahead of it leaves the queue, and its verdict names the file.
+// A change that does not apply on main leaves the queue, and its verdict names the file. Behind a change that lands,
+// it waits for that change, and then does not apply on the new main.
 func TestAChangeThatDoesNotApplyLeaves(t *testing.T) {
 	f := newFixture(t, "batch = 1\n")
 	f.change("a", map[string]string{"file": "a\n"})
@@ -297,6 +298,48 @@ func TestAChangeThatDoesNotApplyLeaves(t *testing.T) {
 	}
 	if v := f.verdict(b); !strings.HasPrefix(v, notLandedPrefix) || !strings.Contains(v, "file") {
 		t.Errorf("b: %q", v)
+	}
+	f.empty()
+}
+
+// A change that does not apply on a change ahead of it in its batch waits for that change. The change ahead fails and
+// leaves, so the change that waited applies on main, and lands.
+func TestAConflictInABatchWaitsForTheChangeAhead(t *testing.T) {
+	f := newFixture(t, "batch = 4\n")
+	a := f.change("a", map[string]string{"file": "a\n", "red": "x\n"})
+	b := f.change("b", map[string]string{"file": "b\n"})
+	f.work(1)
+	if got := f.landed(); got != "b" {
+		t.Errorf("main: expected b, got %q", got)
+	}
+	if !strings.HasPrefix(f.verdict(a), notLandedPrefix) {
+		t.Errorf("a: %q", f.verdict(a))
+	}
+	if !strings.HasPrefix(f.verdict(b), landedPrefix) {
+		t.Errorf("b: %q", f.verdict(b))
+	}
+	log, _ := os.ReadFile(f.repo.entryLog(b))
+	if !strings.Contains(string(log), "it does not apply on the changes ahead of it (file); it waits for them") {
+		t.Errorf("expected b's log to say it waits, got:\n%s", log)
+	}
+	f.empty()
+}
+
+// A change that does not apply on the run ahead of it waits for that run. The run fails and its change leaves, so the
+// change that waited applies on main, and lands.
+func TestAConflictWithARunAheadWaitsForIt(t *testing.T) {
+	f := newFixture(t, "batch = 1\n")
+	a := f.change("a", map[string]string{"file": "a\n", "red": "x\n", "slow": "x\n"})
+	b := f.change("b", map[string]string{"file": "b\n"})
+	f.work(2)
+	if got := f.landed(); got != "b" {
+		t.Errorf("main: expected b, got %q", got)
+	}
+	if !strings.HasPrefix(f.verdict(a), notLandedPrefix) {
+		t.Errorf("a: %q", f.verdict(a))
+	}
+	if !strings.HasPrefix(f.verdict(b), landedPrefix) {
+		t.Errorf("b: %q", f.verdict(b))
 	}
 	f.empty()
 }

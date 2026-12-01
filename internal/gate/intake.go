@@ -14,11 +14,13 @@ import (
 // to it, and lands only as its check says. crate apply fetches the branches the server's INTAKE names (git refspec
 // sources under refs/heads/, and ^ ones left out) into refs/intake/, and enters each head the queue has never held. A
 // head enters once: its change's log in queue/ is kept, so a head that landed or was refused is not checked again,
-// and a new push to the branch is a new head. The door's rules hold: the head shares history with main, and is not on
-// main already. The copy to GitHub moves only main, so it never touches the bot's branches. crate's commit status on
-// the head tells the bot and its pull request what became of it: pending as it enters, then its verdict. Each apply
-// makes each head on the branches show it, so a post that failed, or a verdict given before crate posted statuses,
-// is shown all the same. A head the door's rules keep out shows why: on main already, or no history with main.
+// and a new push to the branch is a new head. A head is refused for a conflict only with main itself, so the branch
+// conflicts with GitHub's main once that main is copied, and the bot rebases it to a new head. The door's rules hold:
+// the head shares history with main, and is not on main already. The copy to GitHub moves only main, so it never
+// touches the bot's branches. crate's commit status on the head tells the bot and its pull request what became of it:
+// pending as it enters, then its verdict. Each apply makes each head on the branches show it, so a post that failed,
+// or a verdict given before crate posted statuses, is shown all the same. A head the door's rules keep out shows why:
+// on main already, or no history with main.
 
 // IntakeSpecs is the fetch's refspecs for patterns: refs/heads/<name> fetched to refs/intake/<name>, a ^ one as is.
 func IntakeSpecs(patterns []string) ([]string, error) {
