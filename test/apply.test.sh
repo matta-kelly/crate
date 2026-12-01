@@ -6,6 +6,7 @@ root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")}  # the install
 tmp=$(mktemp -d)
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own
 export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
+export CRATE_EVENTS="$tmp/.events" # nor its events: a watcher of the real ones would start on a test's publish
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 trap 'rm -rf "$tmp"' EXIT
 failed=0

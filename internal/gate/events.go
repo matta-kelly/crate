@@ -20,8 +20,14 @@ const (
 	eventMirrored  = "mirrored-"
 )
 
-// EventsDir is the folder of crate's events.
+// EventsEnv names another folder for the events, for a test, whose events no watcher may see.
+const EventsEnv = "CRATE_EVENTS"
+
+// EventsDir is the folder of crate's events: $CRATE_EVENTS when set, else under the runtime folder.
 func EventsDir() string {
+	if dir := os.Getenv(EventsEnv); dir != "" {
+		return dir
+	}
 	runtime := os.Getenv("XDG_RUNTIME_DIR")
 	if runtime == "" {
 		runtime = "/run/user/" + strconv.Itoa(os.Getuid())

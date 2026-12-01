@@ -213,7 +213,7 @@ func (r *rel) env() []string {
 	return append(os.Environ(),
 		"PATH="+r.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"T="+r.dir, "HOME="+filepath.Join(r.dir, "home"), "TMPDIR="+filepath.Join(r.dir, "tmp"),
-		"GIT_TERMINAL_PROMPT=0")
+		"GIT_TERMINAL_PROMPT=0", "CRATE_RELEASE_ARTIFACT=off", "CRATE_EVENTS="+filepath.Join(r.dir, "events"))
 }
 
 func (r *rel) just_(env []string, args ...string) outcome {

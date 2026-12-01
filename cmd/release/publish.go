@@ -85,6 +85,10 @@ func publish(v version, dryRun bool) error {
 	if err != nil {
 		return err
 	}
+	if pin == "" {
+		fmt.Printf("release: %s, and %s points at it (no artifact: CRATE_RELEASE_ARTIFACT=off)\n", v.tag, v.major)
+		return nil
+	}
 	// the server's update bot watches this event, so it proposes the pin at once, not at its next pass
 	gate.Event("crate", gate.EventPublished, commit)
 	fmt.Printf("release: %s, and %s points at it; a node pins it as:\n%s\n", v.tag, v.major, pin)

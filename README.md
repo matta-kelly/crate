@@ -386,6 +386,7 @@ each watcher's timer still runs.
 - `published`: an image or an artifact went to its registry, a green main's or a declared one's, so an update bot can
   propose it
 - `mirrored-<repo>`: the repo's main went to its GitHub copy, so a node that pulls it can sync
+- the folder: `$CRATE_EVENTS` when set, so a test's runs reach no watcher
 
 ## The record
 
@@ -400,7 +401,7 @@ a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an im
 - the journal: on the server, each line of the queue's record is also one journal entry, `SYSLOG_IDENTIFIER=crate`,
   the JSON line its message, so the node's log shipper carries it. A person's record stays in its file.
   `CRATE_JOURNAL=off` keeps a server verb's record out of it: the shell suites set it, as their repos are not the
-  server's
+  server's. For the same reason they set `CRATE_EVENTS`, a folder of their own for the events ([Events](#events))
 - the queue line: `crate apply` prints `crate: queue repo=<repo> depth=<changes> oldest=<seconds> worker=<what>` for
   each repo whose queue holds a change, so a queue that stops moving shows as a wait that grows in the server's log.
   `worker` is what apply did for it: `started`, `running` (one runs), `paused` (the machine is paused) or `error` (it
@@ -443,7 +444,8 @@ podman against the built install (`just build`, in `dist/crate`).
   (`bin/crate`, `hooks/`, `VERSION`, `COMMIT`) on the release, push the same files as the OCI artifact
   `ghcr.io/matta-kelly/crate:<version>` ([Declared artifacts](#declared-artifacts)) with the operator's GitHub login
   (`gh auth token`, with `write:packages`), print its pin line, and say `published` ([Events](#events)) in the
-  operator's own events folder. The release reaches each machine:
+  operator's own events folder. `CRATE_RELEASE_ARTIFACT=off` pushes no artifact: the release's own tests set it. The
+  release reaches each machine:
   - the laptop: at the major tag. chezmoi takes it within a day, or at once with `chezmoi apply --refresh-externals`
   - monkeybusiness: at the version and manifest digest that dazoo's `nodes/mutable/monkeybusiness/releases` pins.
     The event starts the server's update bot, whose pull request crate lands, and dazoo-sync moves

@@ -123,12 +123,17 @@ func putAsset(tag, path, notes string) error {
 }
 
 // Artifact is the repository a release also goes to, as an OCI artifact: the server takes crate from it, by the pin
-// in dazoo that Renovate moves.
+// in dazoo that Renovate moves. CRATE_RELEASE_ARTIFACT=off pushes none, for the tests of the release, which stand in
+// for GitHub and have no registry.
 const Artifact = "ghcr.io/matta-kelly/crate"
 
 // pushArtifact pushes the files as Artifact:<version>, one tar.gz layer, crate.tar.gz, as crate's [[artifacts]] are
-// pushed, with the operator's GitHub login (gh auth token, which needs write:packages), and gives the pin line.
+// pushed, with the operator's GitHub login (gh auth token, which needs write:packages), and gives the pin line: ""
+// when CRATE_RELEASE_ARTIFACT=off.
 func pushArtifact(v version, commit string, files []ship.File) (string, error) {
+	if os.Getenv("CRATE_RELEASE_ARTIFACT") == "off" {
+		return "", nil
+	}
 	token, err := run(call{name: "gh auth token", limit: limit.Git(), prog: "gh", args: []string{"auth", "token"}})
 	if err != nil {
 		return "", err

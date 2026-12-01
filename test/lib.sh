@@ -4,6 +4,7 @@
 : "${tmp:?a suite sets tmp}" "${engine:?a suite sets engine}"
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own; setup's rm of $tmp/* keeps it
 export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
+export CRATE_EVENTS="$tmp/.events" # nor their events: a watcher of the real ones would start on a test's publish
 
 failed=0
 n=0
