@@ -16,7 +16,7 @@ const runUsage = "crate [-C <path>] run [-e <NAME>]... [--] <argv...>"
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// runVerb runs argv in the tools member. Each -e NAME passes the host's NAME by its name alone, so a secret's value is
+// runVerb runs argv in the tools member, after [tools] fetch. Each -e NAME passes the host's NAME by its name alone, so a secret's value is
 // never in argv, where ps shows it. A NAME the host has not set is refused, named.
 func runVerb(args []string) error {
 	var env []string
@@ -58,6 +58,10 @@ func runVerb(args []string) error {
 		if err := s.Up(ctx); err != nil {
 			return err
 		}
+	}
+	// what the check reads from a private registry, fetched as the merge queue's check fetches it, so a run is that check
+	if err := s.Fetch(context.Background(), os.Stderr); err != nil {
+		return err
 	}
 	code, err := s.Run(context.Background(), args, env, os.Stdin, os.Stdout, os.Stderr)
 	if err != nil {

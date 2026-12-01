@@ -10,6 +10,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +49,7 @@ type worldOpts struct {
 	Slice      string            // the recorder's placement
 	Keep       []string
 	BadVolumes bool              // [tools] volumes is a string, not a list
+	Fetch      string            // [tools] fetch
 	NoDevImage bool              // leave the dev image off the machine, so Image pulls and builds
 	App        string            // the [app] table, or "" for none
 	AppFiles   map[string]string // files the app needs, by path in the checkout
@@ -97,6 +101,9 @@ func newWorld(t *testing.T, o worldOpts) *world {
 			volumes = `"node_modules"`
 		}
 		tools = fmt.Sprintf("[tools]\n%s\nvolumes = %s\n", setupLine, volumes)
+		if o.Fetch != "" {
+			tools += "fetch = " + strconv.Quote(o.Fetch) + "\n"
+		}
 		if len(o.ToolsEnv) > 0 {
 			tools += "[tools.env]\n"
 			for key, value := range o.ToolsEnv {
@@ -382,6 +389,52 @@ func TestNoToolsStillGetsNodeModulesAndToolsEnvReachesTheMember(t *testing.T) {
 			t.Errorf("the tools env: expected yes, got %q", got)
 		}
 	})
+}
+
+// [tools] fetch runs in the tools member, crate fetches what it prints outside it, and the member reads the layout
+// read-only by CRATE_FETCHED. Remove takes the layout away with the system.
+func TestFetchPutsWhatTheCheckReadsInCrateFetched(t *testing.T) {
+	t.Parallel()
+	body := "a release"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, body) }))
+	defer srv.Close()
+	h := sha256.Sum256([]byte(body))
+	hexed := hex.EncodeToString(h[:])
+	w := newWorld(t, worldOpts{Kind: system.Check, Fetch: "echo " + srv.URL + "/r.tar.gz sha256:" + hexed})
+	w.up()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := w.sys.Fetch(ctx, &w.out); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if got := w.mustRun("sh", "-c", `cat "$CRATE_FETCHED/blobs/sha256/`+hexed+`"`); got != body {
+		t.Errorf("the fetched release inside: expected %q, got %q", body, got)
+	}
+	if res := w.run("sh", "-c", `touch "$CRATE_FETCHED/x"`); res.code == 0 {
+		t.Errorf("the layout inside: expected it read-only, but a write passed")
+	}
+	if err := w.sys.Remove(nil); err != nil {
+		t.Fatal(err)
+	}
+	if left := w.leftovers(); len(left) > 0 {
+		t.Errorf("after Remove: expected nothing left, found %q", left)
+	}
+}
+
+// A fetch command that fails, or prints a line that is not a source and a digest, fails the fetch and names the key.
+func TestAFetchThatFailsIsRefusedAndNamesTheKey(t *testing.T) {
+	t.Parallel()
+	for name, command := range map[string]string{"exits non-zero": "exit 3", "a bad line": "echo not-a-pin"} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, worldOpts{Kind: system.Check, Fetch: command})
+			w.up()
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			if err := w.sys.Fetch(ctx, &w.out); err == nil || !strings.Contains(err.Error(), "fetch") {
+				t.Errorf("expected an error that names [tools] fetch, got %v", err)
+			}
+		})
+	}
 }
 
 // --- its own services ---

@@ -126,7 +126,10 @@ func (s *System) prime(ctx context.Context, decl declaration.Declaration, folder
 			return err
 		}
 	}
-	spec := s.toolsSpec(decl, folders)
+	spec, err := s.toolsSpec(decl, folders)
+	if err != nil {
+		return err
+	}
 	spec.Name = s.spec.Name + "-prime"
 	spec.Aliases = nil
 	spec.Once = true

@@ -149,6 +149,12 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		}
 		return refuse(err)
 	}
+	if err := s.Fetch(ctx, out); err != nil {
+		if ctx.Err() != nil {
+			return stopped()
+		}
+		return refuse(err)
+	}
 	if info, err := os.Stat(filepath.Join(dir, "scripts", "check.sh")); err != nil || info.Mode().Perm()&0o111 == 0 {
 		return refuse(fault.Change(errors.New("scripts/check.sh is missing, or not executable")))
 	}

@@ -20,11 +20,13 @@ type Dev struct {
 	Inputs        []string `toml:"inputs"`
 }
 
-// Tools is the [tools] table: the tools member's env, the checkout's volumes, and the setup that runs in it.
+// Tools is the [tools] table: the tools member's env, the checkout's volumes, the setup that runs in it, and fetch, the
+// command that prints what a check reads from a private registry, for crate to fetch before it runs.
 type Tools struct {
 	Env     map[string]string `toml:"env"`
 	Volumes any               `toml:"volumes"`
 	Setup   string            `toml:"setup"`
+	Fetch   string            `toml:"fetch"`
 }
 
 // Folders is [tools] volumes as the checkout's folders. An absent key is no folders, and the caller's

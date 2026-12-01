@@ -52,6 +52,7 @@ services = ".crate/pod.yaml"    # the services file, or no services
 setup = "pnpm install --frozen-lockfile"   # run once when the tools member is made; a check's, once per key
 volumes = ["node_modules", ".next"]        # checkout folders kept in volumes; ["node_modules"] when absent
 env = { POSTGRES_HOST = "postgres" }
+fetch = "checks/pins"                      # prints what the check reads from a private registry: source and digest
 
 [app]
 command = "pnpm dev"                       # the dev server
@@ -70,6 +71,13 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
 
 - services: Pod documents, each named `WORKSPACE-<service>`. `WORKSPACE` becomes the workspace's name, and each pod
   joins the network as `<service>`. No `resources` limits. A volume is `<name>-<key>`
+- fetch: a command, run in the tools member from the checkout with no login, that prints what the check reads from a
+  private registry, one line each: its source and its digest (`sha256:<hex>`). The source is an OCI repository,
+  fetched by the digest with all it refers to, or an https URL, a file. Before the check, and before each `crate run`,
+  crate fetches each line with the account's own registry login (where podman keeps it: `REGISTRY_AUTH_FILE`, else
+  `$XDG_RUNTIME_DIR/containers/auth.json`, else `~/.config/containers/auth.json`) into an OCI image layout, each blob
+  proved by its digest. The tools member reads it read-only at `/run/crate/fetched`, which `CRATE_FETCHED` names, and
+  never sees the login, so code in a change never holds a credential
 - the tools member's volumes: `<name>-<folder>`, the folder's leading dots taken away and each other character not
   `a-z` or `0-9` made `-`
 - needs: the shape of the app's binding. The image and the declaration are the same everywhere; each place gives

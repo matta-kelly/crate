@@ -15,6 +15,7 @@ import (
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/fetch"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
@@ -382,6 +383,9 @@ func (s *System) remove(keep []string, release bool) error {
 			return fmt.Errorf("down: the network %s is still there: %w", s.spec.Name, err)
 		}
 	}
+	if err := os.RemoveAll(s.fetchedDir()); err != nil {
+		return fmt.Errorf("down: the fetched layout is still there: %w", err)
+	}
 	// Its members are gone, so its own slice goes too.
 	if err := s.m.Unplace(s.spec.Kind, s.spec.Name); err != nil {
 		return fmt.Errorf("down: the slice of %s is still there: %w", s.spec.Name, err)
@@ -426,8 +430,9 @@ func (s *System) play(ctx context.Context, services []Service, remake bool) erro
 	return nil
 }
 
-// toolsSpec is the tools member's spec: the preset, the caller's mounts read-only, and its env.
-func (s *System) toolsSpec(decl declaration.Declaration, folders []string) member.Spec {
+// toolsSpec is the tools member's spec: the preset, the caller's mounts read-only, and its env. With [tools] fetch,
+// the system's fetched layout too, read-only at fetch.Path, which CRATE_FETCHED names.
+func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (member.Spec, error) {
 	spec := member.Tools(member.ToolsOptions{
 		System:  s.spec.Name,
 		Root:    s.spec.Checkout,
@@ -438,14 +443,25 @@ func (s *System) toolsSpec(decl declaration.Declaration, folders []string) membe
 	for _, mount := range s.spec.Mounts {
 		spec.Mounts = append(spec.Mounts, member.Mount{Source: mount.Path, Target: mount.Path, ReadOnly: true})
 	}
+	if decl.Tools.Fetch != "" {
+		dir := s.fetchedDir()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return member.Spec{}, err
+		}
+		spec.Mounts = append(spec.Mounts, member.Mount{Source: dir, Target: fetch.Path, ReadOnly: true})
+		spec.Env = append(spec.Env, "CRATE_FETCHED="+fetch.Path)
+	}
 	spec.Env = append(spec.Env, s.spec.Env...)
-	return spec
+	return spec, nil
 }
 
 // tools makes or starts the tools member and says whether it is new, so setup runs once. With overlay, its volumes
 // are the kept ones as overlays (warm.go).
 func (s *System) tools(ctx context.Context, decl declaration.Declaration, folders []string, overlay bool) (bool, error) {
-	spec := s.toolsSpec(decl, folders)
+	spec, err := s.toolsSpec(decl, folders)
+	if err != nil {
+		return false, err
+	}
 	if url := s.appURL(decl.App); url != "" {
 		spec.Env = append(spec.Env, "CRATE_APP_URL="+url)
 	}
