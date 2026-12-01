@@ -439,12 +439,15 @@ crate stays outside the queue it ships, so a broken hook never blocks its own fi
 `just check` passes: `go vet`, `go test ./...`, shellcheck, then the queue's tests in `test/`, run on real git and
 podman against the built install (`just build`, in `dist/crate`).
 
-- `just release <major.minor.patch>`: check, tag, move the major tag (`v3`), and put `crate-linux-amd64.tar.gz`
-  (`bin/crate`, `hooks/`, `VERSION`, `COMMIT`) on the release. The release reaches each machine:
-  - the laptop and GitHub's workflows: at the major tag. chezmoi takes it within a day, or at once with
-    `chezmoi apply --refresh-externals`
-  - monkeybusiness: at the version and sha256 that dazoo's `nodes/mutable/monkeybusiness/releases` pins. Each release
-    lands its line there the same day, and dazoo-sync moves `/usr/local/lib/crate/current` on its next tick
+- `just release <major.minor.patch>`: check, tag, move the major tag (`v3`), put `crate-linux-amd64.tar.gz`
+  (`bin/crate`, `hooks/`, `VERSION`, `COMMIT`) on the release, push the same files as the OCI artifact
+  `ghcr.io/matta-kelly/crate:<version>` ([Declared artifacts](#declared-artifacts)) with the operator's GitHub login
+  (`gh auth token`, with `write:packages`), print its pin line, and say `published` ([Events](#events)) in the
+  operator's own events folder. The release reaches each machine:
+  - the laptop: at the major tag. chezmoi takes it within a day, or at once with `chezmoi apply --refresh-externals`
+  - monkeybusiness: at the version and manifest digest that dazoo's `nodes/mutable/monkeybusiness/releases` pins.
+    The event starts the server's update bot, whose pull request crate lands, and dazoo-sync moves
+    `/usr/local/lib/crate/current` on its next tick
 - `just rollback <major.minor.patch>`: move the major tag back
 - every call has a limit, in `internal/limit`. `CRATE_LIMIT_SCALE` divides them all, never below 1 s, for tests
 - every call runs by one runner, `internal/process`: in a process group of its own, so at its limit, or when its

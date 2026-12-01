@@ -5,11 +5,12 @@ import (
 	"os"
 	"strings"
 
+	"github.com/matta-kelly/crate/internal/gate"
 	"github.com/matta-kelly/crate/internal/limit"
 )
 
 // publish: from a clean main equal to GitHub's, run crate's check, tag v<version>, move the major tag to it,
-// and put the asset on the releases of both. A run that failed goes on from the step that failed: a tag at this
+// put the asset on the releases of both, push the same files as the OCI artifact a server pins, and say published. A run that failed goes on from the step that failed: a tag at this
 // commit is kept (its check passed), and a release already made gets its asset replaced.
 // A dry run builds the asset and does nothing else.
 func publish(v version, dryRun bool) error {
@@ -25,7 +26,11 @@ func publish(v version, dryRun bool) error {
 		return err
 	}
 	if dryRun {
-		path, err := buildAsset(root, v, commit)
+		files, err := assetFiles(root, v, commit)
+		if err != nil {
+			return err
+		}
+		path, err := buildAsset(root, files)
 		if err == nil {
 			fmt.Println(path)
 		}
@@ -62,7 +67,11 @@ func publish(v version, dryRun bool) error {
 	if _, err := git("push", "-q", "-f", "origin", v.major); err != nil {
 		return err
 	}
-	path, err := buildAsset(root, v, commit)
+	files, err := assetFiles(root, v, commit)
+	if err != nil {
+		return err
+	}
+	path, err := buildAsset(root, files)
 	if err != nil {
 		return err
 	}
@@ -72,7 +81,13 @@ func publish(v version, dryRun bool) error {
 	if err := putAsset(v.major, path, "crate "+v.major+": the latest "+v.major+" version"); err != nil {
 		return err
 	}
-	fmt.Printf("release: %s, and %s points at it\n", v.tag, v.major)
+	pin, err := pushArtifact(v, commit, files)
+	if err != nil {
+		return err
+	}
+	// the server's update bot watches this event, so it proposes the pin at once, not at its next pass
+	gate.Event("crate", gate.EventPublished, commit)
+	fmt.Printf("release: %s, and %s points at it; a node pins it as:\n%s\n", v.tag, v.major, pin)
 	return nil
 }
 

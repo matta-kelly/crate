@@ -4,24 +4,29 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"oras.land/oras-go/v2/registry/remote/auth"
 
 	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/ship"
 )
 
 const assetName = "crate-linux-amd64.tar.gz"
 
-// buildAsset puts the asset in dist/ at the root of the repo: bin/crate (a static binary that says its version
-// and commit), hooks/ (the git hooks, which run that binary), VERSION and COMMIT, at the root of the archive with no
-// folder before them. It gives the path.
-func buildAsset(root string, v version, commit string) (string, error) {
+// assetFiles are the release's files: bin/crate (a static binary that says its version and commit), hooks/ (the git
+// hooks, which run that binary), VERSION and COMMIT, with no folder before them. The asset and the artifact hold the
+// same files.
+func assetFiles(root string, v version, commit string) ([]ship.File, error) {
 	scratch, err := os.MkdirTemp("", "crate-build-")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer os.RemoveAll(scratch)
 	binary := filepath.Join(scratch, "crate")
@@ -30,20 +35,27 @@ func buildAsset(root string, v version, commit string) (string, error) {
 		args: []string{"build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s", v.number, commit),
 			"-o", binary, "./cmd/crate"}})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	body, err := os.ReadFile(binary)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	pre, err := os.ReadFile(filepath.Join(root, "hooks", "pre-receive"))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	post, err := os.ReadFile(filepath.Join(root, "hooks", "post-receive"))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
+	return []ship.File{{Name: "bin/crate", Data: body, Exec: true}, {Name: "hooks/pre-receive", Data: pre, Exec: true},
+		{Name: "hooks/post-receive", Data: post, Exec: true}, {Name: "VERSION", Data: []byte(v.number + "\n")},
+		{Name: "COMMIT", Data: []byte(commit + "\n")}}, nil
+}
+
+// buildAsset puts the asset, the files as a tar.gz, in dist/ at the root of the repo, and gives its path.
+func buildAsset(root string, files []ship.File) (string, error) {
 	dist := filepath.Join(root, "dist")
 	if err := os.MkdirAll(dist, 0o755); err != nil {
 		return "", err
@@ -52,15 +64,15 @@ func buildAsset(root string, v version, commit string) (string, error) {
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
-	for _, f := range []struct {
-		name string
-		body []byte
-		mode int64
-	}{{"bin/crate", body, 0o755}, {"hooks/pre-receive", pre, 0o755}, {"hooks/post-receive", post, 0o755}, {"VERSION", []byte(v.number + "\n"), 0o644}, {"COMMIT", []byte(commit + "\n"), 0o644}} {
-		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: f.mode, Size: int64(len(f.body))}); err != nil {
+	for _, f := range files {
+		mode := int64(0o644)
+		if f.Exec {
+			mode = 0o755
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: f.Name, Mode: mode, Size: int64(len(f.Data))}); err != nil {
 			return "", err
 		}
-		if _, err := tw.Write(f.body); err != nil {
+		if _, err := tw.Write(f.Data); err != nil {
 			return "", err
 		}
 	}
@@ -108,4 +120,35 @@ func putAsset(tag, path, notes string) error {
 	}
 	_, err := release("create", tag, "--verify-tag", "--title", tag, "--notes", notes, path)
 	return err
+}
+
+// Artifact is the repository a release also goes to, as an OCI artifact: the server takes crate from it, by the pin
+// in dazoo that Renovate moves.
+const Artifact = "ghcr.io/matta-kelly/crate"
+
+// pushArtifact pushes the files as Artifact:<version>, one tar.gz layer, crate.tar.gz, as crate's [[artifacts]] are
+// pushed, with the operator's GitHub login (gh auth token, which needs write:packages), and gives the pin line.
+func pushArtifact(v version, commit string, files []ship.File) (string, error) {
+	token, err := run(call{name: "gh auth token", limit: limit.Git(), prog: "gh", args: []string{"auth", "token"}})
+	if err != nil {
+		return "", err
+	}
+	when, err := git("show", "-s", "--format=%cI", commit)
+	if err != nil {
+		return "", err
+	}
+	created, err := time.Parse(time.RFC3339, when)
+	if err != nil {
+		return "", err
+	}
+	host, _, _ := strings.Cut(Artifact, "/")
+	cred := auth.StaticCredential(host, auth.Credential{Username: "x-access-token", Password: strings.TrimSpace(token)})
+	ctx, cancel := context.WithTimeout(context.Background(), limit.Push())
+	defer cancel()
+	pushed, err := ship.PushArtifactAs(ctx, files, ship.Program(Artifact), "https://github.com/matta-kelly/crate", commit,
+		created, v.number, cred)
+	if err != nil {
+		return "", fmt.Errorf("the push to %s:%s: %w (the login needs write:packages: gh auth refresh -s write:packages)", Artifact, v.number, err)
+	}
+	return ship.Pin("crate", v.number, Artifact, pushed.Digest), nil
 }

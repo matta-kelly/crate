@@ -208,6 +208,15 @@ func Package(ctx context.Context, store *memory.Store, layer []byte, t Target, s
 // PushArtifact packs the files and pushes them to t's repository as tag, with the login for its registry in authfile
 // (podman's auth.json, the same format as docker's config).
 func PushArtifact(ctx context.Context, files []File, t Target, source, revision string, created time.Time, tag, authfile string) (Pushed, error) {
+	creds, err := credentials.NewFileStore(authfile)
+	if err != nil {
+		return Pushed{}, fmt.Errorf("the push login %s: %w", authfile, err)
+	}
+	return PushArtifactAs(ctx, files, t, source, revision, created, tag, credentials.Credential(creds))
+}
+
+// PushArtifactAs is PushArtifact with the login cred gives, for a caller that holds no auth file.
+func PushArtifactAs(ctx context.Context, files []File, t Target, source, revision string, created time.Time, tag string, cred auth.CredentialFunc) (Pushed, error) {
 	layer, err := Pack(files)
 	if err != nil {
 		return Pushed{}, err
@@ -222,11 +231,7 @@ func PushArtifact(ctx context.Context, files []File, t Target, source, revision 
 		return Pushed{}, err
 	}
 	repo.PlainHTTP = Plain(t.Repository)
-	creds, err := credentials.NewFileStore(authfile)
-	if err != nil {
-		return Pushed{}, fmt.Errorf("the push login %s: %w", authfile, err)
-	}
-	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache(), Credential: credentials.Credential(creds)}
+	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache(), Credential: cred}
 	if _, err := oras.Copy(ctx, store, tag, repo, tag, oras.DefaultCopyOptions); err != nil {
 		return Pushed{}, err
 	}
