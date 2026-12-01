@@ -267,16 +267,22 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   ^refs/heads/renovate/major-*"`. Each `crate apply` fetches them into `refs/intake/` and enters each head the queue has
   never held, as a push to `refs/queue/<sha>` would, under the door's rules; the record says `intake`. A head enters
   once (its change's log is kept), so one that landed or was refused is not checked again, and a new push to the
-  branch is a new head. A branch left out (a major) waits for a person to land it
+  branch is a new head. A head the door's rules keep out does not enter, and its status says why. A branch left out (a
+  major) waits for a person to land it
 - the status: crate's verdict on a change from the intake, as a commit status named `crate` on its head on GitHub,
   which the bot's pull request shows: `pending` as it enters, then `success` (landed), `failure` (refused) or
   `error` (crate could not check it). The token: `$XDG_CONFIG_HOME/crate/github-token` (`~/.config` when unset), a
   fine-grained one with commit statuses write on the repos crate serves. Each post is on the record, kind
   `status`; one that fails (no token, GitHub down) is recorded, and the change is decided all the same
+  - each `crate apply` makes each head on the intake's branches show its state: the change's verdict from its log, or
+    `pending` while it waits, or why the door keeps it out (`success`, on main already; `failure`, no history with
+    main). It posts only a state that is not the last one posted on the head (`queue/<sha>.status`), so a post that
+    failed, or a verdict given before crate posted statuses, is shown on the next apply, and one shown is not posted
+    again. With no token, it posts nothing
 
 `hooks/` holds two one-line scripts that run `crate hook <name>` from the install beside them. The queue's state lives
-beside each bare repo, in `<bare>/crate`: `queue.json`, each change's log in `queue/`, the runs' worktrees, the
-worker's log, postsubmit's, the ship's, and the [record](#the-record).
+beside each bare repo, in `<bare>/crate`: `queue.json`, each change's log and its last status posted in `queue/`, the
+runs' worktrees, the worker's log, postsubmit's, the ship's, and the [record](#the-record).
 
 ## The ship
 
