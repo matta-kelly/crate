@@ -108,7 +108,8 @@ deploy/
 ├── app.yaml     the app: one Pod, its containers and init containers, their images (<publish>:VERSION), ports,
 │                livenessProbe and securityContext, and each value (configMapKeyRef) and secret (secretKeyRef) by name
 ├── dev.yaml     a workspace's and a check's values, a ConfigMap, and secrets, a Secret, each named as app.yaml names them
-└── prod.yaml    production's values, a ConfigMap. Its secrets are the node's own podman secret of the same name
+├── prod.yaml    production's values, a ConfigMap. Its secrets are the node's own podman secret of the same name
+└── <name>.kube  optional: the app's unit settings (UserNS, registry login, start on boot)
 ```
 
 - the play: app.yaml with dev.yaml, as one file of crate's alone, on the system's network as `app` and
@@ -125,8 +126,9 @@ deploy/
 - the ports: the app's container's named ports: the routes, `CRATE_APP_URL`, and the one a built app must have
 - the ship: app.yaml as `<name>.yaml` and prod.yaml as `<name>.prod.yaml`, each `image:` that ends in `:VERSION`
   stamped, and `<name>.kube`, the Quadlet that plays them (`Yaml=`, `ConfigMap=`), so each app's files sit beside every
-  other app's in a node's Quadlet folder ([The ship](#the-ship)). The node's drop-in, `<name>.kube.d/<name>.conf`, adds
-  its own lines: its network, its isolation, its published port
+  other app's in a node's Quadlet folder ([The ship](#the-ship)). An app's own `<name>.kube` ships as it is, if its
+  `[Kube]` names exactly those two files. The node's drop-in, `<name>.kube.d/<name>.conf`, adds the node's own lines:
+  network, port, order
 - a definition that is not one Pod with a container, or values that are not ConfigMaps and Secrets, fail `up` and
   say why
 
@@ -448,22 +450,12 @@ jq -r 'select(.kind == "land" and .step == "total") | [.commit[:12], .result, .s
 
 ## Changing crate
 
-crate stays outside the queue it ships, so a broken hook never blocks its own fix. A change lands on GitHub's main after
-`just check` passes: `go vet`, `go test ./...`, shellcheck, then the queue's tests in `test/`, run on real git and
-podman against the built install (`just build`, in `dist/crate`).
+crate is never landed through crate: it is the queue, so a broken change would block its own fix. A change goes
+straight to GitHub's `main` once `just check` passes (vet, tests, shellcheck, and the queue's tests on real git and
+podman).
 
-- `just release <major.minor.patch>`: check, tag, move the major tag (`v3`), put `crate-linux-amd64.tar.gz`
-  (`bin/crate`, `hooks/`, `VERSION`, `COMMIT`) on the release, push the same files as the OCI artifact
-  `ghcr.io/matta-kelly/crate:<version>` ([Declared artifacts](#declared-artifacts)) with the operator's GitHub login
-  (`gh auth token`, with `write:packages`), print its pin line, and say `published` ([Events](#events)) in the
-  operator's own events folder. `CRATE_RELEASE_ARTIFACT=off` pushes no artifact: the release's own tests set it. The
-  release reaches each machine:
-  - the laptop: at the major tag. chezmoi takes it within a day, or at once with `chezmoi apply --refresh-externals`
-  - monkeybusiness: at the version and manifest digest that dazoo's `nodes/mutable/monkeybusiness/releases` pins.
-    The event starts the server's update bot, whose pull request crate lands, and dazoo-sync moves
-    `/usr/local/lib/crate/current` on its next tick
+- `just release <major.minor.patch>`: tag the version, move the major tag, and publish `crate-linux-amd64.tar.gz` to
+  the GitHub release and to `ghcr.io/matta-kelly/crate:<version>`. Needs `gh` logged in, with `write:packages`
 - `just rollback <major.minor.patch>`: move the major tag back
-- every call has a limit, in `internal/limit`. `CRATE_LIMIT_SCALE` divides them all, never below 1 s, for tests
-- every call runs by one runner, `internal/process`: in a process group of its own, so at its limit, or when its
-  caller stops it, the whole group gets TERM, and KILL 10 s later (`limit.Grace`). A stopped call leaves no process
-  and never holds its caller
+- limits: every outside call has one (`internal/limit`); `CRATE_LIMIT_SCALE` shrinks them for tests
+- processes: every call runs in its own process group (`internal/process`), so a stopped call leaves nothing behind

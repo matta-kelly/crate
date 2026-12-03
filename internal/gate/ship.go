@@ -157,16 +157,17 @@ func (r *Repo) publishImage(commit string, decl declaration.Declaration, out io.
 	step.End(nil, image)
 
 	step = rec.Step(record.RunFiles)
-	folder, only := decl.App.Quadlets, []string(nil)
-	if decl.App.Deploy != "" {
-		// the definition and production's values: a workspace's dev.yaml stays in the repo
-		folder, only = decl.App.Deploy, []string{system.DefinitionFile, system.ProdValuesFile}
-	}
 	name := decl.Name
 	if name == "" {
 		name = r.Name()
 	}
-	files, err := r.runFiles(commit, folder, only)
+	folder, only, may := decl.App.Quadlets, []string(nil), []string(nil)
+	if decl.App.Deploy != "" {
+		// the definition and production's values, and the app's own .kube if it has one: a workspace's dev.yaml stays
+		// in the repo
+		folder, only, may = decl.App.Deploy, []string{system.DefinitionFile, system.ProdValuesFile}, []string{name + ".kube"}
+	}
+	files, err := r.runFiles(commit, folder, only, may)
 	if err != nil {
 		return fail(step, err)
 	}
@@ -209,8 +210,8 @@ func (r *Repo) publishImage(commit string, decl declaration.Declaration, out io.
 }
 
 // runFiles is the files of folder at commit, read from the bare repo: every file, or with only those it names, each
-// of which must be there. The folder holds only files.
-func (r *Repo) runFiles(commit, folder string, only []string) ([]ship.File, error) {
+// of which must be there, and those may names that are there. The folder holds only files.
+func (r *Repo) runFiles(commit, folder string, only, may []string) ([]ship.File, error) {
 	folder = path.Clean(folder)
 	list, err := r.git("ls-tree", commit+":"+folder)
 	if err != nil {
@@ -219,7 +220,7 @@ func (r *Repo) runFiles(commit, folder string, only []string) ([]ship.File, erro
 	var files []ship.File
 	for _, line := range lines(list) {
 		meta, name, _ := strings.Cut(line, "\t")
-		if only != nil && !slices.Contains(only, name) {
+		if only != nil && !slices.Contains(only, name) && !slices.Contains(may, name) {
 			continue
 		}
 		fields := strings.Fields(meta)

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -116,24 +117,55 @@ func Stamp(files []File, tag string) ([]File, error) {
 }
 
 // Definition is a definition's run files as a node's Quadlet folder takes them, beside every other app's: app.yaml as
-// <name>.yaml, prod.yaml as <name>.prod.yaml, and <name>.kube, which plays them. The node's drop-in for <name>.kube
-// adds its own lines: its network, its isolation, its published port.
+// <name>.yaml, prod.yaml as <name>.prod.yaml, and <name>.kube, which plays them. The app's own <name>.kube holds its
+// unit settings, the same on every node (its isolation, its registry login, what it waits for, its start on boot), and
+// ships as it is; an app with none gets one that only plays the two. The node's drop-in for <name>.kube adds the
+// node's own lines: its network, its published port, its order after the node's services.
 func Definition(name string, files []File) ([]File, error) {
-	renamed := map[string]string{"app.yaml": name + ".yaml", "prod.yaml": name + ".prod.yaml"}
-	out := []File{{Name: name + ".kube", Data: []byte(fmt.Sprintf(
-		"# %s, as its definition runs it: crate ships this file with the two it plays\n[Kube]\nYaml=%s\nConfigMap=%s\n",
-		name, renamed["app.yaml"], renamed["prod.yaml"]))}}
+	kube := name + ".kube"
+	renamed := map[string]string{"app.yaml": name + ".yaml", "prod.yaml": name + ".prod.yaml", kube: kube}
+	var out []File
 	for _, f := range files {
 		to, ok := renamed[f.Name]
 		if !ok {
-			return nil, fmt.Errorf("the run files: %s is not app.yaml or prod.yaml", f.Name)
+			return nil, fmt.Errorf("the run files: %s is not app.yaml, prod.yaml or %s", f.Name, kube)
 		}
 		out = append(out, File{Name: to, Data: f.Data})
+	}
+	if !slices.ContainsFunc(out, func(f File) bool { return f.Name == kube }) {
+		out = append(out, File{Name: kube, Data: []byte(fmt.Sprintf(
+			"# %s, as its definition runs it: crate ships this file with the two it plays\n[Kube]\nYaml=%s\nConfigMap=%s\n",
+			name, renamed["app.yaml"], renamed["prod.yaml"]))})
+	} else if err := plays(out, kube, renamed["app.yaml"], renamed["prod.yaml"]); err != nil {
+		return nil, err
 	}
 	if len(out) != 3 {
 		return nil, errors.New("the run files: a definition ships app.yaml and prod.yaml")
 	}
 	return out, nil
+}
+
+// plays refuses an app's own .kube that does not play the two files it ships with: its [Kube] section must have
+// exactly one Yaml=, naming the definition, and exactly one ConfigMap=, naming production's values.
+func plays(files []File, kube, yaml, configMap string) error {
+	i := slices.IndexFunc(files, func(f File) bool { return f.Name == kube })
+	section, got := "", map[string][]string{}
+	for _, line := range strings.Split(string(files[i].Data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = line
+			continue
+		}
+		if key, value, ok := strings.Cut(line, "="); ok && section == "[Kube]" && (key == "Yaml" || key == "ConfigMap") {
+			got[key] = append(got[key], value)
+		}
+	}
+	for key, want := range map[string]string{"Yaml": yaml, "ConfigMap": configMap} {
+		if len(got[key]) != 1 || got[key][0] != want {
+			return fmt.Errorf("the run files: %s's [Kube] must have one %s=%s, the file it ships with; it has %q", kube, key, want, got[key])
+		}
+	}
+	return nil
 }
 
 // Pack is the files as a tar.gz that is the same bytes for the same files: sorted by name, owner and group 0, mode

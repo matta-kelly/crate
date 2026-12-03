@@ -75,6 +75,43 @@ func TestADefinitionShipsAsAKubeAndTheTwoFilesItPlays(t *testing.T) {
 	}
 }
 
+func TestAnAppsOwnKubeShipsAsItIs(t *testing.T) {
+	own := "[Unit]\nRequires=secrets-fetch.service\n\n[Kube]\nYaml=shop.yaml\nConfigMap=shop.prod.yaml\nUserNS=auto\n\n[Install]\nWantedBy=multi-user.target\n"
+	files, err := Definition("shop", []File{
+		{Name: "app.yaml", Data: []byte("kind: Pod\n")},
+		{Name: "prod.yaml", Data: []byte("kind: ConfigMap\n")},
+		{Name: "shop.kube", Data: []byte(own)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range files {
+		got[f.Name] = string(f.Data)
+	}
+	if got["shop.kube"] != own || len(got) != 3 {
+		t.Fatalf("files: %v", got)
+	}
+}
+
+func TestAnAppsOwnKubeMustPlayTheFilesItShipsWith(t *testing.T) {
+	for name, kube := range map[string]string{
+		"no Yaml":             "[Kube]\nConfigMap=shop.prod.yaml\n",
+		"another Yaml":        "[Kube]\nYaml=app.yaml\nConfigMap=shop.prod.yaml\n",
+		"two ConfigMaps":      "[Kube]\nYaml=shop.yaml\nConfigMap=shop.prod.yaml\nConfigMap=other.yaml\n",
+		"outside [Kube] only": "[Unit]\nYaml=shop.yaml\nConfigMap=shop.prod.yaml\n[Kube]\n",
+	} {
+		_, err := Definition("shop", []File{
+			{Name: "app.yaml", Data: []byte("kind: Pod\n")},
+			{Name: "prod.yaml", Data: []byte("kind: ConfigMap\n")},
+			{Name: "shop.kube", Data: []byte(kube)},
+		})
+		if err == nil {
+			t.Errorf("%s: expected a refusal", name)
+		}
+	}
+}
+
 func TestStampRefusesAVersionLeftOver(t *testing.T) {
 	for name, files := range map[string][]File{
 		"in the middle of an image": {{Name: "app.container", Data: []byte("Image=ghcr.io/o/app:VERSION-x\n")}},
