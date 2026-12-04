@@ -261,7 +261,8 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   both
 - release: each green main tags a version of each of `packages` whose files changed since its last version and whose
   commits ask for one (Conventional Commits as semver; before 1.0.0 each bump moves down a place). The tag is the
-  truth, and `ship` names how it publishes: `npm` and `source` from the tag, by the repo's own workflow on GitHub;
+  truth, and `ship` names how it publishes: `npm` and `source` from the tag, by the repo's own workflow on GitHub,
+  which each tag starts as crate copies it alone (GitHub starts nothing for a push of more than three tags);
   `image` by crate itself, with no version tag ([The ship](#the-ship)). A package's first version is tagged by hand in
   the bare repo: `git -C <bare> tag v<version> <commit>`
 - `crate init <bare> [<github url>]`: put the hooks on a bare repo: the install's, by the path crate was run by, so

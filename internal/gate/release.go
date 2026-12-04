@@ -133,17 +133,45 @@ func (r *Repo) Release(commit string, out io.Writer) {
 			fmt.Fprintf(out, "crate: the artifacts' publish did not start: %v; crate apply starts it again\n", err)
 		}
 	}
-	// Every version tag, so one a failed copy left behind goes with the next.
 	if !r.hasGithub() {
 		return
 	}
 	for _, pkg := range packages {
 		prefix := tagPrefix(pkg)
-		if _, err := r.git("push", "-q", "github", "refs/tags/"+prefix+"*:refs/tags/"+prefix+"*"); err != nil {
-			r.begin("release", "", main, nil).End(record.Fail, "the copy of the "+prefix+" tags to github")
+		if err := r.copyTags(prefix); err != nil {
+			r.begin("release", "", main, nil).End(record.Fail, "the copy of the "+prefix+" tags to github: "+err.Error())
 			fmt.Fprintln(out, "crate: the copy of the version tags to github failed; the next green main copies again")
 		}
 	}
+}
+
+// copyTags pushes to github each version tag with prefix that github does not have, oldest first, one tag a push, so
+// one a failed copy left behind goes with the next. GitHub makes no push event for a push of more than three tags, so
+// a push of several would start none of the repo's workflows on a tag.
+func (r *Repo) copyTags(prefix string) error {
+	local, err := r.git("for-each-ref", "--sort=v:refname", "--format=%(refname)", "refs/tags/"+prefix+"[0-9]*")
+	if err != nil {
+		return err
+	}
+	remote, err := r.git("ls-remote", "--tags", "--refs", "github", "refs/tags/"+prefix+"*")
+	if err != nil {
+		return err
+	}
+	has := map[string]bool{}
+	for _, line := range lines(remote) {
+		if _, ref, ok := strings.Cut(line, "\t"); ok {
+			has[ref] = true
+		}
+	}
+	for _, ref := range lines(local) {
+		if has[ref] {
+			continue
+		}
+		if _, err := r.git("push", "-q", "github", ref+":"+ref); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // tagPrefix is what a package's version tags start with: v for the package at ".", <folder>-v for one in a folder.

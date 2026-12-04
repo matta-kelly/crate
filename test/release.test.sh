@@ -60,6 +60,20 @@ check_tags "docs and chore make no version" "v0.1.0 v0.1.1 v0.1.2 v0.1.3 " "$(ta
 change a "feat!: six" >/dev/null
 check_tags "before 1.0.0, a breaking change bumps minor" "v0.1.0 v0.1.1 v0.1.2 v0.1.3 v0.2.0 " "$(tags "$tmp/repo.git")"
 
+setup 'ship = "npm"' v0.3.0
+# GitHub is out for three versions, so their tags wait on the server.
+mv "$tmp/github.git" "$tmp/github.out"
+change a "fix: one" >/dev/null
+change a "fix: two" >/dev/null
+change a "fix: three" >/dev/null
+mv "$tmp/github.out" "$tmp/github.git"
+# GitHub makes no push event for a push of more than three tags: the stand-in logs how many tags each push carries.
+printf '#!/bin/sh\ngrep -c " refs/tags/" >>"%s/pushes" || true\n' "$tmp" >"$tmp/github.git/hooks/post-receive"
+chmod +x "$tmp/github.git/hooks/post-receive"
+change a "fix: four" >/dev/null
+check_tags "tags github missed are copied with the next" "v0.3.0 v0.3.1 v0.3.2 v0.3.3 v0.3.4 " "$(tags "$tmp/github.git")"
+check_tags "each tag goes to github in its own push" "1 1 1 1 1 " "$(grep -v '^0$' "$tmp/pushes" | tr '\n' ' ')"
+
 setup 'ship = "npm"' v1.4.2
 change a "fix: one" >/dev/null
 change a "feat: two" >/dev/null
