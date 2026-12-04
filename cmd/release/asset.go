@@ -12,8 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"oras.land/oras-go/v2/registry/remote/auth"
-
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/ship"
 )
@@ -128,14 +126,14 @@ func putAsset(tag, path, notes string) error {
 const Artifact = "ghcr.io/matta-kelly/crate"
 
 // pushArtifact pushes the files as Artifact:<version>, one tar.gz layer, crate.tar.gz, as crate's [[artifacts]] are
-// pushed, with the operator's GitHub login (gh auth token, which needs write:packages), and gives the pin line: ""
-// when CRATE_RELEASE_ARTIFACT=off.
+// pushed, with crate's push login (ship.AuthFile, a token with write:packages), and gives the pin line: "" when
+// CRATE_RELEASE_ARTIFACT=off.
 func pushArtifact(v version, commit string, files []ship.File) (string, error) {
 	if os.Getenv("CRATE_RELEASE_ARTIFACT") == "off" {
 		return "", nil
 	}
-	token, err := run(call{name: "gh auth token", limit: limit.Git(), prog: "gh", args: []string{"auth", "token"}})
-	if err != nil {
+	authfile := ship.AuthFile()
+	if err := ship.Login(authfile); err != nil {
 		return "", err
 	}
 	when, err := git("show", "-s", "--format=%cI", commit)
@@ -146,14 +144,12 @@ func pushArtifact(v version, commit string, files []ship.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	host, _, _ := strings.Cut(Artifact, "/")
-	cred := auth.StaticCredential(host, auth.Credential{Username: "x-access-token", Password: strings.TrimSpace(token)})
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Push())
 	defer cancel()
-	pushed, err := ship.PushArtifactAs(ctx, files, ship.Program(Artifact), "https://github.com/matta-kelly/crate", commit,
-		created, v.number, cred)
+	pushed, err := ship.PushArtifact(ctx, files, ship.Program(Artifact), "https://github.com/matta-kelly/crate", commit,
+		created, v.number, authfile)
 	if err != nil {
-		return "", fmt.Errorf("the push to %s:%s: %w (the login needs write:packages: gh auth refresh -s write:packages)", Artifact, v.number, err)
+		return "", fmt.Errorf("the push to %s:%s: %w (the push login %s needs write:packages)", Artifact, v.number, err, authfile)
 	}
 	return ship.Pin("crate", v.number, Artifact, pushed.Digest), nil
 }

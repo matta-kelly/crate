@@ -455,7 +455,8 @@ straight to GitHub's `main` once `just check` passes (vet, tests, shellcheck, an
 podman).
 
 - `just release <major.minor.patch>`: tag the version, move the major tag, and publish `crate-linux-amd64.tar.gz` to
-  the GitHub release and to `ghcr.io/matta-kelly/crate:<version>`. Needs `gh` logged in, with `write:packages`
+  the GitHub release and to `ghcr.io/matta-kelly/crate:<version>`. Needs `gh` logged in, and the push login
+  (`~/.config/crate/push-auth.json`, a token with `write:packages`)
 - `just rollback <major.minor.patch>`: move the major tag back
 - limits: every outside call has one (`internal/limit`); `CRATE_LIMIT_SCALE` shrinks them for tests
 - processes: every call runs in its own process group (`internal/process`), so a stopped call leaves nothing behind

@@ -244,11 +244,6 @@ func PushArtifact(ctx context.Context, files []File, t Target, source, revision 
 	if err != nil {
 		return Pushed{}, fmt.Errorf("the push login %s: %w", authfile, err)
 	}
-	return PushArtifactAs(ctx, files, t, source, revision, created, tag, credentials.Credential(creds))
-}
-
-// PushArtifactAs is PushArtifact with the login cred gives, for a caller that holds no auth file.
-func PushArtifactAs(ctx context.Context, files []File, t Target, source, revision string, created time.Time, tag string, cred auth.CredentialFunc) (Pushed, error) {
 	layer, err := Pack(files)
 	if err != nil {
 		return Pushed{}, err
@@ -263,7 +258,7 @@ func PushArtifactAs(ctx context.Context, files []File, t Target, source, revisio
 		return Pushed{}, err
 	}
 	repo.PlainHTTP = Plain(t.Repository)
-	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache(), Credential: cred}
+	repo.Client = &auth.Client{Client: retry.DefaultClient, Cache: auth.NewCache(), Credential: credentials.Credential(creds)}
 	if _, err := oras.Copy(ctx, store, tag, repo, tag, oras.DefaultCopyOptions); err != nil {
 		return Pushed{}, err
 	}
