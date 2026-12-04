@@ -404,3 +404,42 @@ func TestTheRouterKeepsItsRouteFilesAndItsLog(t *testing.T) {
 		t.Errorf("podman logs of the router is empty")
 	}
 }
+
+// With a domain, the workspace also answers at <workspace>.<domain> and each route at <route>--<workspace>.<domain>,
+// one label each, under the proxy's one wildcard name; the URLs are those names over HTTPS, the proxy's.
+func TestAWorkspaceAnswersAtTheMachinesDomain(t *testing.T) {
+	r := newRig(t)
+	file := "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\n\n[router]\ndomain = \"ws.example.test\"\n"
+	if err := os.WriteFile(os.Getenv("CRATE_MACHINE"), []byte(file), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	startTarget(t, r.name+"-target", r.network, r.workspace+"-app", map[int]string{
+		3000: "target on 3000",
+		8080: "target on 8080",
+	})
+	addRoutes(t, r.workspace, r.network, webAndAPI(r.workspace))
+
+	rows := []struct {
+		host string
+		want string
+	}{
+		{r.workspace + ".ws.example.test", "target on 3000"},
+		{"web--" + r.workspace + ".ws.example.test", "target on 3000"},
+		{"api--" + r.workspace + ".ws.example.test", "target on 8080"},
+		{r.workspace + ".localhost", "target on 3000"},
+	}
+	for _, row := range rows {
+		waitBody(t, 10*time.Second, r.port, row.host, 200, row.want)
+	}
+	waitBody(t, 10*time.Second, r.port, "other.ws.example.test", 404, "no such workspace")
+
+	got, err := r.urls(r.workspace)
+	want := []string{
+		"https://" + r.workspace + ".ws.example.test",
+		"https://web--" + r.workspace + ".ws.example.test",
+		"https://api--" + r.workspace + ".ws.example.test",
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("URLs with a domain: expected %v, got %v, %v", want, got, err)
+	}
+}

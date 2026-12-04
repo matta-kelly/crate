@@ -13,7 +13,9 @@ through a merge queue.
 ├── services             a pod each, reached by name (postgres)
 ├── tools                the dev image and the checkout: where commands run
 └── app                  the change as it runs, reached as app
-    └── routes           <name>-<folder>.localhost:8080, <port name>.<name>-<folder>.localhost:8080
+    └── routes           <name>-<folder>.localhost:8080, <port name>.<name>-<folder>.localhost:8080; with the
+                         machine's [router] domain, also https://<name>-<folder>.<domain> and
+                         https://<port name>--<name>-<folder>.<domain>
 ```
 
 `crate [-C <checkout>] <verb>`:
@@ -26,7 +28,8 @@ through a merge queue.
   command's, its stdin is the caller's (a pipe as well as a terminal), and its stdout and stderr stay apart, so a
   program can drive the tools member. Each `-e NAME` passes this shell's `NAME` by name, so a secret's value is never
   in argv
-- `url`: the workspace's URLs, one per line
+- `url`: the workspace's URLs, one per line: with the machine's `[router] domain`, the HTTPS names the node's proxy
+  serves; with none, the `.localhost` names
 - `logs [tools|app|<service>]`: a member's output
 - `services`: play the services again
 - `down`: remove all of it. A second `down` changes nothing
@@ -87,8 +90,8 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
 - the tools member reaches the app as `app`, and by `CRATE_APP_URL` (`http://<name>-<folder>-app:<first port>`). A
   browser test opens `CRATE_APP_URL`: Chrome sends the top-level domain `app` to https
 - another workspace's app: a person's workspace with routes has `CRATE_ROUTER` in both members, the router's URL on
-  its network (`http://workspace-router`). A request there with the other workspace's host (the first line of its
-  `crate url`, with no port) reaches that app. Each workspace's own network keeps the rest apart; a check and an
+  its network (`http://workspace-router`). A request there with the other workspace's host (the host of the first line of
+  its `crate url`) reaches that app. Each workspace's own network keeps the rest apart; a check and an
   attempt have no router
 - a built app needs at least one port. The dev image needs the tool `health` calls (`wget`) when the dev server runs it
 - the merge queue's keys: `crate`, `image`, `timeout`, `batch`, `ship`, `packages`, `postsubmit`, `postsubmit_timeout`
@@ -154,9 +157,12 @@ crate does not run.
 - the count: `[count]` says how many checks, postsubmits and attempts run at once. Past it, one waits its turn, at most
   an hour. A slot is a file under `$XDG_STATE_HOME/crate/slots/<kind>/`
 - the machine file: `/etc/crate/machine.toml` (`CRATE_MACHINE`) holds crate's keys alone, `[count]`,
-  `[slice] memory` (a share, `"25%"`, or a size, `"8G"`) and `[router] address` (the IP the workspace router
-  listens on, such as the node's mesh address, so the node's proxy reaches it), and a key crate does not know is an
-  error. No file is the defaults: a count of 1 for each kind, a quarter of the memory, and the router on 127.0.0.1
+  `[slice] memory` (a share, `"25%"`, or a size, `"8G"`), `[router] address` (the IP the workspace router
+  listens on, such as the node's mesh address, so the node's proxy reaches it) and `[router] domain` (the name the
+  node's proxy serves the router at, over HTTPS, under one wildcard name, `*.<domain>`: each workspace answers at
+  `<workspace>.<domain>`, and each route at `<route>--<workspace>.<domain>`, one label each, so the wildcard covers
+  them), and a key crate does not know is an error. No file is the defaults: a count of 1 for each kind, a quarter
+  of the memory, the router on 127.0.0.1, and no domain
 - crate's own lasting processes: a queue worker, a postsubmit, a publish or the dev image cache, detached from the push
   or the unit that starts it, runs as a service of the user's manager in crate's slice, so the end of a oneshot unit (a
   timer's `crate apply`) does not stop it. The start waits until it runs: a manager that does not answer, or a service

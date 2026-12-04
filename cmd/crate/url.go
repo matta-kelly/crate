@@ -13,8 +13,8 @@ func init() { register("url", urlVerb) }
 
 const urlUsage = "crate [-C <path>] url"
 
-// urlVerb prints the workspace's URLs, one per line: its own host, then one per port. A workspace with no
-// routes prints nothing.
+// urlVerb prints the workspace's URLs, one per line: its own host, then one per port. With the machine file's
+// [router] domain, they are its HTTPS names. A workspace with no routes prints nothing.
 func urlVerb(args []string) error {
 	if len(args) > 0 {
 		return usagef("%s", urlUsage)

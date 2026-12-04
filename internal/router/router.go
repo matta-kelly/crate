@@ -70,6 +70,7 @@ func NewAt(m machine.Machine, name string, port int, state string) *Router {
 type config struct {
 	name    string
 	address string // the host address it listens on: the machine file's [router] address
+	domain  string // the name the node's proxy serves it at over HTTPS: the machine file's [router] domain, "" for none
 	port    int
 	state   string
 }
@@ -78,11 +79,11 @@ func (r *Router) config() (config, error) {
 	if r.own != nil {
 		return *r.own, nil
 	}
-	address, err := machine.RouterAddress()
+	address, domain, err := machine.RouterSettings()
 	if err != nil {
 		return config{}, err
 	}
-	c := config{name: "workspace-router", address: address, port: DefaultPort}
+	c := config{name: "workspace-router", address: address, domain: domain, port: DefaultPort}
 	if v := os.Getenv("WORKSPACE_ROUTER"); v != "" {
 		c.name = v
 	}
@@ -108,8 +109,9 @@ func (r *Router) config() (config, error) {
 	return c, nil
 }
 
-// Add serves workspace's routes on network, the first also at <workspace>.localhost. The same list changes
-// nothing; another list replaces the old one.
+// Add serves workspace's routes on network, the first also at <workspace>.localhost, and, with a domain, at
+// <workspace>.<domain>, each route also at <route>--<workspace>.<domain>. The same list changes nothing; another list
+// replaces the old one.
 func (r *Router) Add(workspace, network string, routes []Route) error {
 	c, err := r.config()
 	if err != nil {
@@ -122,7 +124,7 @@ func (r *Router) Add(workspace, network string, routes []Route) error {
 		return err
 	}
 	path := filepath.Join(c.state, "routes", workspace+".caddy")
-	body := []byte(render(workspace, routes))
+	body := []byte(render(workspace, c.domain, routes))
 	old, readErr := os.ReadFile(path)
 	if readErr == nil && bytes.Equal(old, body) {
 		return nil
@@ -182,7 +184,10 @@ func (r *Router) Within() (string, error) {
 	return "http://" + c.name, nil
 }
 
-// URLs is each of workspace's routes' URL, in order, the first route also at the workspace's own host.
+// URLs is each of workspace's routes' URL, in order, the first route also at the workspace's own host. With a domain,
+// they are the HTTPS names the node's proxy serves, as the router is not on the loopback; with none, the .localhost
+// names at the router's port. A route file written before the domain was set has none of its names, so it gives none
+// until the workspace's next up.
 func (r *Router) URLs(workspace string) ([]string, error) {
 	c, err := r.config()
 	if err != nil {
@@ -193,24 +198,23 @@ func (r *Router) URLs(workspace string) ([]string, error) {
 		return nil, err
 	}
 	own := workspace + ".localhost"
-	var hosts []string
+	if c.domain != "" {
+		own = workspace + "." + c.domain
+	}
+	var urls []string
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 3 || fields[1] != "host" || !strings.HasPrefix(fields[0], "@") {
 			continue
 		}
 		for _, host := range fields[2:] {
-			if host == own || strings.HasSuffix(host, "."+own) {
-				hosts = append(hosts, host)
+			switch {
+			case c.domain != "" && (host == own || strings.HasSuffix(host, "--"+own)):
+				urls = append(urls, "https://"+host)
+			case c.domain == "" && (host == own || strings.HasSuffix(host, "."+own)):
+				urls = append(urls, url(host, c.port))
 			}
 		}
-	}
-	if len(hosts) == 0 {
-		return nil, nil
-	}
-	urls := make([]string, 0, len(hosts))
-	for _, host := range hosts {
-		urls = append(urls, url(host, c.port))
 	}
 	return urls, nil
 }
@@ -393,14 +397,22 @@ func callIn(placement machine.Placement, limitName string, timeout time.Duration
 	return stdout.String(), nil
 }
 
-// render is a workspace's route file: each route's hosts, the first route also at the workspace's own host.
-func render(workspace string, routes []Route) string {
+// render is a workspace's route file: each route's hosts, the first route also at the workspace's own host. With a
+// domain, each name has its twin there, in one label under the domain, so the proxy's one wildcard name covers it.
+func render(workspace, domain string, routes []Route) string {
 	var b strings.Builder
 	for i, route := range routes {
 		matcher := matcher(workspace, i)
 		hosts := route.Name + "." + workspace + ".localhost"
+		if domain != "" {
+			hosts += " " + route.Name + "--" + workspace + "." + domain
+		}
 		if i == 0 {
-			hosts = workspace + ".localhost " + hosts
+			own := workspace + ".localhost"
+			if domain != "" {
+				own += " " + workspace + "." + domain
+			}
+			hosts = own + " " + hosts
 		}
 		fmt.Fprintf(&b, "%s host %s\nhandle %s {\n\treverse_proxy %s:%d\n}\n",
 			matcher, hosts, matcher, route.Target, route.Port)

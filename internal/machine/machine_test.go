@@ -23,7 +23,7 @@ func write(t *testing.T, body string) string {
 }
 
 // The counts come from [count], the line from [slice] memory, else a quarter of the machine's memory, and the router's
-// address from [router] address, else the loopback.
+// address from [router] address, else the loopback, and its domain from [router] domain, else none.
 func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
 	counts := "[count]\ncheck = 2\npostsubmit = 1\nattempt = 4\n"
 	rows := []struct {
@@ -31,11 +31,13 @@ func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
 		body   string
 		line   machine.Line
 		router string
+		domain string
 	}{
-		{"counts alone", counts, machine.Line{Percent: 25}, "127.0.0.1"},
-		{"a share", counts + "\n[slice]\nmemory = \"40%\"\n", machine.Line{Percent: 40}, "127.0.0.1"},
-		{"a size", counts + "\n[slice]\nmemory = \"8G\"\n", machine.Line{Bytes: 8 << 30}, "127.0.0.1"},
-		{"a router address", counts + "\n[router]\naddress = \"100.64.0.11\"\n", machine.Line{Percent: 25}, "100.64.0.11"},
+		{"counts alone", counts, machine.Line{Percent: 25}, "127.0.0.1", ""},
+		{"a share", counts + "\n[slice]\nmemory = \"40%\"\n", machine.Line{Percent: 40}, "127.0.0.1", ""},
+		{"a size", counts + "\n[slice]\nmemory = \"8G\"\n", machine.Line{Bytes: 8 << 30}, "127.0.0.1", ""},
+		{"a router address", counts + "\n[router]\naddress = \"100.64.0.11\"\n", machine.Line{Percent: 25}, "100.64.0.11", ""},
+		{"a router domain", counts + "\n[router]\naddress = \"100.64.0.11\"\ndomain = \"ws.example.com\"\n", machine.Line{Percent: 25}, "100.64.0.11", "ws.example.com"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -43,7 +45,7 @@ func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
 			if err != nil || got == nil {
 				t.Fatalf("expected the file, got %v, %v", got, err)
 			}
-			want := machine.Config{Count: machine.Count{Check: 2, Postsubmit: 1, Attempt: 4}, Line: row.line, RouterAddress: row.router}
+			want := machine.Config{Count: machine.Count{Check: 2, Postsubmit: 1, Attempt: 4}, Line: row.line, RouterAddress: row.router, RouterDomain: row.domain}
 			if !reflect.DeepEqual(*got, want) {
 				t.Errorf("expected %+v, got %+v", want, *got)
 			}
@@ -67,6 +69,9 @@ func TestTheMachineFileRefusesAKeyOrALineItCannotUse(t *testing.T) {
 		{"a word", counts + "[slice]\nmemory = \"lots\"\n", "lots"},
 		{"a router address that is not an IP", counts + "[router]\naddress = \"mesh\"\n", "mesh"},
 		{"a router key crate does not know", counts + "[router]\nport = 80\n", "router.port"},
+		{"a router domain in upper case", counts + "[router]\ndomain = \"WS.example.com\"\n", "WS.example.com"},
+		{"a router domain of one label", counts + "[router]\ndomain = \"ws\"\n", `"ws"`},
+		{"a router domain with a wildcard", counts + "[router]\ndomain = \"*.example.com\"\n", "*.example.com"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

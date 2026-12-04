@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -52,12 +53,15 @@ var DefaultLine = Line{Percent: 25}
 // host's loopback, so only the machine itself reaches it.
 const DefaultRouterAddress = "127.0.0.1"
 
-// Config is the machine file: how many of each kind run at once, crate.slice's memory line, and the address the
-// workspace router listens on.
+// Config is the machine file: how many of each kind run at once, crate.slice's memory line, and the workspace router's
+// address and domain.
 type Config struct {
 	Count         Count
 	Line          Line
 	RouterAddress string
+	// RouterDomain is the name the node's proxy serves the router at, over HTTPS: a workspace answers at
+	// <workspace>.<domain>. "" for none.
+	RouterDomain string
 }
 
 // Defaults is the machine of no machine file: one of each counted kind at once, and the default line.
@@ -67,8 +71,8 @@ func Defaults() *Config {
 
 // Read reads the machine file at path. A path with no file gives nil and no error. A file that cannot be read,
 // parsed or accepted is an error that names the file and the key. The file holds crate's keys only: [count],
-// [slice] memory, the line crate draws under its own work, and [router] address, the IP the workspace router listens
-// on (a mesh address, so the node's proxy reaches it).
+// [slice] memory, the line crate draws under its own work, [router] address, the IP the workspace router listens on (a
+// mesh address, so the node's proxy reaches it), and [router] domain, the name the node's proxy serves it at.
 func Read(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -84,6 +88,7 @@ func Read(path string) (*Config, error) {
 		} `toml:"slice"`
 		Router struct {
 			Address string `toml:"address"`
+			Domain  string `toml:"domain"`
 		} `toml:"router"`
 	}
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&raw); err != nil {
@@ -93,7 +98,7 @@ func Read(path string) (*Config, error) {
 			for i, e := range unknown.Errors {
 				keys[i] = strings.Join(e.Key(), ".")
 			}
-			return nil, fmt.Errorf("machine file %s: crate does not know the key %s; the file holds [count], [slice] memory and [router] address", path, strings.Join(keys, ", "))
+			return nil, fmt.Errorf("machine file %s: crate does not know the key %s; the file holds [count], [slice] memory, [router] address and [router] domain", path, strings.Join(keys, ", "))
 		}
 		return nil, fmt.Errorf("machine file %s: %w", path, err)
 	}
@@ -119,20 +124,29 @@ func Read(path string) (*Config, error) {
 		}
 		cfg.RouterAddress = a
 	}
+	if d := raw.Router.Domain; d != "" {
+		if !domain.MatchString(d) {
+			return nil, fmt.Errorf("machine file %s: [router] domain %q: expected a DNS name in lower case, such as ws.example.com", path, d)
+		}
+		cfg.RouterDomain = d
+	}
 	return cfg, nil
 }
 
-// RouterAddress is the address the workspace router listens on: the machine file's [router] address, the default with
-// no file or no key. A file that cannot be read is its error.
-func RouterAddress() (string, error) {
+// domain is a DNS name of two labels or more, each lower-case letters, digits and inner hyphens.
+var domain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// RouterSettings is the workspace router's address and domain: the machine file's [router] address, the default with no file
+// or no key, and its [router] domain, "" with none. A file that cannot be read is its error.
+func RouterSettings() (address, domain string, err error) {
 	cfg, err := Read(Path())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if cfg == nil {
-		return DefaultRouterAddress, nil
+		return DefaultRouterAddress, "", nil
 	}
-	return cfg.RouterAddress, nil
+	return cfg.RouterAddress, cfg.RouterDomain, nil
 }
 
 // ParseLine reads a memory line: a share, "25%", or a size, "8G" (K, M, G or T, each 1024 of the one before).
