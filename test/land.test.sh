@@ -113,7 +113,8 @@ if [ "$code" -eq 0 ] && grep -q "in the queue already" <<<"$out" && grep -q "cra
 else not_ok "a change in the queue already: crate land waits for its verdict" "code=$code
 $out"; fi
 
-# the main checkout fast-forwards to the land, when it has main checked out
+# the main checkout fast-forwards to the land, when it has main checked out, and the worktree that landed goes, with
+# its branch
 git checkout -q main
 git worktree add -q -b side "$tmp/side" main
 (cd "$tmp/side" && echo d >d && git add d && git commit -qm d)
@@ -121,6 +122,18 @@ out=$(cd "$tmp/side" && "$root/bin/crate" land 2>&1)
 if [ "$(git -C "$tmp/client" rev-parse HEAD)" = "$(main_of "$tmp/repo.git")" ] && grep -q "$tmp/client is at" <<<"$out"; then
   ok "the repo's main checkout fast-forwards to the land"
 else not_ok "the repo's main checkout fast-forwards to the land" "$out"; fi
+if [ ! -d "$tmp/side" ] && ! git show-ref -q --verify refs/heads/side && grep -q "$tmp/side removed" <<<"$out"; then
+  ok "a worktree that landed is removed, with its branch"
+else not_ok "a worktree that landed is removed, with its branch" "$out"; fi
+
+# a worktree that landed but holds an untracked file stays, and says why: nothing is lost
+git worktree add -q -b keep "$tmp/keep" main
+(cd "$tmp/keep" && echo e >e && git add e && git commit -qm e && echo note >note)
+out=$(cd "$tmp/keep" && "$root/bin/crate" land 2>&1)
+if [ -f "$tmp/keep/note" ] && git show-ref -q --verify refs/heads/keep && grep -q "$tmp/keep kept: it holds changes or untracked files" <<<"$out"; then
+  ok "a worktree that landed with an untracked file stays, and says why"
+else not_ok "a worktree that landed with an untracked file stays, and says why" "$out"; fi
+git worktree remove --force "$tmp/keep" && git branch -q -D keep
 
 # a checkout with no server remote is refused, and nothing is pushed; so is one with nothing to land
 git remote remove server

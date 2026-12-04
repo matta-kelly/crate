@@ -204,7 +204,8 @@ it: a change enters the queue, the queue checks it on top of the changes ahead o
 
 `crate land [--no-wait]`, in a checkout whose remote `server` is the bare repo, is how a change lands: HEAD enters the
 queue, and the push prints the check's output and the verdict. Landed, it exits 0, HEAD's branch moves to main, and the
-repo's main checkout fast-forwards; not landed, it exits 1. `--no-wait` returns once HEAD is queued. A change already
+repo's main checkout fast-forwards; a linked worktree that landed is removed, with its workspace and its branch,
+unless it holds a change or an untracked file, which keeps it and says so; not landed, it exits 1. `--no-wait` returns once HEAD is queued. A change already
 in the queue is waited for.
 
 ```
