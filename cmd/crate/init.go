@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/gate"
+	"github.com/matta-kelly/crate/internal/github"
 	"github.com/matta-kelly/crate/internal/machine"
 )
 
@@ -81,8 +82,8 @@ func installRoot() (string, error) {
 
 // initRepo makes or takes the bare repo, sets its hooks to this install's, refuses non-fast-forwards, and hands push
 // options to the hooks (crate.wait=no). Deletions are the door's to judge: only a queue entry may be deleted. With a
-// GitHub url, main is copied there each time it is green: an ssh url gets the repo's own deploy key, made here once
-// (~/.ssh/crate-<repo>), and its public half is printed.
+// GitHub url, main is copied there each time it is green: an https one, https://github.com/<owner>/<name>.git, with
+// crate's GitHub App as its login (crate github-login, internal/github), so a repo needs no key of its own.
 func initRepo(bare, github string, out io.Writer, say bool) error {
 	root, err := installRoot()
 	if err != nil {
@@ -115,25 +116,27 @@ func initRepo(bare, github string, out io.Writer, say bool) error {
 		} else if o, err := git("remote", "add", "github", github); err != nil {
 			return fmt.Errorf("git remote add: %s", o)
 		}
-		if strings.HasPrefix(github, "git@") || strings.HasPrefix(github, "ssh://") {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return err
-			}
-			key := filepath.Join(home, ".ssh", "crate-"+strings.TrimSuffix(filepath.Base(bare), ".git"))
-			if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
-				return err
-			}
-			if _, err := os.Stat(key); os.IsNotExist(err) {
-				comment := "crate " + strings.TrimSuffix(filepath.Base(bare), ".git")
-				if o, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", key).CombinedOutput(); err != nil {
-					return fmt.Errorf("ssh-keygen: %s", o)
+		// An https copy on GitHub logs in as crate's GitHub App: git asks crate github-login for each call's token, by the
+		// repo's path. A deploy key made for the repo before (core.sshCommand, ~/.ssh/crate-<repo>) goes.
+		if strings.HasPrefix(github, "https://github.com/") {
+			for _, kv := range [][2]string{{"credential.https://github.com.helper", filepath.Join(root, "bin", "crate") + " github-login"},
+				{"credential.https://github.com.useHttpPath", "true"}} {
+				if o, err := git("config", kv[0], kv[1]); err != nil {
+					return fmt.Errorf("git config %s: %s", kv[0], o)
 				}
-				pub, _ := os.ReadFile(key + ".pub")
-				fmt.Fprintf(out, "crate: the deploy key to add, with write access: %s", pub)
 			}
-			if _, err := git("config", "core.sshCommand", "ssh -i "+key+" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"); err != nil {
-				return err
+			if _, err := git("config", "--get", "core.sshCommand"); err == nil {
+				if o, err := git("config", "--unset", "core.sshCommand"); err != nil {
+					return fmt.Errorf("git config --unset core.sshCommand: %s", o)
+				}
+			}
+			if home, err := os.UserHomeDir(); err == nil {
+				key := filepath.Join(home, ".ssh", "crate-"+strings.TrimSuffix(filepath.Base(bare), ".git"))
+				for _, f := range []string{key, key + ".pub"} {
+					if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -235,10 +238,8 @@ func applyVerb(args []string) error {
 			fmt.Printf("crate: %s seeded from GitHub's main (%s)\n", repo, strings.TrimSpace(string(sha)))
 			continue
 		}
-		home, _ := os.UserHomeDir()
-		pub, _ := os.ReadFile(filepath.Join(home, ".ssh", "crate-"+repo+".pub"))
-		fmt.Fprintf(os.Stderr, "crate: %s has no main: GitHub refused the fetch. Add its deploy key, with write access, then apply again: %s\n",
-			repo, strings.TrimSpace(string(pub)))
+		fmt.Fprintf(os.Stderr, "crate: %s has no main: GitHub refused the fetch. Is crate's GitHub App installed on it, and its login in %s?\n",
+			repo, github.Dir())
 		failed = true
 	}
 	if failed {

@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/matta-kelly/crate/internal/github/githubtest"
 	"github.com/matta-kelly/crate/internal/status"
 )
 
@@ -22,17 +21,9 @@ func TestAnIntakeChangeGetsItsVerdictAsAStatus(t *testing.T) {
 	f.git(f.client, "init", "-q", "--bare", "-b", "main", github)
 	f.git(f.repo.Bare, "remote", "add", "github", github)
 
-	config := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", config)
-	if err := os.MkdirAll(filepath.Join(config, "crate"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(config, "crate", "github-token"), []byte("tok\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var mu sync.Mutex
 	posts := map[string][]string{} // each commit's states, in order
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	githubtest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		sha, ok := strings.CutPrefix(r.URL.Path, "/repos/owner/name/statuses/")
@@ -45,8 +36,6 @@ func TestAnIntakeChangeGetsItsVerdictAsAStatus(t *testing.T) {
 		mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	}))
-	defer api.Close()
-	t.Setenv("CRATE_GITHUB_API", api.URL)
 
 	a := f.changeFrom("a", map[string]string{"a": "a\n"}, "renovate/a")
 	b := f.changeFrom("b", map[string]string{"red": "x\n"}, "renovate/b")
@@ -74,18 +63,10 @@ func TestTheIntakeShowsEachHeadsState(t *testing.T) {
 	f.git(f.client, "init", "-q", "--bare", "-b", "main", github)
 	f.git(f.repo.Bare, "remote", "add", "github", github)
 
-	config := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", config)
-	if err := os.MkdirAll(filepath.Join(config, "crate"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(config, "crate", "github-token"), []byte("tok\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	var mu sync.Mutex
 	down := true                   // GitHub refuses each post while down
 	posts := map[string][]string{} // each commit's states GitHub took, in order
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	githubtest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		sha, _ := strings.CutPrefix(r.URL.Path, "/repos/owner/name/statuses/")
@@ -98,8 +79,6 @@ func TestTheIntakeShowsEachHeadsState(t *testing.T) {
 		posts[sha] = append(posts[sha], body["state"])
 		w.WriteHeader(http.StatusCreated)
 	}))
-	defer api.Close()
-	t.Setenv("CRATE_GITHUB_API", api.URL)
 
 	// a lands and b is refused while GitHub is down, so neither verdict is shown
 	a := f.changeFrom("a", map[string]string{"a": "a\n"}, "renovate/a")

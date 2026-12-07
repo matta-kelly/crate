@@ -8,7 +8,7 @@ tmp=$(mktemp -d)
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own
 export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
 export CRATE_EVENTS="$tmp/.events" # nor its events: a watcher of the real ones would start on a test's publish
-export XDG_CONFIG_HOME="$tmp/.config" # and its config: no GitHub token, so no status is posted
+export XDG_CONFIG_HOME="$tmp/.config" # and its config: no GitHub App login, so no status is posted
 unset CRATE_GITHUB_API
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 trap 'pkill -f "crate (queue|postsubmit|ship) $tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
@@ -53,10 +53,10 @@ if [ -e "$bare/crate/queue/$bump.log" ] && grep -q "from GitHub's renovate/x ent
   ok "a head under INTAKE enters the queue, and the record says intake"
 else not_ok "a head under INTAKE enters the queue, and the record says intake" "$out"; fi
 
-if jq -e --arg c "$bump" 'select(.kind == "status" and .commit == $c and .result == "error" and (.note | contains("no GitHub token")))' \
+if jq -e --arg c "$bump" 'select(.kind == "status" and .commit == $c and .result == "error" and (.note | contains("no GitHub App login")))' \
   "$bare/crate/log.jsonl" >/dev/null; then
-  ok "with no GitHub token, the head enters, and the record says its status was not posted"
-else not_ok "with no GitHub token, the head enters, and the record says its status was not posted" "$(grep status "$bare/crate/log.jsonl")"; fi
+  ok "with no GitHub App login, the head enters, and the record says its status was not posted"
+else not_ok "with no GitHub App login, the head enters, and the record says its status was not posted" "$(grep status "$bare/crate/log.jsonl")"; fi
 
 if [ ! -e "$bare/crate/queue/$major.log" ] && ! git -C "$bare" rev-parse -q --verify refs/intake/renovate/major-y >/dev/null; then
   ok "a branch left out with ^ is not fetched, and does not enter"

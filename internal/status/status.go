@@ -7,14 +7,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"strings"
 
+	"github.com/matta-kelly/crate/internal/github"
 	"github.com/matta-kelly/crate/internal/limit"
 )
 
@@ -28,24 +27,6 @@ const (
 	Failure = "failure" // refused: the change's own fault
 	Error   = "error"   // crate could not check it
 )
-
-// ErrNoToken: the token file is not there, so no status is posted.
-var ErrNoToken = errors.New("no GitHub token")
-
-// apiEnv names GitHub's REST API to post to, for a test that stands in for it; unset, it is GitHub's own.
-const apiEnv = "CRATE_GITHUB_API"
-
-// TokenFile is the token the posts send: $XDG_CONFIG_HOME/crate/github-token, ~/.config when it is unset. A
-// fine-grained token with commit statuses write, on the repos crate serves, and nothing else. Only a status post
-// reads it; no check, postsubmit or workspace mounts it.
-func TokenFile() string {
-	dir := os.Getenv("XDG_CONFIG_HOME")
-	if dir == "" {
-		home, _ := os.UserHomeDir()
-		dir = home + "/.config"
-	}
-	return dir + "/crate/github-token"
-}
 
 // Repo is owner/name from a github remote's url: git@github.com:owner/name.git, ssh:// or https://, or a path, whose
 // last two parts it takes.
@@ -63,14 +44,12 @@ func Repo(remote string) (string, error) {
 
 // Post writes state on sha in repo (owner/name), with description cut to GitHub's 140 characters.
 func Post(repo, sha, state, description string) error {
-	raw, err := os.ReadFile(TokenFile())
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w at %s", ErrNoToken, TokenFile())
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit.GitHub())
+	defer cancel()
+	token, err := github.Token(ctx, repo)
 	if err != nil {
 		return err
 	}
-	token := strings.TrimSpace(string(raw))
 	if r := []rune(description); len(r) > 140 {
 		description = string(r[:139]) + "…"
 	}
@@ -78,12 +57,10 @@ func Post(repo, sha, state, description string) error {
 	if err != nil {
 		return err
 	}
-	api := os.Getenv(apiEnv)
+	api := os.Getenv(github.APIEnv)
 	if api == "" {
 		api = "https://api.github.com"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit.GitHub())
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, api+"/repos/"+repo+"/statuses/"+sha, bytes.NewReader(body))
 	if err != nil {
 		return err

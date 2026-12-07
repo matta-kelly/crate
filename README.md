@@ -276,6 +276,14 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   through a link to the install (`/usr/local/lib/crate/current`) the hooks follow it to each new version. `crate apply <file|->`: make a server match its
   declaration (`GIT_HOME`, `GITHUB_BASE`, `REPOS`, `INTAKE`). A new repo's main is seeded from GitHub's. crate's own
   version is its install's
+- the login to GitHub: one GitHub App, installed on the account with all its repositories, so a new or renamed repo
+  needs nothing more than its name in `REPOS`. Its id and private key are in `$XDG_CONFIG_HOME/crate/` (`~/.config`
+  when unset): `github-app-id` and `github-app.pem`. Its permissions: contents and workflows, read and write (the copy
+  of main and its tags, the intake's fetch, a new repo's seed), and commit statuses, read and write (the status). With
+  `GITHUB_BASE=https://github.com/<owner>`, `crate init` makes `crate github-login` each bare repo's git credential
+  helper for github.com: it signs a JWT with the App's key, asks for the token of the repo's installation, and keeps it
+  in `$XDG_RUNTIME_DIR/crate/` until it has 10 minutes left. A repo set up before with a deploy key loses it
+  (`core.sshCommand`, `~/.ssh/crate-<repo>`); its key on GitHub is then unused, for the owner to delete
 - the intake: an update bot (Renovate) proposes each change as a branch on the repo's GitHub copy, and never merges.
   `INTAKE` names those branches as git refspec sources, a `^` one left out: `INTAKE="refs/heads/renovate/*
   ^refs/heads/renovate/major-*"`. Each `crate apply` fetches them into `refs/intake/` and enters each head the queue has
@@ -287,8 +295,7 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   (a major) waits for a person to land it
 - the status: crate's verdict on a change from the intake, as a commit status named `crate` on its head on GitHub,
   which the bot's pull request shows: `pending` as it enters, then `success` (landed), `failure` (refused) or
-  `error` (crate could not check it). The token: `$XDG_CONFIG_HOME/crate/github-token` (`~/.config` when unset), a
-  fine-grained one with commit statuses write on the repos crate serves. Each post is on the record, kind
+  `error` (crate could not check it). The login: crate's GitHub App (the login to GitHub, above). Each post is on the record, kind
   `status`; one that fails (no token, GitHub down) is recorded, and the change is decided all the same
   - each `crate apply` makes each head on the intake's branches show its state: the change's verdict from its log, or
     `pending` while it waits, or why the door keeps it out (`success`, on main already; `failure`, no history with

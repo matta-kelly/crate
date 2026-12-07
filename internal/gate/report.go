@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/matta-kelly/crate/internal/github"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/status"
 )
@@ -41,13 +42,13 @@ func (r *Repo) shownFile(sha string) string { return r.state("queue", sha+".stat
 
 // show makes GitHub show state on a change from the intake: it posts it unless it is the last state posted on it.
 // So a post that failed, or a verdict given before crate posted statuses, is posted by the next crate apply, and a
-// status GitHub shows already is not posted again. With no token it posts nothing: the change's first post recorded
+// status GitHub shows already is not posted again. With no App login it posts nothing: the change's first post recorded
 // that.
 func (r *Repo) show(e Entry, state, description string) {
 	if shown, err := os.ReadFile(r.shownFile(e.Sha)); err == nil && strings.TrimSpace(string(shown)) == state {
 		return
 	}
-	if _, err := os.Stat(status.TokenFile()); err != nil {
+	if !github.HasApp() {
 		return
 	}
 	r.report(e, state, description)
