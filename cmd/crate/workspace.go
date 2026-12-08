@@ -66,9 +66,24 @@ func (w *workspace) head() string {
 // the names its dev server takes from crate's own env (up -e). A person's workspace gets the machine's router for its
 // app's routes.
 func (w *workspace) system(kind string, out io.Writer, rec *record.Run, pass []string) *system.System {
-	spec := system.Spec{Kind: kind, Name: w.name, Checkout: w.root, Out: out, Record: rec, Pass: pass}
+	spec := system.Spec{Kind: kind, Name: w.name, Checkout: w.root, Out: out, Record: rec, Pass: pass, Mounts: gitMounts(w.root)}
 	if kind == system.Work {
 		spec.Router = router.New(machine.Default())
 	}
 	return system.New(machine.Default(), spec)
+}
+
+// gitMounts is the checkout's git folder when it lies outside the checkout, read-only at the same path, as the queue's
+// check mounts the bare repo: a linked worktree's .git is a file that points into the main clone's .git/worktrees, so
+// without it git does nothing in the workspace. A main clone's .git is inside its checkout, and needs none.
+func gitMounts(root string) []system.Mount {
+	out, err := exec.Command("git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return nil
+	}
+	common := filepath.Clean(strings.TrimSpace(string(out)))
+	if rel, err := filepath.Rel(root, common); err == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+		return nil
+	}
+	return []system.Mount{{Path: common}}
 }

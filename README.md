@@ -125,6 +125,8 @@ deploy/
   mounted, as user 1000 (keep-id), with no securityContext. The app's container, the first, runs `[app] command`; an
   init container runs its own command from the checkout, so a relative command (`db/migrate.sh`) runs the change's
   file. The app's container takes `up -e` (its value is written to the play's file, never to argv) and `CRATE_ROUTER`
+- a linked worktree's workspace: its main clone's git folder too, read-only at the same path, as the queue's check
+  mounts the bare repo, since the worktree's `.git` points into it. So git reads in the workspace; a commit is made outside
 - the health: the app's container's livenessProbe, which crate runs as in [A workspace](#a-workspace)
 - the ports: the app's container's named ports: the routes, `CRATE_APP_URL`, and the one a built app must have
 - the ship: app.yaml as `<name>.yaml` and prod.yaml as `<name>.prod.yaml`, each `image:` that ends in `:VERSION`
