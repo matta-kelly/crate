@@ -726,6 +726,38 @@ func TestUpTwiceChangesNothingAndDownLeavesNothing(t *testing.T) {
 	w.mustLeaveNothing()
 }
 
+// A tools member made another way than this up would make it (here its [tools] env changed; a new dev image or mount
+// is the same) is made again, with its volumes kept, and setup runs once more. One made the same way stays.
+func TestAToolsMemberMadeAnotherWayIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, worldOpts{Kind: system.Work, ToolsEnv: map[string]string{"WHICH": "one"},
+		Setup: "mkdir -p node_modules && echo ran >> node_modules/setups"})
+	w.up()
+	first := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}")
+
+	toml, err := os.ReadFile(filepath.Join(w.root, "crate.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.write("crate.toml", strings.Replace(string(toml), `WHICH = "one"`, `WHICH = "two"`, 1))
+	w.up()
+	if got := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}"); got == first {
+		t.Errorf("a changed env: expected a new tools member, got the same %s", got)
+	}
+	if got := strings.TrimSpace(w.mustRun("sh", "-c", "echo $WHICH")); got != "two" {
+		t.Errorf("the new member's env: expected two, got %q", got)
+	}
+	if got := strings.Count(w.mustRun("cat", "node_modules/setups"), "ran"); got != 2 {
+		t.Errorf("setup: expected it to run again into the kept volume (2 runs), got %d", got)
+	}
+
+	second := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}")
+	w.up()
+	if got := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}"); got != second {
+		t.Errorf("the same way: expected %s to stay, got %s", second, got)
+	}
+}
+
 // The record: up's output, every step's and every failure's, goes to the caller.
 func TestDownPutsItsOutputToTheCaller(t *testing.T) {
 	t.Parallel()

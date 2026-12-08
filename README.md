@@ -127,6 +127,9 @@ deploy/
   file. The app's container takes `up -e` (its value is written to the play's file, never to argv) and `CRATE_ROUTER`
 - a linked worktree's workspace: its main clone's git folder too, read-only at the same path, as the queue's check
   mounts the bare repo, since the worktree's `.git` points into it. So git reads in the workspace; a commit is made outside
+- a second `up`: the tools member stays when this up would make it the same way, and is made again when not (a new
+  dev image, a mount, an env; the `crate.spec` label holds the hash of how it was made), its volumes kept, so setup runs
+  once more
 - the health: the app's container's livenessProbe, which crate runs as in [A workspace](#a-workspace)
 - the ports: the app's container's named ports: the routes, `CRATE_APP_URL`, and the one a built app must have
 - the ship: app.yaml as `<name>.yaml` and prod.yaml as `<name>.prod.yaml`, each `image:` that ends in `:VERSION`

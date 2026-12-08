@@ -4,6 +4,8 @@ package system
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -488,9 +490,24 @@ func (s *System) tools(ctx context.Context, decl declaration.Declaration, folder
 		}
 	}
 
+	// The member as this up would make it, before its placement, which each start chooses again: an existing member
+	// made another way (a new dev image, a mount, an env) is made again, its volumes kept, so setup runs once more.
+	key := specKey(s.runArgs(spec))
 	made, err := s.containerExists(ctx, spec.Name)
 	if err != nil {
 		return false, err
+	}
+	if made {
+		label, err := ask(ctx, "inspect", spec.Name, "--format", `{{index .Config.Labels "`+specLabel+`"}}`)
+		if err != nil {
+			return false, err
+		}
+		if label != key {
+			if _, err := s.call(ctx, "rm", "-f", spec.Name); err != nil {
+				return false, err
+			}
+			made = false
+		}
 	}
 	if made {
 		running, err := s.running(ctx, spec.Name)
@@ -516,10 +533,21 @@ func (s *System) tools(ctx context.Context, decl declaration.Declaration, folder
 		return false, err
 	}
 	spec.Placement = placement
-	if _, err := s.call(ctx, s.runArgs(spec)...); err != nil {
+	args := s.runArgs(spec)
+	args = append(args[:4:4], append([]string{"--label", specLabel + "=" + key}, args[4:]...)...)
+	if _, err := s.call(ctx, args...); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// specLabel is the label on a tools member that holds specKey of the run that made it.
+const specLabel = "crate.spec"
+
+// specKey is a short hash of a member's run arguments: two runs with the same key make the same member.
+func specKey(args []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(args, "\x00")))
+	return hex.EncodeToString(sum[:8])
 }
 
 // setup runs the [tools] setup as node, in the checkout's root, its output to the caller.
