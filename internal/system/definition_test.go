@@ -16,7 +16,8 @@ import (
 )
 
 // definition is an app.yaml of one Pod: an init container that refuses to end well without the values' greeting, then
-// the app, which serves the greeting and the secret's word on 8080, with a livenessProbe. Each image is the one the
+// the app, which serves the greeting, the secret's word, and the same word as a file of the secret's volume on 8080,
+// with a livenessProbe. Each image is the one the
 // repo ships.
 const definition = `apiVersion: v1
 kind: Pod
@@ -32,7 +33,7 @@ spec:
   containers:
     - name: web
       image: example.test/hello:VERSION
-      command: ["sh", "-c", "mkdir -p /tmp/www && echo \"$GREETING $WORD\" >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"]
+      command: ["sh", "-c", "mkdir -p /tmp/www && echo \"$GREETING $WORD $(cat /run/hello/word)\" >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"]
       ports:
         - { name: web, containerPort: 8080 }
       env:
@@ -44,6 +45,14 @@ spec:
         readOnlyRootFilesystem: true
         allowPrivilegeEscalation: false
         capabilities: { drop: [ALL] }
+      volumeMounts:
+        - { name: word, mountPath: /run/hello, readOnly: true }
+  volumes:
+    - name: word
+      secret:
+        secretName: hello
+        items:
+          - { key: WORD, path: word }
 `
 
 const devValues = `apiVersion: v1
@@ -76,8 +85,8 @@ func TestACheckRunsTheDefinitionWithTheBuiltImage(t *testing.T) {
 		App: "[app]\nbuild = \"app.Containerfile\"\ndeploy = \"deploy\"\n", AppFiles: definedFiles(devValues)})
 	w.up()
 
-	if got := strings.Fields(w.mustRun("wget", "-qO-", "http://app:8080/")); strings.Join(got, " ") != "hello secret-word" {
-		t.Errorf("the tools member asks app: expected the values' greeting, then the secret's word, got %q", got)
+	if got := strings.Fields(w.mustRun("wget", "-qO-", "http://app:8080/")); strings.Join(got, " ") != "hello secret-word secret-word" {
+		t.Errorf("the tools member asks app: expected the values' greeting, then the secret's word as a value and as a file, got %q", got)
 	}
 	if got := strings.ReplaceAll(strings.TrimSpace(w.mustRun("sh", "-c", `echo "$CRATE_APP_URL"`)), "\r", ""); got != "http://"+w.name+"-app:8080" {
 		t.Errorf("CRATE_APP_URL: expected the app's name and its first port, got %q", got)

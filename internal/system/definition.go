@@ -131,6 +131,9 @@ func render(definition, values []byte, system, image string, dev *Dev) (Render, 
 		}
 		renameSecretRefs(c, renamed)
 	}
+	if volumes := field(spec, "volumes"); volumes != nil {
+		renameSecretRefs(volumes, renamed)
+	}
 	if dev != nil {
 		devVolumes(spec, dev)
 		for _, c := range all {
@@ -235,6 +238,12 @@ func renameSecretRefs(n *yaml.Node, renamed map[string]string) {
 			if (key == "secretKeyRef" || key == "secretRef") && value.Kind == yaml.MappingNode {
 				if to, ok := renamed[scalar(value, "name")]; ok {
 					setScalar(value, "name", to)
+				}
+			}
+			// a volume of the Secret's keys as files
+			if key == "secret" && value.Kind == yaml.MappingNode {
+				if to, ok := renamed[scalar(value, "secretName")]; ok {
+					setScalar(value, "secretName", to)
 				}
 			}
 		}
@@ -431,7 +440,7 @@ func (s *System) playApp(ctx context.Context, r Render, dev bool) error {
 	return s.route(r.Ports)
 }
 
-// removeDefined removes the app's Pod and the secrets its play made, if they are there.
+// removeDefined removes the app's Pod, the secrets its play made and their volumes, if they are there.
 func (s *System) removeDefined(ctx context.Context, pod string, secrets []string) error {
 	made, err := s.podExists(ctx, pod)
 	if err != nil {
@@ -443,6 +452,16 @@ func (s *System) removeDefined(ctx context.Context, pod string, secrets []string
 		}
 	}
 	for _, secret := range secrets {
+		// a volume of the Secret's keys as files: podman makes it as a named volume of the Secret's name
+		vol, err := s.exists(ctx, "volume", "exists", secret)
+		if err != nil {
+			return err
+		}
+		if vol {
+			if _, err := s.call(ctx, "volume", "rm", "-f", secret); err != nil {
+				return fmt.Errorf("app: the volume of the secret %s is still there: %w", secret, err)
+			}
+		}
 		made, err := s.exists(ctx, "secret", "exists", secret)
 		if err != nil {
 			return err

@@ -109,7 +109,8 @@ ports, needs and quadlets, which it holds.
 ```
 deploy/
 ├── app.yaml     the app: one Pod, its containers and init containers, their images (<publish>:VERSION), ports,
-│                livenessProbe and securityContext, and each value (configMapKeyRef) and secret (secretKeyRef) by name
+│                livenessProbe and securityContext, and each value (configMapKeyRef) and secret (secretKeyRef, or a
+│                secret volume's secretName) by name
 ├── dev.yaml     a workspace's and a check's values, a ConfigMap, and secrets, a Secret, each named as app.yaml names them
 ├── prod.yaml    production's values, a ConfigMap. Its secrets are the node's own podman secret of the same name
 └── <name>.kube  optional: the app's unit settings (UserNS, registry login, start on boot)
@@ -117,7 +118,8 @@ deploy/
 
 - the play: app.yaml with dev.yaml, as one file of crate's alone, on the system's network as `app` and
   `<name>-<folder>-app`. Each name podman keeps is the system's: the Pod `<name>-<folder>-app`, each Secret
-  `<name>-<folder>-<its name>`, so two workspaces of one repo never meet
+  `<name>-<folder>-<its name>` (and a secret volume's, which podman makes as a volume of that name), so two
+  workspaces of one repo never meet
 - the binding: each key app.yaml names, a deploy must give. podman refuses a play that lacks one, and names it
 - a check and postsubmit: `[app] build`, the image that ships, in place of each image that ends in `:VERSION`, run as
   the definition says production runs it
