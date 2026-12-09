@@ -296,7 +296,9 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 - the login to GitHub: one GitHub App, installed on the account with all its repositories, so a new or renamed repo
   needs nothing more than its name in `REPOS`. Its id and private key are in `$XDG_CONFIG_HOME/crate/` (`~/.config`
   when unset): `github-app-id` and `github-app.pem`. Its permissions: contents and workflows, read and write (the copy
-  of main and its tags, the intake's fetch, a new repo's seed), and commit statuses, read and write (the status). With
+  of main and its tags, the intake's fetch, a new repo's seed), and commit statuses, read and write (the status). The
+  update bot logs in as the same App, by `crate github-login get` at the start of each pass, so the App also has pull
+  requests and issues, read and write: Renovate opens its pull requests, and reads issues before each repo. With
   `GITHUB_BASE=https://github.com/<owner>`, `crate init` makes `crate github-login` each bare repo's git credential
   helper for github.com: it signs a JWT with the App's key, asks for the token of the repo's installation, and keeps it
   in `$XDG_RUNTIME_DIR/crate/` until it has 10 minutes left. A repo set up before with a deploy key loses it
