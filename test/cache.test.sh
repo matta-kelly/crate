@@ -43,7 +43,7 @@ setup() {
   cd "$tmp/client" || exit 1
   mkdir -p scripts .crate
   cat >crate.toml <<TOML
-crate = "4"
+crate = "5"
 name = "repo"
 image = "dev"
 

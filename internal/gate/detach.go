@@ -24,8 +24,8 @@ const (
 )
 
 // StartWorker starts the repo's worker, crate queue run <bare>, when changes wait, none runs and the machine is not
-// paused, and says which it found. Its output goes to worker.log. It also starts the publish of a green main not yet
-// published (StartShip), the dev image cache's pending work (StartCache), the declared images not yet published
+// paused, and says which it found. Its output goes to worker.log. It also starts the publish of the green main's apps
+// not yet published (StartShip), the dev image cache's pending work (StartCache), the declared images not yet published
 // (StartImages), the declared artifacts not yet published (StartArtifacts), and a postsubmit that crate could not run
 // (startRetry), so none of them, when it cannot start, ever holds the queue.
 func (r *Repo) StartWorker() (string, error) {

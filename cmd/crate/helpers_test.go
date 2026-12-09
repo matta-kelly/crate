@@ -53,7 +53,7 @@ func TestMain(m *testing.M) {
 
 // fixtureDeclaration declares the fixture: its name, and the template's three inputs. crate.toml is no input, so
 // the golden hash is the inputs' alone.
-const fixtureDeclaration = "name = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n\n[tools]\nsetup = \"npm ci\"\n"
+const fixtureDeclaration = "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n\n[tools]\nsetup = \"npm ci\"\n"
 
 // the template's three inputs, each one fixed line, and one other file
 var inputFiles = map[string]string{

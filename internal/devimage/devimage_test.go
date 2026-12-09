@@ -48,7 +48,7 @@ func given(t *testing.T) (root, calls string) {
 	root = filepath.Join(dir, "que-pasa")
 	files := map[string]string{
 		".crate/pod.yaml": "a\n", ".crate/Containerfile": "b\n", "package-lock.json": "c\n",
-		"crate.toml": "name = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n",
+		"crate.toml": "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n",
 	}
 	for p, c := range files {
 		full := filepath.Join(root, p)

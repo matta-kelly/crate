@@ -53,7 +53,9 @@ type Spec struct {
 	Router      Router            // a person's workspace's routes; nil for none
 	Image       string            // the tools member's image when the caller has one; "" for the repo's dev image
 	Record      *record.Run       // the run that records Hold's, Image's and Up's steps; nil for none
-	Annotations map[string]string // the built app's image annotations (ship.Annotations); nil for none
+	Annotations map[string]string // each built app's image annotations (ship.Annotations); nil for none
+	// Apps names the apps a check and postsubmit build and play; a workspace and an attempt run each app's dev server
+	Apps []string
 }
 
 // System is a system of one name on one machine.
@@ -64,8 +66,10 @@ type System struct {
 	bound  bool
 	image  string
 	played []Service
-	placed machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
-	remote func() bool       // whether podman is a client of a remote engine; engineRemote when nil
+	// the apps it played, so its down removes one that crate.toml no longer names
+	playedApps []declaration.App
+	placed     machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
+	remote     func() bool       // whether podman is a client of a remote engine; engineRemote when nil
 }
 
 // New makes a system on m. It starts nothing.
@@ -146,6 +150,10 @@ func (s *System) Up(ctx context.Context) (err error) {
 	if err != nil {
 		return fault.Change(err)
 	}
+	apps, err := s.shapes(decl)
+	if err != nil {
+		return err
+	}
 	if s.spec.Kind == Attempt {
 		made, err := s.Made()
 		if err != nil {
@@ -203,7 +211,7 @@ func (s *System) Up(ctx context.Context) (err error) {
 	overlay := readied == kept || readied == primed
 
 	step = s.spec.Record.Step(record.Tools)
-	created, err := s.tools(ctx, decl, folders, overlay)
+	created, err := s.tools(ctx, decl, folders, apps, overlay)
 	step.End(err, "")
 	if err != nil {
 		return err
@@ -220,7 +228,7 @@ func (s *System) Up(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	return s.app(ctx, decl, folders)
+	return s.apps(ctx, folders, apps)
 }
 
 // network makes the system's network when it is not there. An attempt's has no way out.
@@ -284,17 +292,23 @@ func (s *System) Services() error {
 	return s.play(ctx, services, true)
 }
 
-// Logs writes a member's output to out.
+// Logs writes a member's output to out: the tools member's, an app's by its name, or a service's.
 func (s *System) Logs(member string, out io.Writer) error {
 	name := s.spec.Name + "-tools"
-	switch {
-	case member == "app":
-		name = s.appName()
-		if decl, _, err := s.read(); err == nil {
-			_, name = s.shape(decl.App)
-		}
-	case member != "" && member != "tools":
+	if member != "" && member != "tools" {
 		name = s.spec.Name + "-" + member + "-" + member
+		if decl, _, err := s.read(); err == nil {
+			for _, a := range decl.Apps {
+				if a.Name != member {
+					continue
+				}
+				r, err := s.shape(a, "", nil)
+				if err != nil {
+					return fmt.Errorf("logs %s: %w", member, err)
+				}
+				name = r.Container
+			}
+		}
 	}
 	if err := process.Run(context.Background(), process.Call{Name: "podman logs", Prog: "podman", Args: []string{"logs", name},
 		Stdout: out, Stderr: out, Limit: limit.Podman()}); err != nil {
@@ -319,6 +333,7 @@ func (s *System) remove(keep []string, release bool) error {
 	decl, services, err := s.read()
 	if err != nil {
 		services = s.played
+		decl = declaration.Declaration{}
 	}
 	var tools []string
 	if err == nil {
@@ -333,7 +348,7 @@ func (s *System) remove(keep []string, release bool) error {
 		serviceVolumes = append(serviceVolumes, volumesOf(service.Document)...)
 	}
 
-	if err := s.removeApp(ctx); err != nil {
+	if err := s.removeApps(ctx, decl.Apps); err != nil {
 		return err
 	}
 	for _, service := range services {
@@ -457,23 +472,18 @@ func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (memb
 	return spec, nil
 }
 
-// tools makes or starts the tools member and says whether it is new, so setup runs once. With overlay, its volumes
-// are the kept ones as overlays (warm.go).
-func (s *System) tools(ctx context.Context, decl declaration.Declaration, folders []string, overlay bool) (bool, error) {
+// tools makes or starts the tools member, with the env it reaches the apps by, and says whether it is new, so setup
+// runs once. With overlay, its volumes are the kept ones as overlays (warm.go).
+func (s *System) tools(ctx context.Context, decl declaration.Declaration, folders []string, apps []shaped, overlay bool) (bool, error) {
 	spec, err := s.toolsSpec(decl, folders)
 	if err != nil {
 		return false, err
 	}
-	if url := s.appURL(decl.App); url != "" {
-		spec.Env = append(spec.Env, "CRATE_APP_URL="+url)
-	}
-	routerEnv, err := s.routerEnv(decl.App)
+	appEnv, err := s.appEnv(apps)
 	if err != nil {
 		return false, err
 	}
-	if routerEnv != "" {
-		spec.Env = append(spec.Env, routerEnv)
-	}
+	spec.Env = append(spec.Env, appEnv...)
 	for i := range spec.Volumes {
 		spec.Volumes[i].Overlay = overlay
 	}
@@ -564,8 +574,11 @@ func (s *System) setup(ctx context.Context, command string) error {
 
 // read is the checkout's declaration and its rendered services, refused before anything starts.
 func (s *System) read() (declaration.Declaration, []Service, error) {
-	data, err := os.ReadFile(filepath.Join(s.spec.Checkout, "crate.toml"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	data, err := os.ReadFile(filepath.Join(s.spec.Checkout, declaration.File))
+	if errors.Is(err, os.ErrNotExist) {
+		return declaration.Declaration{}, nil, nil
+	}
+	if err != nil {
 		return declaration.Declaration{}, nil, err
 	}
 	decl, err := declaration.Parse(data)

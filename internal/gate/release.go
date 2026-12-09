@@ -97,16 +97,15 @@ func (r *Repo) Release(commit string, out io.Writer) {
 			fmt.Fprintf(out, "crate: the images' publish did not start: %v; crate apply starts it again\n", err)
 		}
 	}
-	if decl.Ship == "" {
-		return
-	}
-	// An image has no version: its tag is its commit, and it publishes from a process of its own (ship.go).
-	if decl.ShipsImage() {
+	// An app's image has no version: its tag is a build number, and it publishes from a process of its own (ship.go).
+	if decl.Publishes() {
 		if err := r.StartShip(); err != nil {
-			fmt.Fprintf(out, "crate: the image's publish did not start: %v; crate apply starts it again\n", err)
-			return
+			fmt.Fprintf(out, "crate: the apps' publish did not start: %v; crate apply starts it again\n", err)
+		} else {
+			fmt.Fprintf(out, "crate: %s's apps publish in the background; each pin line goes to %s and the record\n", short(main), r.state("ship", "run.log"))
 		}
-		fmt.Fprintf(out, "crate: %s's image publishes in the background; its pin line goes to %s and the record\n", short(main), r.state("ship", "run.log"))
+	}
+	if decl.Ship == "" {
 		return
 	}
 	packages := decl.PackageList()

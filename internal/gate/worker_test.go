@@ -43,7 +43,7 @@ func newFixture(t *testing.T, decl string) *fixture {
 	bare := filepath.Join(dir, "repo.git")
 	f.git(dir, "init", "-q", "--bare", "-b", "main", bare)
 	f.git(dir, "init", "-q", "-b", "main", f.client)
-	f.write("crate.toml", decl)
+	f.write("crate.toml", "crate = \"5\"\n"+decl)
 	f.write("file", "one\n")
 	f.git(f.client, "add", "-A")
 	f.git(f.client, "commit", "-qm", "base")

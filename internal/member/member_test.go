@@ -92,41 +92,6 @@ func TestToolsEnvIsHomeAndTheDeclaredEnv(t *testing.T) {
 	}
 }
 
-// Built passes through what the app gives it and adds nothing of the tools member.
-func TestBuiltGivesTheAppsMemberItsSpec(t *testing.T) {
-	spec := member.Built(member.BuiltOptions{
-		Name:      "stateball-stateball-app",
-		Image:     "stateball:1",
-		Network:   "stateball-stateball",
-		Aliases:   []string{"stateball-stateball-app"},
-		Command:   []string{"serve"},
-		Env:       []string{"A=B"},
-		Mounts:    []member.Mount{{Source: "/data", Target: "/data", ReadOnly: true}},
-		Volumes:   []member.Volume{{Name: "v", Path: "/v"}},
-		Placement: "crate-check-1.slice",
-	})
-	rows := []struct {
-		name string
-		got  any
-		want any
-	}{
-		{"the name", spec.Name, "stateball-stateball-app"},
-		{"the image", spec.Image, "stateball:1"},
-		{"the network", spec.Network, "stateball-stateball"},
-		{"the alias", spec.Aliases, []string{"stateball-stateball-app"}},
-		{"the command", spec.Command, []string{"serve"}},
-		{"the env", spec.Env, []string{"A=B"}},
-		{"the mounts", spec.Mounts, []member.Mount{{Source: "/data", Target: "/data", ReadOnly: true}}},
-		{"the volumes", spec.Volumes, []member.Volume{{Name: "v", Path: "/v"}}},
-		{"the placement", string(spec.Placement), "crate-check-1.slice"},
-	}
-	for _, row := range rows {
-		if !reflect.DeepEqual(row.got, row.want) {
-			t.Errorf("%s: expected %v, got %v", row.name, row.want, row.got)
-		}
-	}
-}
-
 func envOf(env []string) map[string]string {
 	got := map[string]string{}
 	for _, e := range env {

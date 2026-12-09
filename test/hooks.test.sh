@@ -22,7 +22,7 @@ setup() {
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
   mkdir scripts
-  printf 'crate = "1"\nimage = "%s"\n' "$alpine" >crate.toml
+  printf 'crate = "5"\nimage = "%s"\n' "$alpine" >crate.toml
   cat >scripts/check.sh <<'SH'
 #!/bin/sh
 echo "base=${CHECK_BASE:-none}"
@@ -144,7 +144,7 @@ $out"; fi
 
 # a check past its limit is stopped and the change not landed; the next land is not held by it
 setup
-printf 'crate = "1"\nimage = "%s"\ntimeout = "3"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\ntimeout = "3"\n' "$alpine" >crate.toml
 touch slow && sed -i 's/sleep 3/sleep 30/' scripts/check.sh && git add -A && git commit -qm hang
 before=$(main_of "$tmp/repo.git")
 start=$(date +%s)
@@ -163,7 +163,7 @@ else not_ok "the next land is not held by the stopped check"; fi
 # image "dev": the check runs in crate's own dev image of the change, put on this machine by crate dev-image local:
 # here its copy, tagged by hand, so the test builds nothing
 setup
-printf 'crate = "2"\nname = "repo"\nimage = "dev"\n\n[dev]\nimage = "localhost/crate-test-dev"\ninputs = ["Containerfile"]\ncontainerfile = "Containerfile"\n' >crate.toml
+printf 'crate = "5"\nname = "repo"\nimage = "dev"\n\n[dev]\nimage = "localhost/crate-test-dev"\ninputs = ["Containerfile"]\ncontainerfile = "Containerfile"\n' >crate.toml
 echo "FROM $alpine" >Containerfile
 git add -A && git commit -qm dev
 dev="localhost/crate-test-dev:$("$root/bin/crate" dev-image hash)"
@@ -176,8 +176,8 @@ else not_ok "image dev: the check runs in crate's dev image of the change" "$out
 
 # image "dev" in a repo that does not declare itself: no name, or no [dev] inputs. crate guesses neither, so the
 # change is not landed, with the key it lacks
-for row in 'no name|crate = "2"\nimage = "dev"\n\n[dev]\ninputs = ["Containerfile"]\ncontainerfile = "Containerfile"\n|needs name' \
-  'no [dev] inputs|crate = "2"\nname = "repo"\nimage = "dev"\n|needs [dev] inputs'; do
+for row in 'no name|crate = "5"\nimage = "dev"\n\n[dev]\ninputs = ["Containerfile"]\ncontainerfile = "Containerfile"\n|needs name' \
+  'no [dev] inputs|crate = "5"\nname = "repo"\nimage = "dev"\n|needs [dev] inputs'; do
   IFS='|' read -r what toml says <<<"$row"
   setup
   before=$(main_of "$tmp/repo.git")
@@ -217,7 +217,7 @@ push_tags() {
 # a version tag is refused on every repo, whatever its settings say: one that ships a package folder, one that ships
 # nothing. Each row is a tag shape release counts from: full, short, prerelease, a folder's.
 setup
-printf 'crate = "1"\nimage = "%s"\nship = "npm"\npackages = ". it"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\nship = "npm"\npackages = ". it"\n' "$alpine" >crate.toml
 mkdir it && touch it/a
 git add -A && git commit -qm "chore: ship"
 land >/dev/null
@@ -257,7 +257,7 @@ else not_ok "a tag that is no version is kept" "repo: $got"; fi
 
 # crate's own tags, made in the bare repo by release, are not touched: the version follows a land, and goes to github
 setup
-printf 'crate = "1"\nimage = "%s"\nship = "npm"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\nship = "npm"\n' "$alpine" >crate.toml
 git add -A && git commit -qm "chore: ship"
 land >/dev/null
 git -C "$tmp/repo.git" tag v0.1.0 main
@@ -269,20 +269,17 @@ if grep -q "crate: landed" <<<"$out" && [ "$(tags_of "$tmp/repo.git")" = "v0.1.0
 else not_ok "crate's own version tags are made and copied as before" "repo: $(tags_of "$tmp/repo.git") github: $(tags_of "$tmp/github.git")
 $out"; fi
 
-# the check is a workspace: it reaches its own service by name and its built app as app, and leaves nothing but its
-# kept volume
+# the check is a workspace: it reaches its own service by name and its built app by its name, and leaves nothing but
+# its kept volume
 busybox=docker.io/library/busybox:latest
 setup
+mkdir -p web
 cat >>crate.toml <<TOML
 services = "pod.yaml"
 
-[app]
-build = "app.Containerfile"
-health = "wget -qO- http://127.0.0.1:8080/"
-
-[[app.ports]]
+[[apps]]
 name = "web"
-port = 8080
+folder = "web"
 TOML
 cat >pod.yaml <<YAML
 apiVersion: v1
@@ -295,21 +292,36 @@ spec:
       image: $busybox
       command: ["sh", "-c", "echo service-up >/tmp/index.html; exec httpd -f -p 5432 -h /tmp"]
 YAML
-cat >app.Containerfile <<DOCKER
+cat >web/app.yaml <<'YAML'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+spec:
+  containers:
+    - name: web
+      image: example.test/web:VERSION
+      ports:
+        - { name: web, containerPort: 8080 }
+      livenessProbe:
+        exec: { command: ["wget", "-qO-", "http://127.0.0.1:8080/"] }
+YAML
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\ndata: {}\n' >web/dev.yaml
+cat >web/Containerfile <<DOCKER
 FROM $busybox
 CMD ["sh", "-c", "mkdir -p /tmp/www && echo built-app >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"]
 DOCKER
 cat >scripts/check.sh <<'SH'
 #!/bin/sh
 echo "service says $(wget -qO- http://postgres:5432/)"
-echo "app says $(wget -qO- http://app:8080/)"
+echo "app says $(wget -qO- http://web:8080/)"
 SH
 git add -A && git commit -qm "chore: a service and an app"
 out=$(land)
 if [ "$(main_of "$tmp/repo.git")" = "$(git rev-parse HEAD)" ] && grep -q "service says service-up" <<<"$out" &&
   grep -q "app says built-app" <<<"$out"; then
-  ok "the check reaches its service by name and its built app as app"
-else not_ok "the check reaches its service by name and its built app as app" "$out"; fi
+  ok "the check reaches its service by name and its built app by its name"
+else not_ok "the check reaches its service by name and its built app by its name" "$out"; fi
 left=$( { "$engine" ps -a --format '{{.Names}}'; "$engine" pod ls --format '{{.Name}}'
   "$engine" network ls --format '{{.Name}}'; } | grep '^crate-repo-check' | tr '\n' ' ')
 if [ -z "$left" ] && "$engine" volume exists crate-repo-check-0-node-modules; then

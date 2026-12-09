@@ -134,18 +134,6 @@ func (s *System) runArgs(spec member.Spec) []string {
 		args = append(args, "--user", spec.User)
 	}
 	args = append(args, "--security-opt", "label=disable")
-	if spec.ReadOnlyRoot {
-		args = append(args, "--read-only")
-	}
-	for _, capability := range spec.DropCapabilities {
-		args = append(args, "--cap-drop", capability)
-	}
-	if spec.NoNewPrivileges {
-		args = append(args, "--security-opt", "no-new-privileges")
-	}
-	if spec.Health != "" {
-		args = append(args, "--health-cmd", spec.Health, "--health-interval", "disable")
-	}
 	if spec.CPUs != "" {
 		args = append(args, "--cpus", spec.CPUs)
 	}

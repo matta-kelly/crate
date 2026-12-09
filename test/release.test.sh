@@ -20,7 +20,7 @@ setup() {
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
   mkdir scripts it
-  printf 'crate = "1"\nimage = "%s"\n%s\n' "$alpine" "$1" >crate.toml
+  printf 'crate = "5"\nimage = "%s"\n%s\n' "$alpine" "$1" >crate.toml
   printf '#!/bin/sh\necho "check passed"\n' >scripts/check.sh
   chmod +x scripts/check.sh
   touch it/a

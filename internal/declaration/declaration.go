@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -50,41 +51,47 @@ func (t Tools) Folders() ([]string, error) {
 	}
 }
 
-// Port is one of the app's ports: its name, the label of its route, and its number inside the app.
-type Port struct {
-	Name string `toml:"name"`
-	Port int    `toml:"port"`
-}
-
-// App is the [app] table: how the repo's app runs. build is the image that ships, which a check and postsubmit
-// run as production does; command is the dev server, which a person's workspace and an attempt run in the dev
-// image; health is the command run inside the app that says it is ready, as a quadlet's HealthCmd; env is the
-// built app's env in crate's runs; ports are its ports, the first the workspace's own host. needs is the shape of
-// the app's binding: the env each place that runs it must give (the workspace by [tools] env or up -e, a check by
-// env, production by its own), and without which the built image refuses to start. publish is the repository the
-// image ships to when ship is "image", and quadlets the folder of its run files, which ship beside it.
-//
-// deploy is the folder of the app's definition, in place of build's env, health, ports, needs and quadlets:
-// app.yaml, how the app runs everywhere, and each deploy's values, dev.yaml and prod.yaml. Its definition holds
-// the health, the ports and each key a deploy must give; build is the image it runs in a check, command the dev
-// server it runs in a workspace, and app.yaml with prod.yaml are the run files that ship beside the image.
+// App is one [[apps]]: an app the repo runs, each its own Pod, built, played and shipped on its own. name names it
+// everywhere: its Pod, its alias on a system's network, its image and its pin line, so it is unique across the fleet,
+// and path.Base(publish) is it. folder holds its definition: app.yaml, how it runs everywhere, and each deploy's values,
+// dev.yaml and prod.yaml (with <name>.kube, its own unit settings, when it ships). build is the image that ships,
+// which a check and postsubmit run as production does; command is the dev server a person's workspace and an attempt
+// run in the dev image; publish is the repository the image ships to, with no tag, and an app with none never ships.
+// inputs are the shared paths it reads beyond its own (Inputs): a change to one of them builds and plays it again.
 type App struct {
-	Build    string            `toml:"build"`
-	Command  string            `toml:"command"`
-	Health   string            `toml:"health"`
-	Env      map[string]string `toml:"env"`
-	Ports    []Port            `toml:"ports"`
-	Needs    []string          `toml:"needs"`
-	Publish  string            `toml:"publish"`
-	Quadlets string            `toml:"quadlets"`
-	Deploy   string            `toml:"deploy"`
+	Name    string   `toml:"name"`
+	Folder  string   `toml:"folder"`
+	Build   string   `toml:"build"`
+	Command string   `toml:"command"`
+	Publish string   `toml:"publish"`
+	Shared  []string `toml:"inputs"`
 }
 
-// ShipImage is the ship that publishes the image a check built and ran, with its run files beside it.
-const ShipImage = "image"
+// Containerfile is the app's build: build, or the folder's Containerfile when it names none.
+func (a App) Containerfile() string {
+	if a.Build != "" {
+		return a.Build
+	}
+	return path.Join(a.Folder, "Containerfile")
+}
 
-// ShipsImage says the repo ships its app's image.
-func (d Declaration) ShipsImage() bool { return d.Ship == ShipImage }
+// Inputs is every path the app is made from: its folder, its build, crate.toml, and the shared paths it names. Only a
+// change to one of them builds it again, and its tag is the build number of the last main that changed one.
+func (a App) Inputs() []string {
+	inputs := []string{a.Folder, a.Containerfile(), File}
+	for _, in := range a.Shared {
+		if !slices.Contains(inputs, in) {
+			inputs = append(inputs, in)
+		}
+	}
+	return inputs
+}
+
+// File is the declaration's path in the repo.
+const File = "crate.toml"
+
+// Version is the one value of the crate key this crate reads. Version 5 declares each app as [[apps]].
+const Version = "5"
 
 // Image is one [[images]]: an image the repo builds from its own files and publishes, for a node or another repo to
 // pin (internal/gate/images.go).
@@ -126,7 +133,7 @@ type Declaration struct {
 	Services          string     `toml:"services"`
 	Dev               Dev        `toml:"dev"`
 	Tools             Tools      `toml:"tools"`
-	App               App        `toml:"app"`
+	Apps              []App      `toml:"apps"`
 	Images            []Image    `toml:"images"`
 	Artifacts         []Artifact `toml:"artifacts"`
 }
@@ -139,10 +146,12 @@ func (d Declaration) PackageList() []string {
 	return []string{"."}
 }
 
-var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
-// Parse reads the text of a crate.toml. A key it does not know is an error that names it.
+// Parse reads the text of a crate.toml. A key it does not know is an error that names it, and a key of an older
+// version an error that names its replacement.
 func Parse(data []byte) (Declaration, error) {
+	if err := checkRemoved(data); err != nil {
+		return Declaration{}, err
+	}
 	var d Declaration
 	dec := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields()
 	if err := dec.Decode(&d); err != nil {
@@ -156,63 +165,92 @@ func Parse(data []byte) (Declaration, error) {
 		}
 		return Declaration{}, fmt.Errorf("crate.toml: %w", err)
 	}
+	if d.Crate != Version {
+		return Declaration{}, fmt.Errorf("crate.toml: crate = %q: this crate reads crate = %q, which declares each app as [[apps]]", d.Crate, Version)
+	}
 	if err := checkImages(d.Images); err != nil {
 		return Declaration{}, err
 	}
 	if err := checkArtifacts(d); err != nil {
 		return Declaration{}, err
 	}
+	if err := checkApps(d.Apps); err != nil {
+		return Declaration{}, err
+	}
 	if d.Batch < 0 {
 		return Declaration{}, fmt.Errorf("crate.toml: batch is %d: expected a count of changes, 1 or more", d.Batch)
 	}
-	if d.App.Deploy != "" {
-		var held []string
-		for key, set := range map[string]bool{"env": d.App.Env != nil, "health": d.App.Health != "", "ports": d.App.Ports != nil,
-			"needs": d.App.Needs != nil, "quadlets": d.App.Quadlets != ""} {
-			if set {
-				held = append(held, key)
-			}
-		}
-		if len(held) > 0 {
-			sort.Strings(held)
-			return Declaration{}, fmt.Errorf("crate.toml: [app] deploy holds the app's definition; [app] %s goes, as its app.yaml and dev.yaml hold it", strings.Join(held, ", "))
-		}
-	}
-	if d.App.Build != "" && d.App.Deploy == "" && len(d.App.Ports) == 0 {
-		return Declaration{}, fmt.Errorf("crate.toml: [app] build has no [[app.ports]]: a built app must say the port it serves")
-	}
-	if d.Ship == ShipImage {
-		var missing []string
-		runFiles := d.App.Quadlets
-		if d.App.Deploy != "" {
-			runFiles = d.App.Deploy
-		}
-		for key, value := range map[string]string{"[app] build": d.App.Build, "[app] publish": d.App.Publish, "[app] quadlets or deploy": runFiles} {
-			if value == "" {
-				missing = append(missing, key)
-			}
-		}
-		if len(missing) > 0 {
-			sort.Strings(missing)
-			return Declaration{}, fmt.Errorf("crate.toml: ship = %q needs %s: the image, where it ships, and its run files", ShipImage, strings.Join(missing, ", "))
-		}
-		if strings.Contains(d.App.Publish, "@") || strings.Contains(d.App.Publish[strings.LastIndex(d.App.Publish, "/")+1:], ":") {
-			return Declaration{}, fmt.Errorf("crate.toml: [app] publish %q: expected a repository with no tag; crate tags each image by its commit", d.App.Publish)
-		}
-	} else if d.App.Publish != "" || d.App.Quadlets != "" {
-		return Declaration{}, fmt.Errorf("crate.toml: [app] publish and quadlets are the image's ship; expected ship = %q", ShipImage)
-	}
-	for _, need := range d.App.Needs {
-		if !envName.MatchString(need) {
-			return Declaration{}, fmt.Errorf("crate.toml: [app] needs %q: expected an env name (A-Z, a-z, 0-9 and _, not first a digit)", need)
-		}
-	}
-	for _, p := range d.App.Ports {
-		if p.Name == "" || p.Port < 1 || p.Port > 65535 {
-			return Declaration{}, fmt.Errorf("crate.toml: [[app.ports]] %q %d: expected a name and a port from 1 to 65535", p.Name, p.Port)
-		}
-	}
 	return d, nil
+}
+
+// removed is each key an [[apps]] no longer takes, with what holds it now.
+var removed = map[string]string{
+	"env":      "the app's values are its folder's dev.yaml (a workspace and a check) and prod.yaml (production)",
+	"health":   "the app's health is the livenessProbe of the first container in its folder's app.yaml",
+	"ports":    "the app's ports are the named ports of the first container in its folder's app.yaml",
+	"needs":    "each key the app needs is the one its folder's app.yaml names (configMapKeyRef, secretKeyRef)",
+	"quadlets": "the app's run files are its folder's app.yaml and prod.yaml, with its own <name>.kube",
+	"deploy":   "folder names the app's definition",
+}
+
+// checkRemoved refuses the keys an older version of crate.toml had, each with what takes its place.
+func checkRemoved(data []byte) error {
+	var raw map[string]any
+	if err := toml.Unmarshal(data, &raw); err != nil {
+		return nil // the strict decode names the error
+	}
+	if _, ok := raw["app"]; ok {
+		return fmt.Errorf("crate.toml: [app] is gone: declare each app as [[apps]] (name, folder, build, command, publish, inputs), its folder holding its app.yaml and dev.yaml")
+	}
+	if raw["ship"] == "image" {
+		return fmt.Errorf("crate.toml: ship = \"image\" is gone: an [[apps]] with publish ships its image; ship names only how a version ships (npm, source)")
+	}
+	apps, _ := raw["apps"].([]any)
+	for _, a := range apps {
+		app, _ := a.(map[string]any)
+		keys := make([]string, 0, len(app))
+		for key := range app {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if instead, ok := removed[key]; ok {
+				return fmt.Errorf("crate.toml: [[apps]] %s is gone: %s", key, instead)
+			}
+		}
+	}
+	return nil
+}
+
+var appName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// checkApps refuses an [[apps]] crate cannot run: one with no name or a name two apps share, a name that is not one
+// podman and a registry both take, no folder, or a publish with a tag or whose last part is not its name.
+func checkApps(apps []App) error {
+	seen := map[string]bool{}
+	for _, a := range apps {
+		switch {
+		case a.Name == "":
+			return fmt.Errorf("crate.toml: an [[apps]] has no name")
+		case !appName.MatchString(a.Name):
+			return fmt.Errorf("crate.toml: [[apps]] name %q: expected a-z, 0-9 and -, not first or last a -", a.Name)
+		case seen[a.Name]:
+			return fmt.Errorf("crate.toml: two [[apps]] are named %s", a.Name)
+		case a.Folder == "":
+			return fmt.Errorf("crate.toml: [[apps]] %s has no folder: the folder of its app.yaml and dev.yaml", a.Name)
+		case a.Publish != "" && (strings.Contains(a.Publish, "@") || strings.Contains(path.Base(a.Publish), ":")):
+			return fmt.Errorf("crate.toml: [[apps]] %s publish %s: expected a repository with no tag; crate tags each build", a.Name, a.Publish)
+		case a.Publish != "" && path.Base(a.Publish) != a.Name:
+			return fmt.Errorf("crate.toml: [[apps]] %s publish %s: its last part must be the app's name, %s", a.Name, a.Publish, a.Name)
+		}
+		seen[a.Name] = true
+	}
+	return nil
+}
+
+// Publishes says one of the apps ships its image.
+func (d Declaration) Publishes() bool {
+	return slices.ContainsFunc(d.Apps, func(a App) bool { return a.Publish != "" })
 }
 
 // DefaultBatch is the most changes the merge queue checks in one run when crate.toml names no batch.
@@ -262,7 +300,7 @@ func checkArtifacts(d Declaration) error {
 			return fmt.Errorf("crate.toml: two [[artifacts]] publish %s", a.Publish)
 		case a.Containerfile == "":
 			return fmt.Errorf("crate.toml: [[artifacts]] %s has no containerfile", a.Publish)
-		case d.Ship == "" || d.ShipsImage():
+		case d.Ship == "":
 			return fmt.Errorf("crate.toml: [[artifacts]] %s ships a version, and ship = %q makes none", a.Publish, d.Ship)
 		case !slices.Contains(d.PackageList(), a.Pkg()):
 			return fmt.Errorf("crate.toml: [[artifacts]] %s ships package %s, which packages does not name", a.Publish, a.Pkg())

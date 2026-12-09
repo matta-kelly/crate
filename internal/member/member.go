@@ -28,24 +28,20 @@ type Volume struct {
 
 // Spec is one member of one system. A field it does not set is the preset's or the image's.
 type Spec struct {
-	Name             string
-	Image            string
-	User             string
-	Userns           string
-	Command          []string
-	Env              []string
-	Mounts           []Mount
-	Volumes          []Volume
-	Aliases          []string
-	Network          string
-	Placement        machine.Placement
-	ReadOnlyRoot     bool
-	DropCapabilities []string
-	NoNewPrivileges  bool
-	Health           string
-	CPUs             string
-	Memory           string
-	Once             bool // runs its command in the foreground, and is removed when it ends
+	Name      string
+	Image     string
+	User      string
+	Userns    string
+	Command   []string
+	Env       []string
+	Mounts    []Mount
+	Volumes   []Volume
+	Aliases   []string
+	Network   string
+	Placement machine.Placement
+	CPUs      string
+	Memory    string
+	Once      bool // runs its command in the foreground, and is removed when it ends
 }
 
 // ToolsOptions is what a tools member is made from.
@@ -55,20 +51,6 @@ type ToolsOptions struct {
 	Image     string
 	Folders   []string
 	Env       map[string]string
-	Placement machine.Placement
-}
-
-// BuiltOptions is what a built app member is made from.
-type BuiltOptions struct {
-	Name      string
-	Image     string
-	Network   string
-	Aliases   []string
-	Command   []string
-	Env       []string
-	Mounts    []Mount
-	Volumes   []Volume
-	Health    string
 	Placement machine.Placement
 }
 
@@ -107,27 +89,6 @@ func Tools(o ToolsOptions) Spec {
 		Aliases:   []string{o.System + "-tools"},
 		Network:   o.System,
 		Placement: o.Placement,
-	}
-}
-
-// Built makes a built app member of a system, run as production runs it: user 1000, a read-only root, every
-// capability dropped and no new privileges.
-func Built(o BuiltOptions) Spec {
-	return Spec{
-		Name:             o.Name,
-		Image:            o.Image,
-		User:             "1000:1000",
-		Network:          o.Network,
-		Aliases:          o.Aliases,
-		Command:          o.Command,
-		Env:              o.Env,
-		Mounts:           o.Mounts,
-		Volumes:          o.Volumes,
-		Placement:        o.Placement,
-		ReadOnlyRoot:     true,
-		DropCapabilities: []string{"ALL"},
-		NoNewPrivileges:  true,
-		Health:           o.Health,
 	}
 }
 

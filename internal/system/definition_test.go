@@ -1,6 +1,6 @@
 package system_test
 
-// The app from its definition ([app] deploy) on real podman: the dev server from the checkout in a person's
+// An app from its definition (its [[apps]] folder) on real podman: the dev server from the checkout in a person's
 // workspace, behind the router; the built image in a check, as the definition says production runs it; and a deploy
 // that lacks a key the definition names.
 
@@ -79,20 +79,28 @@ func definedFiles(values string) map[string]string {
 	}
 }
 
+// hello is the [[apps]] of the definition: hello, in deploy, built from app.Containerfile, with command its dev server.
+func hello(command string) string {
+	table := "[[apps]]\nname = \"hello\"\nfolder = \"deploy\"\nbuild = \"app.Containerfile\"\n"
+	if command != "" {
+		table += "command = " + fmt.Sprintf("%q", command) + "\n"
+	}
+	return table
+}
+
 func TestACheckRunsTheDefinitionWithTheBuiltImage(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true,
-		App: "[app]\nbuild = \"app.Containerfile\"\ndeploy = \"deploy\"\n", AppFiles: definedFiles(devValues)})
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: hello(""), AppFiles: definedFiles(devValues), Built: []string{"hello"}})
 	w.up()
 
-	if got := strings.Fields(w.mustRun("wget", "-qO-", "http://app:8080/")); strings.Join(got, " ") != "hello secret-word secret-word" {
-		t.Errorf("the tools member asks app: expected the values' greeting, then the secret's word as a value and as a file, got %q", got)
+	if got := strings.Fields(w.mustRun("wget", "-qO-", "http://hello:8080/")); strings.Join(got, " ") != "hello secret-word secret-word" {
+		t.Errorf("the tools member asks hello: expected the values' greeting, then the secret's word as a value and as a file, got %q", got)
 	}
-	if got := strings.ReplaceAll(strings.TrimSpace(w.mustRun("sh", "-c", `echo "$CRATE_APP_URL"`)), "\r", ""); got != "http://"+w.name+"-app:8080" {
-		t.Errorf("CRATE_APP_URL: expected the app's name and its first port, got %q", got)
+	if got := strings.ReplaceAll(strings.TrimSpace(w.mustRun("sh", "-c", `echo "$CRATE_APP_URL_HELLO"`)), "\r", ""); got != "http://"+w.name+"-hello:8080" {
+		t.Errorf("CRATE_APP_URL_HELLO: expected the app's name and its first port, got %q", got)
 	}
-	app := w.name + "-app-web"
-	if got := w.podmanOK("inspect", "-f", "{{.Config.Image}}", app); got != "localhost/"+w.name+"-app:latest" {
+	app := w.name + "-hello-web"
+	if got := w.podmanOK("inspect", "-f", "{{.Config.Image}}", app); got != "localhost/"+w.name+"-hello:latest" {
 		t.Errorf("the app's image: expected the check's build, got %s", got)
 	}
 	rows := []struct{ what, format, want string }{
@@ -104,8 +112,8 @@ func TestACheckRunsTheDefinitionWithTheBuiltImage(t *testing.T) {
 			t.Errorf("%s, as the definition says: expected %s, got %s", row.what, row.want, got)
 		}
 	}
-	if got := w.podmanOK("secret", "ls", "--format", "{{.Name}}", "--filter", "name="+w.name+"-hello"); got != w.name+"-hello" {
-		t.Errorf("the play's secret: expected it named for the system, %s-hello, got %q", w.name, got)
+	if got := w.podmanOK("secret", "ls", "--format", "{{.Name}}", "--filter", "name="+w.name+"-hello-hello"); got != w.name+"-hello-hello" {
+		t.Errorf("the play's secret: expected it named for the system and the app, %s-hello-hello, got %q", w.name, got)
 	}
 
 	if err := w.sys.Remove(nil); err != nil {
@@ -118,17 +126,17 @@ func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T
 	t.Parallel()
 	r, p := ownRouter(t)
 	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r,
-		App: "[app]\ncommand = " + fmt.Sprintf("%q", `mkdir -p /tmp/www && echo "$GREETING $WORD dev-server from $(pwd)" >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www`) +
-			"\ndeploy = \"deploy\"\n", AppFiles: definedFiles(devValues)})
+		Apps:     hello(`mkdir -p /tmp/www && echo "$GREETING $WORD dev-server from $(pwd)" >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www`),
+		AppFiles: definedFiles(devValues)})
 	w.up()
 
 	want := "hello secret-word dev-server from " + w.root
-	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://app:8080/")); got != want {
-		t.Errorf("the tools member asks app: expected %q, got %q", want, got)
+	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://hello:8080/")); got != want {
+		t.Errorf("the tools member asks hello: expected %q, got %q", want, got)
 	}
 	through(t, p, w.name+".localhost", want)
 	through(t, p, "web."+w.name+".localhost", want)
-	if got := w.podmanOK("inspect", "-f", "{{.Config.User}}", w.name+"-app-web"); got != "1000:1000" {
+	if got := w.podmanOK("inspect", "-f", "{{.Config.User}}", w.name+"-hello-web"); got != "1000:1000" {
 		t.Errorf("the dev server's user: expected the tools member's, 1000:1000, got %s", got)
 	}
 
@@ -144,8 +152,8 @@ func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T
 
 func TestADeployThatLacksAKeyTheDefinitionNamesFailsUpAndNamesIt(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true,
-		App: "[app]\nbuild = \"app.Containerfile\"\ndeploy = \"deploy\"\n", AppFiles: definedFiles(strings.Replace(devValues, "WORD: secret-word", "OTHER: x", 1))})
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: hello(""), Built: []string{"hello"},
+		AppFiles: definedFiles(strings.Replace(devValues, "WORD: secret-word", "OTHER: x", 1))})
 	if err := w.sys.Hold(); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}

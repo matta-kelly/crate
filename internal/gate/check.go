@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/declaration"
+	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
@@ -46,8 +48,13 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 		return fault.Change(err)
 	}
 	rec := r.begin("check", r.slotSystem(rn.slot), rn.tip, out)
-	err = r.run(ctx, rec, system.Check, r.slotSystem(rn.slot), dir, decl, seconds(decl.Timeout, 900),
-		[]string{"CHECK_BASE=" + rn.base}, nil, out)
+	apps, err := changedApps(dir, rn.base, decl)
+	if err == nil {
+		err = r.run(ctx, rec, system.Check, r.slotSystem(rn.slot), dir, decl, apps, seconds(decl.Timeout, 900),
+			[]string{"CHECK_BASE=" + rn.base}, nil, out)
+	} else {
+		fmt.Fprintf(out, "crate: the apps the run changed: %v\n", err)
+	}
 	if err == nil {
 		err = r.buildImages(ctx, dir, rn.base, decl, rec, out)
 	}
@@ -68,13 +75,39 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 	return err
 }
 
+// changedApps is the apps whose inputs the commits from base to the checkout dir's HEAD touch, which a check builds
+// and plays; with no base, every app. An app of a workspace alone, with no build, no publish and no Containerfile in
+// its folder, has nothing to build: a check never plays it.
+func changedApps(dir, base string, decl declaration.Declaration) ([]string, error) {
+	var names []string
+	for _, a := range decl.Apps {
+		if a.Build == "" && a.Publish == "" {
+			if _, err := os.Stat(filepath.Join(dir, a.Containerfile())); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
+		changed := base == ""
+		if !changed {
+			var err error
+			if changed, err = devimage.Changed(dir, base, "HEAD", a.Inputs()); err != nil {
+				return nil, err
+			}
+		}
+		if changed {
+			names = append(names, a.Name)
+		}
+	}
+	return names, nil
+}
+
 // run runs the repo's scripts/check.sh with args in a system of kind and name, made from the checkout dir as a
-// person's workspace is: its network, its services, its tools member on the repo's image, and its app. The tools
+// person's workspace is: its network, its services, its tools member on the repo's image, and the apps it names,
+// each built. The tools
 // member's volumes are kept between runs: they hold its setup, which runs once per key (internal/system/warm.go). Up
 // and the check together stop at limit, or when ctx ends. Each step goes on rec. Its error says whose fault it is
 // (internal/fault): the change's own (its declaration, its build, its setup, its app, its check, its limit), or else
 // crate's machine's.
-func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string, decl declaration.Declaration, limit time.Duration, env, args []string, out io.Writer) error {
+func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string, decl declaration.Declaration, apps []string, limit time.Duration, env, args []string, out io.Writer) error {
 	refuse := func(err error) error {
 		fmt.Fprintf(out, "crate: %v\n", err)
 		return err
@@ -99,7 +132,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		keep = append(keep, member.VolumeName(name, folder))
 	}
 	var annotations map[string]string
-	if decl.ShipsImage() {
+	if len(apps) > 0 {
 		source := ""
 		if url, err := r.git("remote", "get-url", "github"); err == nil {
 			source = ship.Source(url)
@@ -130,6 +163,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		Out:         out,
 		Record:      rec,
 		Annotations: annotations,
+		Apps:        apps,
 	})
 	if err := s.Hold(); err != nil {
 		return refuse(err)
@@ -192,15 +226,20 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		return fault.Change(fmt.Errorf("scripts/check.sh exited %d", code))
 	}
 	step.End(nil, "")
-	// A passed check of a repo that ships its image keeps the image it ran, by the commit it checked, until that main
-	// is green and published (ship.go).
-	if kind == system.Check && decl.ShipsImage() {
-		commit, err := work(dir, "rev-parse", "HEAD")
-		if err == nil {
-			err = s.KeepApp(ctx, r.kept(commit))
-		}
-		if err != nil {
-			return refuse(fmt.Errorf("the check passed, but its image is not kept to ship: %w", err))
+	// A passed check keeps the image of each app it built that ships, by the hash of the app's inputs, until a green main
+	// holds them and it is published (ship.go).
+	if kind == system.Check {
+		for _, a := range decl.Apps {
+			if a.Publish == "" || !slices.Contains(apps, a.Name) {
+				continue
+			}
+			hash, err := devimage.InputsHash(dir, "HEAD", a.Inputs())
+			if err == nil {
+				err = s.KeepApp(ctx, a.Name, r.keptApp(a.Name, hash))
+			}
+			if err != nil {
+				return refuse(fmt.Errorf("the check passed, but the image of %s is not kept to ship: %w", a.Name, err))
+			}
 		}
 	}
 	return nil

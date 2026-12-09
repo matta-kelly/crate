@@ -12,8 +12,8 @@ import (
 // timer. Each event is a file under $XDG_RUNTIME_DIR/crate/events (/run/user/<uid> when unset) that crate writes a
 // line to, "<repo> <commit> <time>", each time it happens; a systemd path unit that watches the file starts what
 // follows. Nothing waits on an event, and none is needed: each watcher's timer still runs.
-//   - published: a green main's image, a declared image or artifact, or crate's own release went to its registry, so
-//     an update bot can propose it
+//   - published: an app's image, a declared image or artifact, or crate's own release went to its registry, so an
+//     update bot can propose it. An app's line is "<repo> <app> <tag> <commit>", one for each app
 //   - mirrored-<repo>: the repo's main went to its GitHub copy, so a node that pulls it can sync
 const (
 	EventPublished = "published"
@@ -41,10 +41,17 @@ func (r *Repo) event(name, commit string) { Event(r.Name(), name, commit) }
 // Event writes the event name for repo's commit, in the caller's own events folder: crate's server verbs, and crate's
 // own release. A write that fails is no error of the step that made it: the watcher's timer covers it.
 func Event(repo, name, commit string) {
+	writeEvent(name, fmt.Sprintf("%s %s %s", repo, commit, time.Now().UTC().Format(time.RFC3339)))
+}
+
+// eventLine writes the event name as line.
+func (r *Repo) eventLine(name, line string) { writeEvent(name, line) }
+
+// writeEvent writes line as the event name's file. A write that fails is no error: the watcher's timer covers it.
+func writeEvent(name, line string) {
 	dir := EventsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	line := fmt.Sprintf("%s %s %s\n", repo, commit, time.Now().UTC().Format(time.RFC3339))
-	_ = os.WriteFile(filepath.Join(dir, name), []byte(line), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, name), []byte(line+"\n"), 0o644)
 }

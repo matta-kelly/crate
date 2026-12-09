@@ -18,7 +18,7 @@ setup() {
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
   mkdir scripts
-  printf 'crate = "1"\nimage = "%s"\nship = "npm"\npostsubmit = "slow"\n' "$alpine" >crate.toml
+  printf 'crate = "5"\nimage = "%s"\nship = "npm"\npostsubmit = "slow"\n' "$alpine" >crate.toml
   cat >scripts/check.sh <<'CHECK'
 #!/bin/sh
 # the fast check passes; the slow set passes or fails as the file `slow` says

@@ -7,12 +7,13 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/declaration"
+	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
@@ -20,19 +21,22 @@ import (
 	"github.com/matta-kelly/crate/internal/system"
 )
 
-// Ship: a repo whose crate.toml says ship = "image" publishes each green main's app, the image its check built and
-// ran, so a node runs what crate tested. A check that passes keeps its app's image by its commit (keep); a green
-// main publishes it, beside the copy to GitHub, from a process of its own (crate ship <bare>), so an upload never
-// holds the queue. The rule is a node's: the green main is published. A publish that fails is tried again by the next
-// start (the next green main, the worker's start, crate apply), with the same kept image, and a newer green main
-// takes the place of an older one not yet published.
-// Its state is in <bare>/crate/ship: published (the last commit published), run.log (the runs' output); ship.lock
-// holds one run at a time.
+// Ship: each [[apps]] with publish ships its image, the one a check built and ran, with its run files beside it, so a
+// node runs what crate tested. It is the mechanism of the declared images (images.go), with the check's own build in
+// place of a build of its own: a check that passes keeps each app it built by the hash of the app's inputs (keep); a
+// green main publishes each app whose <publish>:<tag> is not published yet, the tag the build number of the last main
+// that changed its inputs, from a process of its own (crate ship <bare>), so an upload never holds the queue. The same
+// inputs keep their tag, so a change elsewhere in the repo publishes nothing. The rule is a node's: the green main is
+// published. A publish that fails is tried again by the next start (the next green main, the worker's start, crate
+// apply), and a newer green main takes the place of an older one not yet published.
+// Its state is in <bare>/crate/ship: published (each <publish>:<tag> pushed, one a line), run.log (the runs' output);
+// ship.lock holds one run at a time.
 
-// kept is the local image a check keeps for commit.
-func (r *Repo) kept(commit string) string { return r.keptRepository() + ":" + commit }
+// keptApp is the local image a check keeps of the app it built from inputs of hash.
+func (r *Repo) keptApp(app, hash string) string { return r.keptApps() + app + ":" + hash }
 
-func (r *Repo) keptRepository() string { return "localhost/crate-" + r.Name() + "-ship" }
+// keptApps is what the name of each kept app's image starts with.
+func (r *Repo) keptApps() string { return "localhost/crate-" + r.Name() + "-app-" }
 
 // greenMain is the main to publish: main, for a repo with no postsubmit, else the last main postsubmit passed. ""
 // for none.
@@ -45,21 +49,90 @@ func (r *Repo) greenMain() string {
 	return strings.TrimSpace(string(data))
 }
 
-// published is the last commit a publish pushed; "" for none.
-func (r *Repo) published() string {
-	data, _ := os.ReadFile(r.state("ship", "published"))
-	return strings.TrimSpace(string(data))
+// shipped is one app of the green main to publish: its tag, and the hash its kept image is named by.
+type shipped struct {
+	app       declaration.App
+	tag, hash string
 }
 
-// StartShip starts crate ship <bare> when the green main ships its image, is not published, has a kept image, and no
-// publish runs. Its output goes to ship/run.log. A green main with no kept image (one that landed before its repo
-// shipped its image) has nothing to publish: the next main that lands has.
-func (r *Repo) StartShip() error {
-	target := r.greenMain()
-	if target == "" || target == r.published() || !r.declarationAt(target).ShipsImage() {
+// shipWork is what the green main has to publish: each app with publish whose <publish>:<tag> is not published yet and
+// whose image a check kept. An app with no kept image (one that landed before it shipped) has nothing to publish: the
+// next change to its inputs is kept.
+func (r *Repo) shipWork() (main string, todo []shipped, err error) {
+	main = r.greenMain()
+	if main == "" {
+		return "", nil, nil
+	}
+	decl := r.declarationAt(main)
+	published, _ := r.publishedRefs(decl)
+	for _, a := range decl.Apps {
+		if a.Publish == "" {
+			continue
+		}
+		tag, err := devimage.BuildNumber(r.Bare, main, a.Inputs())
+		if err != nil {
+			return main, nil, err
+		}
+		if slices.Contains(published, a.Publish+":"+tag) {
+			continue
+		}
+		hash, err := devimage.InputsHash(r.Bare, main, a.Inputs())
+		if err != nil {
+			return main, nil, err
+		}
+		held, err := devimage.InStore(r.keptApp(a.Name, hash))
+		if err != nil {
+			return main, nil, err
+		}
+		if held {
+			todo = append(todo, shipped{app: a, tag: tag, hash: hash})
+		}
+	}
+	return main, todo, nil
+}
+
+var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+
+// publishedRefs is each <publish>:<tag> the ship pushed, from ship/published. A file of one commit alone is the form
+// before [[apps]]: the repo's one app published at that commit's build number, which decl, a crate.toml of [[apps]],
+// names, so no tag is pushed again. old says the file is of that form and decl gives its place.
+func (r *Repo) publishedRefs(decl declaration.Declaration) (refs []string, old bool) {
+	data, _ := os.ReadFile(r.state("ship", "published"))
+	refs = strings.Fields(string(data))
+	if len(refs) != 1 || !commitID.MatchString(refs[0]) || len(decl.Apps) == 0 {
+		return refs, false
+	}
+	var publishing []declaration.App
+	for _, a := range decl.Apps {
+		if a.Publish != "" {
+			publishing = append(publishing, a)
+		}
+	}
+	count, err := r.git("rev-list", "--count", "--first-parent", refs[0])
+	if err != nil || len(publishing) != 1 {
+		return nil, true
+	}
+	return []string{publishing[0].Publish + ":" + count}, true
+}
+
+// migratePublished writes ship/published of the form before [[apps]] as the refs it stands for.
+func (r *Repo) migratePublished() error {
+	refs, old := r.publishedRefs(r.declarationAt(r.greenMain()))
+	if !old {
 		return nil
 	}
-	if ok, err := podmanExists(r.kept(target)); err != nil || !ok {
+	text := ""
+	for _, ref := range refs {
+		text += ref + "\n"
+	}
+	return os.WriteFile(r.state("ship", "published"), []byte(text), 0o644)
+}
+
+// StartShip starts crate ship <bare> when the green main has an app to publish and no publish runs. Its output goes to
+// ship/run.log.
+func (r *Repo) StartShip() error {
+	_, todo, err := r.shipWork()
+	if err != nil || len(todo) == 0 {
 		return err
 	}
 	if err := os.MkdirAll(r.state("ship"), 0o755); err != nil {
@@ -73,10 +146,10 @@ func (r *Repo) StartShip() error {
 	return r.detach("ship/run.log", "ship", r.Bare)
 }
 
-// Ship publishes the green main until it is published, reading it again after each publish, so a main that went green
-// meanwhile is published too. A failed publish ends the run unless a newer main went green meanwhile; the next start
-// tries it again. A main that went green as the run ended found the lock held and started nothing, so the run starts
-// once more after it, when the green main is not the one that failed.
+// Ship publishes the green main's apps until none is left, reading the green main again after each run, so a main
+// that went green meanwhile is published too. A failed publish ends the run unless a newer main went green meanwhile;
+// the next start tries it again. A main that went green as the run ended found the lock held and started nothing, so
+// the run starts once more after it, when the green main is not the one that failed.
 func (r *Repo) Ship(out io.Writer) error {
 	failed, err := r.shipAll(out)
 	if g := r.greenMain(); err == nil || g != failed {
@@ -97,58 +170,59 @@ func (r *Repo) shipAll(out io.Writer) (string, error) {
 		return "", err
 	}
 	defer unlock()
+	if err := r.migratePublished(); err != nil {
+		return "", err
+	}
+	defer r.dropKept(out)
 	for {
-		target := r.greenMain()
-		if target == "" || target == r.published() {
+		main, todo, err := r.shipWork()
+		if err != nil {
+			fmt.Fprintf(out, "crate: the apps to publish: %v\n", err)
+			return main, ErrRefused
+		}
+		if len(todo) == 0 {
 			return "", nil
 		}
-		decl := r.declarationAt(target)
-		if !decl.ShipsImage() {
-			return "", nil
-		}
-		err := r.publishImage(target, decl, out)
-		r.dropKept(target, out)
-		if err != nil && r.greenMain() == target {
-			return target, ErrRefused
+		for _, w := range todo {
+			if err := r.publishApp(main, w, out); err != nil {
+				if r.greenMain() == main {
+					return main, ErrRefused
+				}
+				break // a newer main went green: its apps are read again
+			}
 		}
 	}
 }
 
-// publishImage pushes commit's kept image as <publish>:<build>, then its run files, stamped with that tag, as
-// <publish>-quadlets:<build>, and prints and records the pin line a node's releases file takes. The build is the count
-// of main's first-parent commits up to commit (ship.Tag).
-func (r *Repo) publishImage(commit string, decl declaration.Declaration, out io.Writer) error {
-	rec := r.begin("release", "", commit, nil)
+// publishApp pushes the app's kept image as <publish>:<tag>, then its run files, stamped with that tag, as
+// <publish>-quadlets:<tag>, and prints and records the pin line a node's releases file takes. The run files are the
+// green main's; their revision and time are the commit the kept image was built from, as the image's own are.
+func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
+	a := w.app
+	image := a.Publish + ":" + w.tag
+	rec := r.begin("release", "", main, nil)
 	authfile := ship.AuthFile()
 	fail := func(step *record.Step, err error) error {
 		step.End(err, "")
 		rec.End(record.Fail, err.Error())
-		fmt.Fprintf(out, "crate: %s is not published: %v; the next start tries again\n", short(commit), err)
+		fmt.Fprintf(out, "crate: %s is not published: %v; the next start tries again\n", image, err)
 		return err
 	}
 
 	step := rec.Step(record.Push)
-	count, err := r.git("rev-list", "--count", "--first-parent", commit)
-	if err != nil {
-		return fail(step, err)
-	}
-	build, err := strconv.Atoi(count)
-	if err != nil {
-		return fail(step, fmt.Errorf("the build number of %s: %w", short(commit), err))
-	}
-	tag := ship.Tag(build)
 	if err := ship.Login(authfile); err != nil {
 		return fail(step, err)
 	}
-	kept := r.kept(commit)
-	if ok, err := podmanExists(kept); err != nil {
+	kept := r.keptApp(a.Name, w.hash)
+	commit, err := podman(limit.Podman(), "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, kept)
+	if err != nil {
 		return fail(step, err)
-	} else if !ok {
-		return fail(step, fmt.Errorf("no image of %s is kept; the next main that lands is kept", short(commit)))
 	}
-	image := decl.App.Publish + ":" + tag
+	if !commitID.MatchString(commit) {
+		return fail(step, fmt.Errorf("the kept image %s names no commit it was built from", kept))
+	}
 	args := []string{"push", "--authfile", authfile, "--quiet"}
-	if ship.Plain(decl.App.Publish) {
+	if ship.Plain(a.Publish) {
 		args = append(args, "--tls-verify=false")
 	}
 	if _, err := podman(limit.Push(), append(args, kept, image)...); err != nil {
@@ -157,26 +231,16 @@ func (r *Repo) publishImage(commit string, decl declaration.Declaration, out io.
 	step.End(nil, image)
 
 	step = rec.Step(record.RunFiles)
-	name := decl.Name
-	if name == "" {
-		name = r.Name()
-	}
-	folder, only, may := decl.App.Quadlets, []string(nil), []string(nil)
-	if decl.App.Deploy != "" {
-		// the definition and production's values, and the app's own .kube if it has one: a workspace's dev.yaml stays
-		// in the repo
-		folder, only, may = decl.App.Deploy, []string{system.DefinitionFile, system.ProdValuesFile}, []string{name + ".kube"}
-	}
-	files, err := r.runFiles(commit, folder, only, may)
+	// the definition and production's values, and the app's own .kube if it has one: a workspace's dev.yaml stays in
+	// the repo
+	files, err := r.runFiles(main, a.Folder, []string{system.DefinitionFile, system.ProdValuesFile}, []string{a.Name + ".kube"})
 	if err != nil {
 		return fail(step, err)
 	}
-	if decl.App.Deploy != "" {
-		if files, err = ship.Definition(name, files); err != nil {
-			return fail(step, err)
-		}
+	if files, err = ship.Definition(a.Name, files); err != nil {
+		return fail(step, err)
 	}
-	if files, err = ship.Stamp(files, tag); err != nil {
+	if files, err = ship.Stamp(files, w.tag); err != nil {
 		return fail(step, err)
 	}
 	created, err := r.git("log", "-1", "--format=%cI", commit)
@@ -191,21 +255,22 @@ func (r *Repo) publishImage(commit string, decl declaration.Declaration, out io.
 	if url, err := r.git("remote", "get-url", "github"); err == nil {
 		source = ship.Source(url)
 	}
+	target := ship.Quadlets(a.Publish)
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Push())
 	defer cancel()
-	pushed, err := ship.PushArtifact(ctx, files, ship.Quadlets(decl.App.Publish), source, commit, when, tag, authfile)
+	pushed, err := ship.PushArtifact(ctx, files, target, source, commit, when, w.tag, authfile)
 	if err != nil {
-		return fail(step, fmt.Errorf("the run files' push to %s:%s: %w", ship.Quadlets(decl.App.Publish).Repository, tag, err))
+		return fail(step, fmt.Errorf("the run files' push to %s:%s: %w", target.Repository, w.tag, err))
 	}
-	step.End(nil, ship.Quadlets(decl.App.Publish).Repository+"@"+pushed.Digest)
+	step.End(nil, target.Repository+"@"+pushed.Digest)
 
-	pin := ship.Pin(name, tag, ship.Quadlets(decl.App.Publish).Repository, pushed.Digest)
-	if err := os.WriteFile(r.state("ship", "published"), []byte(commit+"\n"), 0o644); err != nil {
+	pin := ship.Pin(a.Name, w.tag, target.Repository, pushed.Digest)
+	if err := r.appendState("ship", "published", image); err != nil {
 		return fail(step, err)
 	}
 	rec.End(record.Pass, pin)
-	r.event(EventPublished, commit)
-	fmt.Fprintf(out, "crate: published %s as %s; the pin line:\n%s\n", short(commit), image, pin)
+	r.eventLine(EventPublished, fmt.Sprintf("%s %s %s %s", r.Name(), a.Name, w.tag, commit))
+	fmt.Fprintf(out, "crate: published %s from %s; the pin line:\n%s\n", image, short(commit), pin)
 	return nil
 }
 
@@ -244,27 +309,33 @@ func (r *Repo) runFiles(commit, folder string, only, may []string) ([]ship.File,
 	return files, nil
 }
 
-// dropKept removes each kept image a publish no longer needs: all but target's, and those of the mains after it,
-// which wait for their own turn (a newer main in postsubmit, a run that passed behind the head). So what was
-// published goes, and so does what will never be: an older main a newer one superseded, a run that never landed.
-func (r *Repo) dropKept(target string, out io.Writer) {
-	tags, err := podman(limit.Podman(), "images", "--filter", "reference="+r.keptRepository(), "--format", "{{.Tag}}")
+// dropKept removes each kept image a publish no longer needs. It keeps the green main's builds not yet published, and
+// those of a commit after the green main, which wait for their own turn (a newer main in postsubmit, a run that
+// passed behind the head); the commit is the one the image names as its revision. So what was published goes, and so
+// does what never will be: a build a newer one superseded, a run that never landed.
+func (r *Repo) dropKept(out io.Writer) {
+	refs, err := podman(limit.Podman(), "images", "--filter", "reference="+r.keptApps()+"*", "--format", "{{.Repository}}:{{.Tag}}")
 	if err != nil {
 		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
 		return
 	}
-	published := r.published()
-	for _, commit := range strings.Fields(tags) {
-		if commit == target && published != target {
+	main, todo, err := r.shipWork()
+	if err != nil {
+		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
+		return
+	}
+	for _, ref := range strings.Fields(refs) {
+		if slices.ContainsFunc(todo, func(w shipped) bool { return ref == r.keptApp(w.app.Name, w.hash) }) {
 			continue // not yet published: the next start pushes it
 		}
-		if commit != target {
-			if _, err := r.git("merge-base", "--is-ancestor", target, commit); err == nil {
-				continue
+		commit, err := podman(limit.Podman(), "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, ref)
+		if err == nil && main != "" && commitID.MatchString(commit) && commit != main {
+			if _, err := r.git("merge-base", "--is-ancestor", main, commit); err == nil {
+				continue // after the green main: its turn comes
 			}
 		}
-		if _, err := podman(limit.Podman(), "image", "rm", r.kept(commit)); err != nil {
-			fmt.Fprintf(out, "crate: the kept image %s is still there: %v\n", r.kept(commit), err)
+		if _, err := podman(limit.Podman(), "image", "rm", ref); err != nil {
+			fmt.Fprintf(out, "crate: the kept image %s is still there: %v\n", ref, err)
 		}
 	}
 }
@@ -272,17 +343,4 @@ func (r *Repo) dropKept(target string, out io.Writer) {
 // podman runs podman with args within d. Its stdout, trimmed; on a failure, its stderr in the error.
 func podman(d time.Duration, args ...string) (string, error) {
 	return process.Output(context.Background(), process.Call{Prog: "podman", Args: args, Limit: d})
-}
-
-// podmanExists says the image ref is in the store.
-func podmanExists(ref string) (bool, error) {
-	_, err := podman(limit.Podman(), "image", "exists", ref)
-	switch {
-	case err == nil:
-		return true, nil
-	case process.ExitCode(err) == 1:
-		return false, nil
-	default:
-		return false, err
-	}
 }

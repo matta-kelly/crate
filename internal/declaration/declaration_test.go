@@ -19,39 +19,38 @@ func TestEachFlatKeyGivesItsString(t *testing.T) {
 		want declaration.Declaration
 	}{
 		{"crate and image, as hooks.test.sh writes them",
-			"crate = \"1\"\nimage = \"" + alpine + "\"\n",
-			declaration.Declaration{Crate: "1", Image: alpine}},
+			"crate = \"5\"\nimage = \"" + alpine + "\"\n",
+			declaration.Declaration{Crate: "5", Image: alpine}},
 		{"a timeout",
-			"crate = \"1\"\nimage = \"" + alpine + "\"\ntimeout = \"3\"\n",
-			declaration.Declaration{Crate: "1", Image: alpine, Timeout: "3"}},
+			"crate = \"5\"\nimage = \"" + alpine + "\"\ntimeout = \"3\"\n",
+			declaration.Declaration{Crate: "5", Image: alpine, Timeout: "3"}},
 		{"ship and packages with two folders",
-			"crate = \"1\"\nimage = \"" + alpine + "\"\nship = \"npm\"\npackages = \". it\"\n",
-			declaration.Declaration{Crate: "1", Image: alpine, Ship: "npm", Packages: ". it"}},
+			"crate = \"5\"\nimage = \"" + alpine + "\"\nship = \"npm\"\npackages = \". it\"\n",
+			declaration.Declaration{Crate: "5", Image: alpine, Ship: "npm", Packages: ". it"}},
 		{"a postsubmit",
-			"crate = \"1\"\nimage = \"" + alpine + "\"\nship = \"npm\"\npostsubmit = \"slow\"\n",
-			declaration.Declaration{Crate: "1", Image: alpine, Ship: "npm", Postsubmit: "slow"}},
+			"crate = \"5\"\nimage = \"" + alpine + "\"\nship = \"npm\"\npostsubmit = \"slow\"\n",
+			declaration.Declaration{Crate: "5", Image: alpine, Ship: "npm", Postsubmit: "slow"}},
 		{"image dev",
-			"crate = \"1\"\nimage = \"dev\"\n",
-			declaration.Declaration{Crate: "1", Image: "dev"}},
+			"crate = \"5\"\nimage = \"dev\"\n",
+			declaration.Declaration{Crate: "5", Image: "dev"}},
 		{"the README's example, with a comment after each value",
-			"crate = \"1\"      # the crate version it runs\n" +
+			"crate = \"5\"      # the crate.toml version it reads\n" +
 				"image = \"dev\"    # its own dev image\n" +
 				"timeout = \"900\"  # seconds a check may run\n" +
 				"ship = \"npm\"     # how a version ships\n" +
 				"packages = \". it\"  # the package folders\n" +
 				"postsubmit = \"e2e\" # the slow sets\n" +
 				"postsubmit_timeout = \"3600\"  # seconds postsubmit may run\n",
-			declaration.Declaration{Crate: "1", Image: "dev", Timeout: "900", Ship: "npm", Packages: ". it", Postsubmit: "e2e", PostsubmitTimeout: "3600"}},
+			declaration.Declaration{Crate: "5", Image: "dev", Timeout: "900", Ship: "npm", Packages: ". it", Postsubmit: "e2e", PostsubmitTimeout: "3600"}},
 		{"spaces around the equals sign and before the key",
-			"  crate   =   \"1\"\n\tship=\"npm\"\n",
-			declaration.Declaration{Crate: "1", Ship: "npm"}},
+			"  crate   =   \"5\"\n\tship=\"npm\"\n",
+			declaration.Declaration{Crate: "5", Ship: "npm"}},
 		{"keys in another order, with blank lines between",
-			"\nship = \"npm\"\n\n\ncrate = \"2\"\n",
-			declaration.Declaration{Crate: "2", Ship: "npm"}},
-		{"a file of no keys", "", declaration.Declaration{}},
+			"\nship = \"npm\"\n\n\ncrate = \"5\"\n",
+			declaration.Declaration{Crate: "5", Ship: "npm"}},
 		{"a name beside the flat keys",
-			"crate = \"1\"\nname = \"que-pasa\"\n",
-			declaration.Declaration{Crate: "1", Name: "que-pasa"}},
+			"crate = \"5\"\nname = \"que-pasa\"\n",
+			declaration.Declaration{Crate: "5", Name: "que-pasa"}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -74,12 +73,12 @@ func TestTheDevTableReadsAsTypedValues(t *testing.T) {
 		want declaration.Dev
 	}{
 		{"every key",
-			"name = \"que-pasa\"\n\n[dev]\nimage = \"example.test/team/custom-dev\"\ncontainerfile = \"docker/Containerfile\"\n" +
+			v5 + "name = \"que-pasa\"\n\n[dev]\nimage = \"example.test/team/custom-dev\"\ncontainerfile = \"docker/Containerfile\"\n" +
 				"inputs = [\".crate/pod.yaml\", \"docker/Containerfile\", \"package-lock.json\"]\n",
 			declaration.Dev{Image: "example.test/team/custom-dev", Containerfile: "docker/Containerfile",
 				Inputs: []string{".crate/pod.yaml", "docker/Containerfile", "package-lock.json"}}},
 		{"inputs of one path, over several lines",
-			"[dev]\ninputs = [\n  \"a b/c.txt\",\n]\n",
+			v5 + "[dev]\ninputs = [\n  \"a b/c.txt\",\n]\n",
 			declaration.Dev{Inputs: []string{"a b/c.txt"}}},
 	}
 	for _, row := range rows {
@@ -96,7 +95,7 @@ func TestTheDevTableReadsAsTypedValues(t *testing.T) {
 }
 
 func TestAKeyOfTheDevTableIsNotAFlatKey(t *testing.T) {
-	got, err := declaration.Parse([]byte("crate = \"1\"\n\n[dev]\nimage = \"example.test/team/custom-dev\"\n"))
+	got, err := declaration.Parse([]byte("crate = \"5\"\n\n[dev]\nimage = \"example.test/team/custom-dev\"\n"))
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -107,10 +106,10 @@ func TestAKeyOfTheDevTableIsNotAFlatKey(t *testing.T) {
 
 func TestAKeyItDoesNotKnowIsAnErrorThatNamesIt(t *testing.T) {
 	rows := []struct{ name, toml, key string }{
-		{"a flat key", "crate = \"1\"\nbogus_key = \"x\"\n", "bogus_key"},
-		{"a misspelt known key", "crate = \"1\"\nshipp = \"npm\"\n", "shipp"},
-		{"a key [dev] no longer has", "[dev]\nsmoke = \"s\"\n", "smoke"},
-		{"a table", "crate = \"1\"\n\n[other]\nx = \"y\"\n", "other"},
+		{"a flat key", "crate = \"5\"\nbogus_key = \"x\"\n", "bogus_key"},
+		{"a misspelt known key", "crate = \"5\"\nshipp = \"npm\"\n", "shipp"},
+		{"a key [dev] no longer has", v5 + "[dev]\nsmoke = \"s\"\n", "smoke"},
+		{"a table", "crate = \"5\"\n\n[other]\nx = \"y\"\n", "other"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -128,106 +127,129 @@ func TestATextThatIsNotTomlIsAnError(t *testing.T) {
 	}
 }
 
-// [app]: how the repo's app runs. A built app must name the port it serves, and each port has a name and a number.
-func TestTheAppTableReadsAndABuiltAppMustNameItsPort(t *testing.T) {
-	good := "[app]\nbuild = \"Dockerfile\"\ncommand = \"pnpm dev\"\nhealth = \"wget -qO- http://127.0.0.1:3000/\"\n" +
-		"env = { PORT = \"3000\" }\nneeds = [\"IMMICH_URL\", \"_KEY_2\"]\n[[app.ports]]\nname = \"web\"\nport = 3000\n"
-	d, err := declaration.Parse([]byte(good))
-	want := declaration.App{Build: "Dockerfile", Command: "pnpm dev", Health: "wget -qO- http://127.0.0.1:3000/",
-		Env: map[string]string{"PORT": "3000"}, Ports: []declaration.Port{{Name: "web", Port: 3000}},
-		Needs: []string{"IMMICH_URL", "_KEY_2"}}
-	if err != nil || !reflect.DeepEqual(d.App, want) {
-		t.Errorf("a whole [app]: expected %+v, got %+v, %v", want, d.App, err)
+// v5 is the version line each crate.toml of this crate starts with.
+const v5 = "crate = \"5\"\n"
+
+// The crate key is enforced: a crate.toml of another version, or of none, is refused and says the one it reads.
+func TestACrateTomlOfAnotherVersionIsRefused(t *testing.T) {
+	for _, text := range []string{"", "image = \"dev\"\n", "crate = \"4\"\n", "crate = \"6\"\n"} {
+		if _, err := declaration.Parse([]byte(text)); err == nil || !strings.Contains(err.Error(), `crate = "5"`) {
+			t.Errorf("%q: expected an error that names crate = \"5\", got %v", text, err)
+		}
 	}
-	refused := []struct{ name, toml, says string }{
-		{"a build with no port", "[app]\nbuild = \"Dockerfile\"\n", "[[app.ports]]"},
-		{"a port with no name", "[app]\ncommand = \"x\"\n[[app.ports]]\nport = 3000\n", "[[app.ports]]"},
-		{"a port out of range", "[app]\ncommand = \"x\"\n[[app.ports]]\nname = \"web\"\nport = 70000\n", "70000"},
-		{"a key [app] does not know", "[app]\nrefuses = []\n", "app.refuses"},
-		{"a need that is not an env name", "[app]\nneeds = [\"IMMICH-URL\"]\n", "IMMICH-URL"},
-		{"a need that starts with a digit", "[app]\nneeds = [\"1KEY\"]\n", "1KEY"},
-		{"an empty need", "[app]\nneeds = [\"\"]\n", "env name"},
+}
+
+// [[apps]]: each app the repo runs. Its inputs are its folder, its build and crate.toml, with the shared paths it names.
+func TestTheAppsTableReadsAsAListWithItsInputs(t *testing.T) {
+	d, err := declaration.Parse([]byte(v5 + "ship = \"npm\"\n" +
+		"[[apps]]\nname = \"web\"\nfolder = \"deploy\"\ncommand = \"pnpm dev\"\npublish = \"ghcr.io/o/web\"\ninputs = [\".\"]\n\n" +
+		"[[apps]]\nname = \"mcp-odoo\"\nfolder = \"servers/odoo\"\nbuild = \"servers/Containerfile\"\ninputs = [\"lib\", \"crate.toml\"]\n"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, row := range refused {
-		t.Run(row.name, func(t *testing.T) {
-			if _, err := declaration.Parse([]byte(row.toml)); err == nil || !strings.Contains(err.Error(), row.says) {
-				t.Errorf("expected an error that says %q, got %v", row.says, err)
+	want := []declaration.App{
+		{Name: "web", Folder: "deploy", Command: "pnpm dev", Publish: "ghcr.io/o/web", Shared: []string{"."}},
+		{Name: "mcp-odoo", Folder: "servers/odoo", Build: "servers/Containerfile", Shared: []string{"lib", "crate.toml"}},
+	}
+	if !reflect.DeepEqual(d.Apps, want) {
+		t.Fatalf("expected %+v, got %+v", want, d.Apps)
+	}
+	if got := d.Apps[0].Containerfile(); got != "deploy/Containerfile" {
+		t.Errorf("no build: expected the folder's Containerfile, got %s", got)
+	}
+	if got, want := d.Apps[0].Inputs(), []string{"deploy", "deploy/Containerfile", "crate.toml", "."}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the inputs: expected %v, got %v", want, got)
+	}
+	if got, want := d.Apps[1].Inputs(), []string{"servers/odoo", "servers/Containerfile", "crate.toml", "lib"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the inputs, each once: expected %v, got %v", want, got)
+	}
+	if !d.Publishes() {
+		t.Error("an app with publish: expected the repo to publish")
+	}
+}
+
+// An [[apps]] crate cannot run is refused, and the error says why.
+func TestAnAppCrateCannotRunIsRefused(t *testing.T) {
+	for name, row := range map[string]struct{ apps, says string }{
+		"no name":                  {"[[apps]]\nfolder = \"d\"\n", "no name"},
+		"a name podman refuses":    {"[[apps]]\nname = \"Web\"\nfolder = \"d\"\n", "a-z"},
+		"a name that ends in -":    {"[[apps]]\nname = \"web-\"\nfolder = \"d\"\n", "a-z"},
+		"two apps of one name":     {"[[apps]]\nname = \"web\"\nfolder = \"a\"\n[[apps]]\nname = \"web\"\nfolder = \"b\"\n", "two [[apps]]"},
+		"no folder":                {"[[apps]]\nname = \"web\"\n", "no folder"},
+		"a tag on publish":         {"[[apps]]\nname = \"web\"\nfolder = \"d\"\npublish = \"ghcr.io/o/web:1\"\n", "no tag"},
+		"a digest on publish":      {"[[apps]]\nname = \"web\"\nfolder = \"d\"\npublish = \"ghcr.io/o/web@sha256:ab\"\n", "no tag"},
+		"publish not of its name":  {"[[apps]]\nname = \"web\"\nfolder = \"d\"\npublish = \"ghcr.io/o/site\"\n", "the app's name"},
+		"a key [[apps]] never had": {"[[apps]]\nname = \"web\"\nfolder = \"d\"\nbogus = 1\n", "apps.bogus"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := declaration.Parse([]byte(v5 + row.apps)); err == nil || !strings.Contains(err.Error(), row.says) {
+				t.Fatalf("expected an error that says %q, got %v", row.says, err)
 			}
 		})
+	}
+	if _, err := declaration.Parse([]byte(v5 + "[[apps]]\nname = \"web\"\nfolder = \"d\"\npublish = \"localhost:5000/o/web\"\n")); err != nil {
+		t.Errorf("a registry's port is no tag: %v", err)
+	}
+}
+
+// Version 5 has no [app], no ship = "image" and no inline keys of an app: each is refused with what takes its place.
+func TestTheKeysOfTheOldFormAreRefusedWithTheirReplacement(t *testing.T) {
+	app := "[[apps]]\nname = \"web\"\nfolder = \"deploy\"\n"
+	for name, row := range map[string]struct{ text, says string }{
+		"[app]":          {"[app]\nbuild = \"Containerfile\"\n", "declare each app as [[apps]]"},
+		"ship = image":   {"ship = \"image\"\n", "an [[apps]] with publish ships its image"},
+		"env":            {app + "env = { A = \"1\" }\n", "dev.yaml"},
+		"health":         {app + "health = \"true\"\n", "livenessProbe"},
+		"ports":          {app + "[[apps.ports]]\nname = \"web\"\nport = 3000\n", "named ports"},
+		"needs":          {app + "needs = [\"A\"]\n", "secretKeyRef"},
+		"quadlets":       {app + "quadlets = \"q\"\n", "prod.yaml"},
+		"deploy":         {app + "deploy = \"deploy\"\n", "folder names"},
+		"[app] before 5": {"crate = \"4\"\n[app]\ndeploy = \"deploy\"\n", "[[apps]]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text := row.text
+			if !strings.HasPrefix(text, "crate = ") {
+				text = v5 + text
+			}
+			_, err := declaration.Parse([]byte(text))
+			if err == nil || !strings.Contains(err.Error(), "is gone") || !strings.Contains(err.Error(), row.says) {
+				t.Fatalf("expected an error that says what replaces it (%q), got %v", row.says, err)
+			}
+		})
+	}
+}
+
+// ship names only how a version ships: an [[artifacts]] needs one, and apps ship beside it.
+func TestArtifactsNeedAShipAndAppsShipBesideIt(t *testing.T) {
+	artifact := "[[artifacts]]\npublish = \"ghcr.io/o/tool\"\ncontainerfile = \"C\"\n"
+	if _, err := declaration.Parse([]byte(v5 + artifact)); err == nil || !strings.Contains(err.Error(), "makes none") {
+		t.Errorf("an artifact with no ship: expected it refused, got %v", err)
+	}
+	d, err := declaration.Parse([]byte(v5 + "ship = \"npm\"\n" + artifact + "[[apps]]\nname = \"web\"\nfolder = \"d\"\npublish = \"ghcr.io/o/web\"\n"))
+	if err != nil || !d.Publishes() || d.Ship != "npm" {
+		t.Errorf("ship = \"npm\" beside an app that publishes: expected both, got %+v, %v", d, err)
 	}
 }
 
 // batch is the most changes the merge queue checks in one run: its value, DefaultBatch when absent, and a count
 // below 1 refused.
 func TestBatchIsACountOfChanges(t *testing.T) {
-	d, err := declaration.Parse([]byte("batch = 2\n"))
+	d, err := declaration.Parse([]byte(v5 + "batch = 2\n"))
 	if err != nil || d.BatchSize() != 2 {
 		t.Errorf("batch = 2: expected 2, got %d, %v", d.BatchSize(), err)
 	}
-	d, err = declaration.Parse([]byte("crate = \"1\"\n"))
+	d, err = declaration.Parse([]byte("crate = \"5\"\n"))
 	if err != nil || d.BatchSize() != declaration.DefaultBatch {
 		t.Errorf("no batch: expected %d, got %d, %v", declaration.DefaultBatch, d.BatchSize(), err)
 	}
-	if _, err := declaration.Parse([]byte("batch = -1\n")); err == nil || !strings.Contains(err.Error(), "batch") {
+	if _, err := declaration.Parse([]byte(v5 + "batch = -1\n")); err == nil || !strings.Contains(err.Error(), "batch") {
 		t.Errorf("batch = -1: expected an error that names batch, got %v", err)
-	}
-}
-
-func TestShipImageNeedsTheImageWhereItShipsAndItsRunFiles(t *testing.T) {
-	base := "ship = \"image\"\n[app]\nbuild = \"Containerfile\"\npublish = \"ghcr.io/o/app\"\nquadlets = \"deploy/quadlets\"\n[[app.ports]]\nname = \"web\"\nport = 3000\n"
-	d, err := declaration.Parse([]byte(base))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !d.ShipsImage() || d.App.Publish != "ghcr.io/o/app" || d.App.Quadlets != "deploy/quadlets" {
-		t.Fatalf("read: %+v", d.App)
-	}
-	for name, c := range map[string]struct{ from, to, says string }{
-		"no publish":        {"publish = \"ghcr.io/o/app\"\n", "", "[app] publish"},
-		"no quadlets":       {"quadlets = \"deploy/quadlets\"\n", "", "[app] quadlets"},
-		"a tag on publish":  {"ghcr.io/o/app\"", "ghcr.io/o/app:latest\"", "no tag"},
-		"a digest":          {"ghcr.io/o/app\"", "ghcr.io/o/app@sha256:ab\"", "no tag"},
-		"publish, no image": {"ship = \"image\"\n", "", "expected ship = \"image\""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := declaration.Parse([]byte(strings.Replace(base, c.from, c.to, 1)))
-			if err == nil || !strings.Contains(err.Error(), c.says) {
-				t.Fatalf("expected an error that says %q, got %v", c.says, err)
-			}
-		})
-	}
-	if _, err := declaration.Parse([]byte(strings.Replace(base, "ghcr.io/o/app\"", "localhost:5000/o/app\"", 1))); err != nil {
-		t.Fatalf("a registry's port is no tag: %v", err)
-	}
-}
-
-func TestDeployHoldsTheDefinitionInPlaceOfTheAppsOwnKeys(t *testing.T) {
-	base := "ship = \"image\"\n[app]\nbuild = \"Containerfile\"\ncommand = \"npm run dev\"\npublish = \"ghcr.io/o/app\"\ndeploy = \"deploy\"\n"
-	d, err := declaration.Parse([]byte(base))
-	if err != nil {
-		t.Fatalf("a definition with no ports of its own, and its run files: expected it read, got %v", err)
-	}
-	if d.App.Deploy != "deploy" {
-		t.Fatalf("read: %+v", d.App)
-	}
-	for _, key := range []string{"env = { A = \"1\" }", "health = \"true\"", "needs = [\"A\"]", "quadlets = \"q\"", "[[app.ports]]\nname = \"web\"\nport = 3000"} {
-		name := strings.Fields(strings.TrimPrefix(key, "[[app."))[0]
-		name = strings.TrimSuffix(name, "]]")
-		t.Run(name, func(t *testing.T) {
-			_, err := declaration.Parse([]byte(base + key + "\n"))
-			if err == nil || !strings.Contains(err.Error(), "[app] deploy holds") || !strings.Contains(err.Error(), name) {
-				t.Fatalf("deploy beside %s: expected an error that names it, got %v", name, err)
-			}
-		})
-	}
-	if _, err := declaration.Parse([]byte(strings.Replace(base, "deploy = \"deploy\"\n", "[[app.ports]]\nname = \"web\"\nport = 3000\n", 1))); err == nil || !strings.Contains(err.Error(), "[app] quadlets or deploy") {
-		t.Fatalf("ship = \"image\" with no run files: expected an error that names quadlets or deploy, got %v", err)
 	}
 }
 
 // [[images]] reads as a list of images, each with its publish, containerfile, inputs and point.
 func TestTheImageTableReadsAsAList(t *testing.T) {
-	d, err := declaration.Parse([]byte("[[images]]\npublish = \"ghcr.io/o/a\"\ncontainerfile = \"a/Containerfile\"\ninputs = [\"a\"]\npoint = \"latest\"\n\n" +
+	d, err := declaration.Parse([]byte(v5 + "[[images]]\npublish = \"ghcr.io/o/a\"\ncontainerfile = \"a/Containerfile\"\ninputs = [\"a\"]\npoint = \"latest\"\n\n" +
 		"[[images]]\npublish = \"ghcr.io/o/b\"\ncontainerfile = \"b.Containerfile\"\ninputs = [\"b.Containerfile\", \"b\"]\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -247,11 +269,11 @@ func TestAnImageCrateCannotBuildIsRefused(t *testing.T) {
 		"leave out its containerfile": "[[images]]\npublish = \"ghcr.io/o/a\"\ncontainerfile = \"x/C\"\ninputs = [\"y\"]\n",
 		"two [[images]] publish":      "[[images]]\npublish = \"ghcr.io/o/a\"\ncontainerfile = \"C\"\ninputs = [\"C\"]\n[[images]]\npublish = \"ghcr.io/o/a\"\ncontainerfile = \"C\"\ninputs = [\"C\"]\n",
 	} {
-		if _, err := declaration.Parse([]byte(body)); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := declaration.Parse([]byte(v5 + body)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v", want, err)
 		}
 	}
-	if _, err := declaration.Parse([]byte("[[images]]\npublish = \"localhost:5000/o/a\"\ncontainerfile = \"x/C\"\ninputs = [\"x\"]\n")); err != nil {
+	if _, err := declaration.Parse([]byte(v5 + "[[images]]\npublish = \"localhost:5000/o/a\"\ncontainerfile = \"x/C\"\ninputs = [\"x\"]\n")); err != nil {
 		t.Errorf("a registry's port is not a tag, and a folder covers its containerfile: %v", err)
 	}
 }

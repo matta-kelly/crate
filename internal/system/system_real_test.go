@@ -51,8 +51,9 @@ type worldOpts struct {
 	BadVolumes bool              // [tools] volumes is a string, not a list
 	Fetch      string            // [tools] fetch
 	NoDevImage bool              // leave the dev image off the machine, so Image pulls and builds
-	App        string            // the [app] table, or "" for none
-	AppFiles   map[string]string // files the app needs, by path in the checkout
+	Apps       string            // the [[apps]] tables, or "" for none
+	AppFiles   map[string]string // files the apps need, by path in the checkout
+	Built      []string          // the apps a check builds and plays (Spec.Apps)
 	Busybox    bool              // the dev image is busybox, which has httpd and wget
 	Router     system.Router     // a person's workspace's router
 	Record     *record.Run       // the run that records the steps
@@ -111,7 +112,8 @@ func newWorld(t *testing.T, o worldOpts) *world {
 			}
 		}
 	}
-	w.write("crate.toml", fmt.Sprintf(`name = %s
+	w.write("crate.toml", fmt.Sprintf(`crate = "5"
+name = %s
 %s
 
 [dev]
@@ -120,7 +122,7 @@ containerfile = ".crate/Containerfile"
 inputs = [".crate/Containerfile", "package-lock.json"]
 
 %s
-%s`, strconv.Quote(w.name), services, tools, o.App))
+%s`, strconv.Quote(w.name), services, tools, o.Apps))
 	w.write(".crate/Containerfile", "FROM "+alpine+"\n")
 	lock := "lock\n"
 	if o.Busybox {
@@ -155,6 +157,7 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 		Out:      &w.out,
 		Router:   o.Router,
 		Record:   o.Record,
+		Apps:     o.Built,
 	})
 	t.Cleanup(func() {
 		_ = w.sys.Remove(nil)

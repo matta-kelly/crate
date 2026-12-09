@@ -12,8 +12,9 @@ through a merge queue.
 ├── network              its own (isolate=strict); an attempt's has no route outside
 ├── services             a pod each, reached by name (postgres)
 ├── tools                the dev image and the checkout: where commands run
-└── app                  the change as it runs, reached as app
-    └── routes           <name>-<folder>.localhost:8080, <port name>.<name>-<folder>.localhost:8080; with the
+└── apps                 each [[apps]] a Pod of its own, <name>-<folder>-<app>, reached by its name (web)
+    └── routes           one per port of each app, the first app's first port also at the workspace's own host:
+                         <name>-<folder>.localhost:8080, <port name>.<name>-<folder>.localhost:8080; with the
                          machine's [router] domain, also https://<name>-<folder>.<domain> and
                          https://<port name>--<name>-<folder>.<domain>
 ```
@@ -21,34 +22,36 @@ through a merge queue.
 `crate [-C <checkout>] <verb>`:
 
 - `up [--attempt] [-e NAME]...`: make it, or start what stopped. A second `up` changes nothing. An attempt runs in a
-  worktree of its own, with no route. Each `-e NAME` passes this shell's `NAME` to the dev server by name, as `run -e`
-  does, and counts as given for `[app] needs`; the dev server is made again to take it. Each `up` is a run on the
-  person's [record](#the-record)
+  worktree of its own, with no route. Each `-e NAME` passes this shell's `NAME` to each dev server by name, as `run -e`
+  does; the dev servers are made again to take it. Each `up` is a run on the person's [record](#the-record)
 - `run [-e NAME]... [--] <argv...>`: run a command in the tools member, in the caller's folder. Its exit is the
   command's, its stdin is the caller's (a pipe as well as a terminal), and its stdout and stderr stay apart, so a
   program can drive the tools member. Each `-e NAME` passes this shell's `NAME` by name, so a secret's value is never
   in argv
 - `url`: the workspace's URLs, one per line: with the machine's `[router] domain`, the HTTPS names the node's proxy
   serves; with none, the `.localhost` names
-- `logs [tools|app|<service>]`: a member's output
+- `logs [tools|<app>|<service>]`: a member's output
 - `services`: play the services again
 - `down`: remove all of it. A second `down` changes nothing
 - `name`: print the workspace's name
 
-The app, by kind:
+The apps, by kind:
 
-- a person's workspace and an attempt: `[app] command`, the dev server, in the dev image with the checkout
-- a check and postsubmit: `[app] build`, the image that ships, run as production runs it: user 1000, a read-only root,
-  every capability dropped, no new privileges
-- each waits until `[app] health` passes inside the app (as a quadlet's `HealthCmd`), for at most a minute. An app that
-  stops, or is not healthy in time, fails `up` with its last output
-- the definition, `[app] deploy`: the folder of how the app runs in every place, played by `podman kube play` as one
-  Pod, `<name>-<folder>-app`, reached as `app` ([The definition](#the-definition))
+- a person's workspace and an attempt: each app's `command`, its dev server, in the dev image with the checkout. An
+  app with no command does not run there
+- a check and postsubmit: each app whose inputs the change touched (postsubmit: since the last green main; all of them
+  when none is green), its `build`, the image that ships, run as its definition says production runs it. An app the
+  change did not touch is not built and not played, nor is an app of the workspace alone: no `build`, no `publish`
+  and no `Containerfile` in its folder
+- each app is its definition, played by `podman kube play` as one Pod, `<name>-<folder>-<app>`, reached by its name
+  ([The definition](#the-definition)). Each waits until its health passes, for at most a minute. An app that stops,
+  or is not healthy in time, fails `up` with its last output
 
 ## crate.toml
 
 ```toml
-name = "publicpersona"                 # the repo's name: its workspace's and its dev image's
+crate = "5"                     # the version of crate.toml this crate reads
+name = "publicpersona"          # the repo's name: its workspace's and its dev image's
 services = ".crate/pod.yaml"    # the services file, or no services
 
 [tools]
@@ -57,21 +60,21 @@ volumes = ["node_modules", ".next"]        # checkout folders kept in volumes; [
 env = { POSTGRES_HOST = "postgres" }
 fetch = "checks/pins"                      # prints what the check reads from a private registry: source and digest
 
-[app]
-command = "pnpm dev"                       # the dev server
-build = "Dockerfile"                       # the image that ships
-health = "wget -qO- http://127.0.0.1:3000/api/health"
-env = { NODE_ENV = "production", PORT = "3000", IMMICH_URL = "http://127.0.0.1:9" }   # the built app's env
-needs = ["IMMICH_URL"]                     # the binding: env every place that runs the app must give
-
-[[app.ports]]                              # the first is also the workspace's own host
-name = "web"
-port = 3000
+[[apps]]                                   # one per app: the first app's first port is the workspace's own host
+name = "publicpersona"                     # its Pod, its alias, its image and its pin line: unique across the fleet
+folder = "deploy"                          # its definition: app.yaml, dev.yaml, and prod.yaml when it ships
+build = "Dockerfile"                       # the image a check runs and that ships; <folder>/Containerfile when absent
+command = "pnpm dev"                       # the dev server in a workspace; none: it does not run there
+publish = "ghcr.io/matta-kelly/publicpersona"   # where it ships, no tag; none: it never ships
+inputs = ["src", "package.json", "pnpm-lock.yaml"]   # the shared paths it reads
 
 [dev]                                      # the dev image: the paths its hash covers
 inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
 ```
 
+- crate: `"5"`, the version this crate reads; any other, or none, is refused. Version 5 has no `[app]`, no
+  `ship = "image"`, and no `env`, `health`, `ports`, `needs`, `quadlets` or `deploy` of an app: each is refused with
+  what takes its place
 - services: Pod documents, each named `WORKSPACE-<service>`. `WORKSPACE` becomes the workspace's name, and each pod
   joins the network as `<service>`. No `resources` limits. A volume is `<name>-<key>`
 - fetch: a command, run in the tools member from the checkout with no login, that prints what the check reads from a
@@ -83,49 +86,55 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
   never sees the login, so code in a change never holds a credential
 - the tools member's volumes: `<name>-<folder>`, the folder's leading dots taken away and each other character not
   `a-z` or `0-9` made `-`
-- needs: the shape of the app's binding. The image and the declaration are the same everywhere; each place gives
-  the needs its own way: a workspace and an attempt by `[tools] env` or `up -e`, a check by `[app] env`, production by its
-  own. A place that lacks one fails `up` and names it. A check first runs the built image without them, and passes
-  only if it stops non-zero and its output names each one
-- the tools member reaches the app as `app`, and by `CRATE_APP_URL` (`http://<name>-<folder>-app:<first port>`). A
-  browser test opens `CRATE_APP_URL`: Chrome sends the top-level domain `app` to https
-- another workspace's app: a person's workspace with routes has `CRATE_ROUTER` in both members, the router's URL on
-  its network (`http://workspace-router`). A request there with the other workspace's host (the host of the first line of
-  its `crate url`) reaches that app. Each workspace's own network keeps the rest apart; a check and an
-  attempt have no router
-- a built app needs at least one port. The dev image needs the tool `health` calls (`wget`) when the dev server runs it
+- `[[apps]]`: the repo's apps, each its own Pod, built, played and shipped on its own
+  - name: `a-z`, `0-9` and `-`. When the app ships, the last part of `publish` is its name
+  - the inputs: the folder, `build` and `crate.toml`, always, and the shared paths `inputs` names. A change to one
+    of them checks the app, and its image's tag is the build number of the last main that changed one
+    ([The ship](#the-ship)). A one-app repo whose `inputs = ["."]` is checked and tagged by each main
+  - the ports: each app's are its own, and their names are unique across the repo's apps, as each is a route's label
+    (`<port>--<workspace>`)
+- the tools member reaches each app the system runs by its name, and by `CRATE_APP_URL_<APP>`, the app's name in upper
+  case with each `-` a `_` (`http://<name>-<folder>-<app>:<first port>`). A browser test opens it: Chrome sends a
+  top-level domain alone (`web`) to https
+- another workspace's app: a person's workspace with routes has `CRATE_ROUTER` in the tools member and each dev server,
+  the router's URL on its network (`http://workspace-router`). A request there with the other workspace's host (the
+  host of the first line of its `crate url`) reaches that app. Each workspace's own network keeps the rest apart; a
+  check and an attempt have no router
+- a built app needs at least one port. The dev image needs the tool a livenessProbe calls (`wget`) when the dev server
+  runs it
 - the merge queue's keys: `crate`, `image`, `timeout`, `batch`, `ship`, `packages`, `postsubmit`, `postsubmit_timeout`
-  ([The merge queue](#the-merge-queue)); and, for `ship = "image"`, `[app] publish`, the repository the image ships to
-  (`ghcr.io/<owner>/<name>`, no tag), and `[app] quadlets` or `deploy`, the folder of its run files ([The ship](#the-ship))
+  ([The merge queue](#the-merge-queue)). `ship` names only how a version ships (`npm`, `source`); an app with
+  `publish` ships whatever it says ([The ship](#the-ship))
 - `[[images]]`: the images the repo publishes for a node or another repo to pin ([Declared images](#declared-images))
 - `[[artifacts]]`: the programs the repo publishes at each version, for a node to pin ([Declared artifacts](#declared-artifacts))
 
 ## The definition
 
-`[app] deploy = "deploy"`: the app as a workspace, a check and production each run it, in Kubernetes YAML, the format
-podman plays by hand (`podman kube play`) and under systemd (a `.kube` Quadlet). In place of `[app]` env, health,
-ports, needs and quadlets, which it holds.
+An app's `folder`: the app as a workspace, a check and production each run it, in Kubernetes YAML, the format podman
+plays by hand (`podman kube play`) and under systemd (a `.kube` Quadlet).
 
 ```
-deploy/
+<folder>/
 ├── app.yaml     the app: one Pod, its containers and init containers, their images (<publish>:VERSION), ports,
 │                livenessProbe and securityContext, and each value (configMapKeyRef) and secret (secretKeyRef, or a
 │                secret volume's secretName) by name
 ├── dev.yaml     a workspace's and a check's values, a ConfigMap, and secrets, a Secret, each named as app.yaml names them
-├── prod.yaml    production's values, a ConfigMap. Its secrets are the node's own podman secret of the same name
-└── <name>.kube  optional: the app's unit settings (UserNS, registry login, start on boot)
+├── prod.yaml    when it ships: production's values, a ConfigMap. Its secrets are the node's own podman secret of the
+│                same name
+├── <name>.kube  optional, when it ships: the app's unit settings (UserNS, registry login, start on boot)
+└── Containerfile  its build, unless build names another
 ```
 
-- the play: app.yaml with dev.yaml, as one file of crate's alone, on the system's network as `app` and
-  `<name>-<folder>-app`. Each name podman keeps is the system's: the Pod `<name>-<folder>-app`, each Secret
-  `<name>-<folder>-<its name>` (and a secret volume's, which podman makes as a volume of that name), so two
-  workspaces of one repo never meet
+- the play: app.yaml with dev.yaml, as one file of crate's alone, on the system's network as `<app>` and
+  `<name>-<folder>-<app>`. Each name podman keeps is the system's and the app's: the Pod `<name>-<folder>-<app>`, each
+  Secret `<name>-<folder>-<app>-<its name>` (and a secret volume's, which podman makes as a volume of that name), so
+  two workspaces of one repo never meet, and two apps' secrets of one name never meet
 - the binding: each key app.yaml names, a deploy must give. podman refuses a play that lacks one, and names it
-- a check and postsubmit: `[app] build`, the image that ships, in place of each image that ends in `:VERSION`, run as
-  the definition says production runs it
+- a check and postsubmit: the app's `build`, the image that ships, in place of each image that ends in `:VERSION`, run
+  as the definition says production runs it
 - a person's workspace and an attempt: every container in the dev image, the checkout its working folder, its volumes
-  mounted, as user 1000 (keep-id), with no securityContext. The app's container, the first, runs `[app] command`; an
-  init container runs its own command from the checkout, so a relative command (`db/migrate.sh`) runs the change's
+  mounted, as user 1000 (keep-id), with no securityContext. The app's container, the first, runs the app's `command`;
+  an init container runs its own command from the checkout, so a relative command (`db/migrate.sh`) runs the change's
   file. The app's container takes `up -e` (its value is written to the play's file, never to argv) and `CRATE_ROUTER`
 - a linked worktree's workspace: its main clone's git folder too, read-only at the same path, as the queue's check
   mounts the bare repo, since the worktree's `.git` points into it. So git reads in the workspace; a commit is made outside
@@ -133,11 +142,11 @@ deploy/
   dev image, a mount, an env; the `crate.spec` label holds the hash of how it was made), its volumes kept, so setup runs
   once more
 - the health: the app's container's livenessProbe, which crate runs as in [A workspace](#a-workspace)
-- the ports: the app's container's named ports: the routes, `CRATE_APP_URL`, and the one a built app must have
-- the ship: app.yaml as `<name>.yaml` and prod.yaml as `<name>.prod.yaml`, each `image:` that ends in `:VERSION`
-  stamped, and `<name>.kube`, the Quadlet that plays them (`Yaml=`, `ConfigMap=`), so each app's files sit beside every
-  other app's in a node's Quadlet folder ([The ship](#the-ship)). An app's own `<name>.kube` ships as it is, if its
-  `[Kube]` names exactly those two files. The node's drop-in, `<name>.kube.d/<name>.conf`, adds the node's own lines:
+- the ports: the app's container's named ports: the routes, `CRATE_APP_URL_<APP>`, and the one a built app must have
+- the ship: app.yaml as `<app>.yaml` and prod.yaml as `<app>.prod.yaml`, each `image:` that ends in `:VERSION`
+  stamped, and `<app>.kube`, the Quadlet that plays them (`Yaml=`, `ConfigMap=`), so each app's files sit beside every
+  other app's in a node's Quadlet folder ([The ship](#the-ship)). An app's own `<app>.kube` ships as it is, if its
+  `[Kube]` names exactly those two files. The node's drop-in, `<app>.kube.d/<app>.conf`, adds the node's own lines:
   network, port, order
 - a definition that is not one Pod with a container, or values that are not ConfigMaps and Secrets, fail `up` and
   say why
@@ -255,7 +264,7 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   change goes first, checked alone, and every run starts again behind it
 - a worker that stopped starts again with the next push, the next wait, or `crate apply`
 - whose fault: a run ends in pass, fail or error (`internal/fault`). A fail is the change's own: its crate.toml or
-  services file, its dev image's build or smoke, its setup, its app's build, needs proof or health, its check.sh's
+  services file, its dev image's build or smoke, its setup, an app's build or health, its check.sh's
   exit, its check past `timeout`, a conflict. Anything else is an error: crate's machine failed (podman, a pull, the
   network, a slot, a tree, the cache). Only the change's own failures are marked, so a failure nobody marked is never
   blamed on a change
@@ -276,8 +285,9 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 - release: each green main tags a version of each of `packages` whose files changed since its last version and whose
   commits ask for one (Conventional Commits as semver; before 1.0.0 each bump moves down a place). The tag is the
   truth, and `ship` names how it publishes: `npm` and `source` from the tag, by the repo's own workflow on GitHub,
-  which each tag starts as crate copies it alone (GitHub starts nothing for a push of more than three tags);
-  `image` by crate itself, with no version tag ([The ship](#the-ship)). A package's first version is tagged by hand in
+  which each tag starts as crate copies it alone (GitHub starts nothing for a push of more than three tags). An app's
+  image has no version: crate ships it itself, by a build number, whatever `ship` says ([The ship](#the-ship)). A
+  package's first version is tagged by hand in
   the bare repo: `git -C <bare> tag v<version> <commit>`
 - `crate init <bare> [<github url>]`: put the hooks on a bare repo: the install's, by the path crate was run by, so
   through a link to the install (`/usr/local/lib/crate/current`) the hooks follow it to each new version. `crate apply <file|->`: make a server match its
@@ -316,42 +326,45 @@ runs' worktrees, the worker's log, postsubmit's, the ship's, and the [record](#t
 
 ## The ship
 
-`ship = "image"`: crate publishes each green main's app, the image its check built and ran, with its run files beside
-it, so a node runs what crate tested. Nothing on GitHub builds it again.
+An `[[apps]]` with `publish`: crate publishes its image, the one its check built and ran, with its run files beside
+it, so a node runs what crate tested. Nothing on GitHub builds it again. It is the mechanism of the
+[declared images](#declared-images), with the check's own build in place of a build of its own.
 
-- the keep: a check that passes keeps its app's image by the commit it checked, `localhost/crate-<repo>-ship:<commit>`,
-  past its slot's removal, so it is there when main is green, after postsubmit for a repo that has one. A repo that
-  does not ship its image keeps nothing
+- the keep: a check that passes keeps the image of each app it built that ships, by the hash of the app's inputs,
+  `localhost/crate-<repo>-app-<app>:<inputs hash>`, past its slot's removal, so it is there when main is green, after
+  postsubmit for a repo that has one. The image's `org.opencontainers.image.revision` is the commit the check ran. An
+  app with no publish keeps nothing
 - the publish: `crate ship <bare>`, started by each green main beside the copy to GitHub, in its own process, so an
   upload never holds the queue. A land says it started; its output is in `<bare>/crate/ship/run.log`
-  - the build number: the count of main's first-parent commits up to the green main. Main only moves forward, so a
-    later main has a larger number, and an update bot (Renovate) orders the tags as versions. The
-    commit is the run files' revision
-  - the image: pushed as `<publish>:<build>`. No `latest`. Its manifest carries the same three annotations as the run
-    files: `org.opencontainers.image.revision` (the commit), `source` (the repo on GitHub, left out when there is no
-    `github` remote) and `created` (the commit's time). The build sets them by name (`podman build --annotation`), so
-    they replace the base image's own; podman 5.4 has no flag to drop the rest of a base image's annotations. The
-    source is also set as the image's label
-  - the run files: each file of `quadlets` at the commit, or `deploy`'s definition as a `.kube` and the two files it
-    plays ([The definition](#the-definition)), each `Image=` of a `.container` and each `image:` of a `.yaml` that ends
-    in `:VERSION` stamped with `:<build>`. A `VERSION` left after is refused. They are packed as one tar.gz that is the
-    same bytes for the same files (sorted names, owner 0, time 0), and pushed with oras-go as an OCI artifact,
-    `<publish>-quadlets:<build>`: its layer `quadlets.tar.gz` (`application/vnd.oci.image.layer.v1.tar+gzip`),
-    its artifact type `application/vnd.<name>.quadlets.v1`, its source the repo on GitHub, its revision the commit,
-    its created time the commit's
-  - the pin line, printed and on the record: `<name> <build> <publish>-quadlets sha256:<manifest digest>`. A node's
+  - the tag: the build number of the last main that changed the app's inputs, the count of main's first-parent
+    commits up to it. The same inputs keep the same tag, so a change elsewhere in the repo publishes nothing. A later
+    change has a larger number, and an update bot (Renovate) orders the tags as versions
+  - the image: pushed as `<publish>:<tag>`. No `latest`. Its manifest carries the same three annotations as the run
+    files: `org.opencontainers.image.revision` (the commit the check ran), `source` (the repo on GitHub, left out when
+    there is no `github` remote) and `created` (the commit's time). The build sets them by name (`podman build
+    --annotation`), so they replace the base image's own; podman 5.4 has no flag to drop the rest of a base image's
+    annotations. The source is also set as the image's label
+  - the run files: the app's definition at the green main as a `.kube` and the two files it plays
+    ([The definition](#the-definition)), each `image:` of a `.yaml` that ends in `:VERSION` stamped with `:<tag>`. A
+    `VERSION` left after is refused. They are packed as one tar.gz that is the same bytes for the same files (sorted
+    names, owner 0, time 0), and pushed with oras-go as an OCI artifact, `<publish>-quadlets:<tag>`: its layer
+    `quadlets.tar.gz` (`application/vnd.oci.image.layer.v1.tar+gzip`), its artifact type
+    `application/vnd.<app>.quadlets.v1`, its source the repo on GitHub, its revision and created time the image's
+  - the pin line, printed and on the record: `<app> <tag> <publish>-quadlets sha256:<manifest digest>`. A node's
     releases file takes it (monkeydo fetches the manifest by that digest and saves the layer by its title)
+  - the event: `published`, its line `<repo> <app> <tag> <commit>`, one for each app ([Events](#events))
 - the login: `$XDG_CONFIG_HOME/crate/push-auth.json` (`~/.config` when unset), podman's `auth.json` format, with a
   token that may write the packages. Only the publish and the dev image cache read it; no check, postsubmit or
   workspace mounts it
 - the rule is a node's: the green main is published. A publish that fails (no login, a registry that is down) is
   recorded, and main and the queue go on. It is tried again, with the same kept image, by the next green main, the
   worker's next start and `crate apply`; a newer green main takes the place of one not yet published.
-  `<bare>/crate/ship/published` is the last commit published
-- the kept images that go: after each publish, every kept image but the green main's while it is not published, and
-  those of the mains after it, which wait for their turn. So what was published goes, and what never will be: a main
-  a newer one superseded, a run that passed and never landed. A green main with no kept image (one that landed before
-  its repo shipped its image) has nothing to publish; the next main that lands has
+  `<bare>/crate/ship/published` holds each `<publish>:<tag>` pushed, one a line. A file of one commit alone, the form
+  before `[[apps]]`, is read as the repo's one app at that commit's build number, so no tag is pushed again
+- the kept images that go: after each publish, every kept image but those the green main has yet to publish, and
+  those of a commit after it (by the image's revision), which wait for their turn. So what was published goes, and what
+  never will be: a build a newer one superseded, a run that passed and never landed. An app with no kept image for
+  the green main's inputs (one that landed before it shipped) has nothing to publish; the next change to its inputs has
 
 ## Declared images
 
@@ -423,8 +436,8 @@ crate says on its server what it did, so the step that follows need not wait for
 happens, and a systemd path unit that watches it starts what follows. Nothing waits on an event, and none is needed:
 each watcher's timer still runs.
 
-- `published`: an image or an artifact went to its registry, a green main's or a declared one's, so an update bot can
-  propose it
+- `published`: an image or an artifact went to its registry, an app's or a declared one's, so an update bot can
+  propose it. An app's line is `<repo> <app> <tag> <commit>`, one for each app
 - `mirrored-<repo>`: the repo's main went to its GitHub copy, so a node that pulls it can sync
 - the folder: `$CRATE_EVENTS` when set, so a test's runs reach no watcher
 
@@ -432,7 +445,7 @@ each watcher's timer still runs.
 
 crate's record of what it did and how long each part took: one JSON line per step of a run, appended as the step
 ends, and a total line when the run ends. A run is one thing crate does: a check, a change's land through the queue,
-a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an image's publish), a push of dev images
+a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an app's publish), a push of dev images
 (cache), a declared image's publish (image), a declared artifact's publish (artifact) or a commit status (status).
 
 - the files
@@ -455,16 +468,16 @@ a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an im
   - `hold`: the wait for a slot on the machine
   - `services`, `setup` before `tools` in a check and postsubmit, its note `kept`, `primed`, `refused` (setup writes
     outside its volumes) or `run` (in the tools member); else `tools`, `setup` (a new tools member only)
-  - `build`, `needs`: the built app and the proof it refuses without its needs (a check and postsubmit)
-  - `app`: started until healthy, and its routes
+  - `build`: an app's built image (a check and postsubmit), one line for each app, its note the app's name
+  - `app`: an app started until healthy, one line for each app, its note the app's name
   - `check`: `scripts/check.sh`
   - `revert`: postsubmit's revert of a red main
-  - `push`, `run files`: a publish's image, and its run files beside it (a release of `ship = "image"`); a dev
+  - `push`, `run files`: an app's image, and its run files beside it (a release of an app with `publish`); a dev
     image the cache pushed by its hash
   - `point`: the cache's push of the green main's dev image as `:main`
   - `total`: the run, its result the run's; a land's runs from entering the queue to its verdict
 - the summary: one line at the end of a run, in its output (the push, postsubmit's log, `up`'s stderr):
-  `crate: hold 0s, image 2s (stored), tools 1s, setup 61s, build 140s, needs 3s, app 5s, check 30s; total 242s, pass`
+  `crate: hold 0s, image 2s (stored), tools 1s, setup 61s, build 140s, app 5s, check 30s; total 242s, pass`
 - a run with no total line was stopped. A line crate cannot write is dropped: the record never fails a run
 
 ```sh

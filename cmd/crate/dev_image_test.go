@@ -569,7 +569,7 @@ func TestTheImageNameIsTheDeclaredOne(t *testing.T) {
 		{"a checkout in another folder", "work", "", "repo", "ghcr.io/matta-kelly/que-pasa-dev"},
 		{"a worktree in a folder x", "que-pasa", "", "worktree", "ghcr.io/matta-kelly/que-pasa-dev"},
 		{"a bare repo with --rev", "que-pasa", "", "bare", "ghcr.io/matta-kelly/que-pasa-dev"},
-		{"[dev] image over name", "work", "name = \"que-pasa\"\n\n[dev]\nimage = \"example.test/team/custom-dev\"\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n", "repo", "example.test/team/custom-dev"},
+		{"[dev] image over name", "work", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\nimage = \"example.test/team/custom-dev\"\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n", "repo", "example.test/team/custom-dev"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -602,9 +602,9 @@ func TestTheImageNameIsTheDeclaredOne(t *testing.T) {
 func TestARepoThatDoesNotDeclareItselfIsRefused(t *testing.T) {
 	rows := []struct{ name, toml, says string }{
 		{"no crate.toml", "", "needs name"},
-		{"no name", "[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n", "needs name"},
-		{"no [dev]", "name = \"que-pasa\"\n", "needs [dev] inputs"},
-		{"[dev] with no inputs", "name = \"que-pasa\"\n\n[dev]\ncontainerfile = \"docker/Containerfile\"\n", "needs [dev] inputs"},
+		{"no name", "crate = \"5\"\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n", "needs name"},
+		{"no [dev]", "crate = \"5\"\nname = \"que-pasa\"\n", "needs [dev] inputs"},
+		{"[dev] with no inputs", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ncontainerfile = \"docker/Containerfile\"\n", "needs [dev] inputs"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -659,7 +659,7 @@ func TestDevInputsAreExactlyWhatTheHashCovers(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			f := newFx(t, "que-pasa")
-			f.commit("crate.toml", "name = \"que-pasa\"\n\n[dev]\ninputs = "+row.inputs+"\n")
+			f.commit("crate.toml", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ninputs = "+row.inputs+"\n")
 			if r := f.dev(nil, "hash"); r.code != 0 || r.out != row.want+"\n" {
 				t.Errorf("expected exit 0 and %q, got %s", row.want, r)
 			}
@@ -667,7 +667,7 @@ func TestDevInputsAreExactlyWhatTheHashCovers(t *testing.T) {
 	}
 	t.Run("a file the list leaves out", func(t *testing.T) {
 		f := newFx(t, "que-pasa")
-		f.commit("crate.toml", "name = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/Containerfile\", \"package-lock.json\"]\n")
+		f.commit("crate.toml", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/Containerfile\", \"package-lock.json\"]\n")
 		f.commit(".crate/pod.yaml", "changed\n")
 		if r := f.dev(nil, "hash"); r.out != goldenA+"\n" {
 			t.Errorf("the hash: expected %q to stay when an unlisted input changes, got %s", goldenA, r)
@@ -681,8 +681,8 @@ func TestDevContainerfileMustBeAnInput(t *testing.T) {
 		toml string
 		want string
 	}{
-		{"the default Containerfile", "name = \"que-pasa\"\n\n[dev]\ninputs = [\"package-lock.json\"]\n", ".crate/Containerfile"},
-		{"a named Containerfile", "name = \"que-pasa\"\n\n[dev]\ncontainerfile = \"docker/Containerfile\"\ninputs = [\".crate/Containerfile\", \"package-lock.json\"]\n", "docker/Containerfile"},
+		{"the default Containerfile", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ninputs = [\"package-lock.json\"]\n", ".crate/Containerfile"},
+		{"a named Containerfile", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ncontainerfile = \"docker/Containerfile\"\ninputs = [\".crate/Containerfile\", \"package-lock.json\"]\n", "docker/Containerfile"},
 	}
 	for _, row := range rows {
 		for _, verb := range []string{"hash", "local"} {
@@ -705,7 +705,7 @@ func TestDevContainerfileMustBeAnInput(t *testing.T) {
 func TestDevContainerfileIsWhatTheBuildReads(t *testing.T) {
 	f := newFx(t, "que-pasa")
 	f.commit("docker/Containerfile", "FROM scratch\n")
-	f.commit("crate.toml", "name = \"que-pasa\"\n\n[dev]\ncontainerfile = \"docker/Containerfile\"\ninputs = [\"docker/Containerfile\", \"package-lock.json\"]\n")
+	f.commit("crate.toml", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ncontainerfile = \"docker/Containerfile\"\ninputs = [\"docker/Containerfile\", \"package-lock.json\"]\n")
 	r := f.dev(nil, "local")
 	if r.code != 0 {
 		t.Fatalf("the exit: expected 0, got %s", r)
@@ -735,7 +735,7 @@ func TestTheSmokeIsSetupWithNoNetworkInTheCandidate(t *testing.T) {
 // A repo with no [tools] setup has no smoke: the build is tagged as it is.
 func TestARepoWithNoSetupHasNoSmoke(t *testing.T) {
 	f := newFx(t, "que-pasa")
-	f.commit("crate.toml", "name = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n")
+	f.commit("crate.toml", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n")
 	r := f.dev(nil, "local")
 	if r.code != 0 || strings.TrimSpace(r.out) != image+":"+goldenHash {
 		t.Fatalf("expected exit 0 and the tag, got %s", r)
@@ -786,10 +786,10 @@ func TestDashCActsOnItsPathFromAnyFolder(t *testing.T) {
 
 func TestRevReadsTheCommitsTreeFromABareRepo(t *testing.T) {
 	f := newFx(t, "que-pasa")
-	f.commit("crate.toml", "name = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/Containerfile\", \"package-lock.json\"]\n")
+	f.commit("crate.toml", "crate = \"5\"\nname = \"que-pasa\"\n\n[dev]\ninputs = [\".crate/Containerfile\", \"package-lock.json\"]\n")
 	first := f.git(f.repo, "rev-parse", "HEAD")
 	// the head moves on: a new name and other inputs, and a changed lock
-	f.commit("crate.toml", "name = \"other\"\n\n[dev]\ninputs = [\".crate/Containerfile\", \"README.md\"]\n")
+	f.commit("crate.toml", "crate = \"5\"\nname = \"other\"\n\n[dev]\ninputs = [\".crate/Containerfile\", \"README.md\"]\n")
 	f.commit("package-lock.json", "a newer lock\n")
 	bare := filepath.Join(f.dir, "somewhere.git")
 	f.git(f.dir, "clone", "-q", "--bare", f.repo, bare)

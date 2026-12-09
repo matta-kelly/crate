@@ -27,13 +27,12 @@ const (
 	Services = "services"  // the network and each service's pod
 	Tools    = "tools"     // the tools member, made or started
 	Setup    = "setup"     // [tools] setup, on a new tools member only
-	Build    = "build"     // the built app's image, for a check or postsubmit
-	Needs    = "needs"     // the proof that the built app refuses to start without its needs
-	App      = "app"       // the app, started until healthy, and its routes
+	Build    = "build"     // an app's built image, for a check or postsubmit; its note is the app's name
+	App      = "app"       // an app, started until healthy; its note is the app's name
 	Check    = "check"     // scripts/check.sh
 	Revert   = "revert"    // postsubmit's revert of a red main
 	Artifact = "artifact"  // a declared artifact, built with its version, or kept from its check
-	Push     = "push"      // an image sent to the registry: a green main's app, where [app] publish names, or a dev image
+	Push     = "push"      // an image sent to the registry: an app's, where its [[apps]] publish names, or a dev image
 	RunFiles = "run files" // its run files, stamped and pushed beside it
 	Point    = "point"     // the dev image's :main moved to the green main's
 	Total    = "total"     // the whole run; its result is the run's

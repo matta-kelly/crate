@@ -1,5 +1,5 @@
-// Package ship publishes a green main's app: the image its check built and ran, and its run files beside it, each
-// tagged with the main's build number, so what a node runs is what crate tested. The image goes by podman push; the run files go as an
+// Package ship publishes an app of a green main: the image its check built and ran, and its run files beside it, each
+// tagged with the build number of the last main that changed the app, so what a node runs is what crate tested. The image goes by podman push; the run files go as an
 // OCI artifact, one deterministic tar.gz layer, packed and pushed by oras-go, the library under the oras CLI.
 // The node side of the artifact is monkeydo's (lanes/releases: fetchArtifact, and the unpack in releases.go).
 package ship

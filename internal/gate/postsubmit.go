@@ -71,8 +71,12 @@ func (r *Repo) Postsubmit(out io.Writer) error {
 		return err
 	}
 	rec := r.begin("postsubmit", r.postsubmitSystem(), main, logFile)
-	err = r.run(context.Background(), rec, system.Postsubmit, r.postsubmitSystem(), dir, decl,
-		seconds(decl.PostsubmitTimeout, 3600), nil, strings.Fields(decl.Postsubmit), logFile)
+	// the apps the mains since the last green changed, as a check's are; every app when no main is green yet
+	apps, err := changedApps(dir, green, decl)
+	if err == nil {
+		err = r.run(context.Background(), rec, system.Postsubmit, r.postsubmitSystem(), dir, decl, apps,
+			seconds(decl.PostsubmitTimeout, 3600), nil, strings.Fields(decl.Postsubmit), logFile)
+	}
 	if err == nil {
 		rec.End(record.Pass, "")
 		logFile.Close()

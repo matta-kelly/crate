@@ -49,7 +49,8 @@ func newWs(t *testing.T, declared string) *ws {
 			t.Fatal(err)
 		}
 	}
-	w.write("crate.toml", fmt.Sprintf(`name = %q
+	w.write("crate.toml", fmt.Sprintf(`crate = "5"
+name = %q
 services = ".crate/pod.yaml"
 
 [dev]
@@ -238,7 +239,7 @@ func TestNamePrintsTheWorkspacesName(t *testing.T) {
 		want     string
 	}{
 		{"no declared name", "", "que-pasa"},
-		{"a declared name", "name = \"alpha\"\n", "alpha-que-pasa"},
+		{"a declared name", "crate = \"5\"\nname = \"alpha\"\n", "alpha-que-pasa"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -266,7 +267,7 @@ func TestNamePrintsTheWorkspacesName(t *testing.T) {
 // A name that is not a DNS label is refused with the reason, before podman is called.
 func TestANameThatIsNoDNSLabelIsRefused(t *testing.T) {
 	f := newFx(t, "que-pasa")
-	f.commit("crate.toml", "name = \"Bad_Name\"\n")
+	f.commit("crate.toml", "crate = \"5\"\nname = \"Bad_Name\"\n")
 	f.commit("package-lock.json", "lock\n")
 	for _, args := range [][]string{{"up"}, {"up", "--attempt"}} {
 		r := f.run(f.repo, nil, args...)

@@ -20,7 +20,7 @@ setup() {
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
   mkdir scripts
-  printf 'crate = "1"\nimage = "%s"\n' "$alpine" >crate.toml
+  printf 'crate = "5"\nimage = "%s"\n' "$alpine" >crate.toml
   cat >scripts/check.sh <<'SH'
 #!/bin/sh
 [ ! -f slow ] || sleep 3

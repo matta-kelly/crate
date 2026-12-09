@@ -118,7 +118,7 @@ func postsubmitVerb(args []string) error {
 	return nil
 }
 
-// shipVerb publishes the repo's green main: the image its check kept, and its run files beside it, then the pin line.
+// shipVerb publishes the green main's apps: each image a check kept, and its run files beside it, then its pin line.
 func shipVerb(args []string) error {
 	if len(args) != 1 {
 		return usagef("crate ship <bare repo>")

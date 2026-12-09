@@ -37,7 +37,7 @@ mkdir -p "$tmp/gh" && git init -q --bare -b main "$tmp/gh/repo.git"
 git init -q -b main "$tmp/client" && cd "$tmp/client" || exit 1
 mkdir -p scripts release
 cat >crate.toml <<TOML
-crate = "3"
+crate = "5"
 image = "$alpine"
 name = "repo"
 ship = "source"

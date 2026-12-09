@@ -1,7 +1,7 @@
 package system_test
 
-// The app on real podman: the dev server in a person's workspace behind the router, the built image in a check
-// as production runs it, and an app that never passes its health command.
+// The apps on real podman: each app its own Pod, the dev server in a person's workspace behind the router, the built
+// image in a check for the apps it names, and an app that never passes its health check.
 
 import (
 	"context"
@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,18 +28,51 @@ import (
 	"github.com/matta-kelly/crate/internal/system"
 )
 
-// serve is a busybox httpd on 8080 that serves the word.
-func serve(word string) string {
-	return fmt.Sprintf("mkdir -p /tmp/www && echo %s >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www", word)
+// serve is a busybox httpd on port that serves the word, which the shell expands.
+func serve(word string, port int) string {
+	return fmt.Sprintf("mkdir -p /tmp/www && echo %s >/tmp/www/index.html && exec httpd -f -p %d -h /tmp/www", word, port)
 }
 
-const health = `health = "wget -qO- http://127.0.0.1:8080/"`
+// app is one [[apps]] table, named name in folder, with command its dev server, and its folder's files: an app.yaml of
+// one Pod whose container, web, serves $WORD on port, named portName, with a livenessProbe; a dev.yaml whose Secret,
+// keys, gives WORD as word; and its Containerfile, busybox.
+func app(name, folder, command, word string, port int, portName string) (string, map[string]string) {
+	table := fmt.Sprintf("[[apps]]\nname = %q\nfolder = %q\n", name, folder)
+	if command != "" {
+		table += "command = " + strconv.Quote(command) + "\n"
+	}
+	definition := fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: %[1]s
+spec:
+  containers:
+    - name: web
+      image: example.test/%[1]s:VERSION
+      command: ["sh", "-c", %[2]q]
+      ports:
+        - { name: %[3]s, containerPort: %[4]d }
+      env:
+        - { name: WORD, valueFrom: { secretKeyRef: { name: keys, key: WORD } } }
+      livenessProbe:
+        exec: { command: ["wget", "-qO-", "http://127.0.0.1:%[4]d/"] }
+`, name, serve("$WORD", port), portName, port)
+	values := fmt.Sprintf("apiVersion: v1\nkind: Secret\nmetadata:\n  name: keys\nstringData:\n  WORD: %s\n", word)
+	return table + "\n", map[string]string{
+		folder + "/app.yaml":      definition,
+		folder + "/dev.yaml":      values,
+		folder + "/Containerfile": "FROM " + busyboxImage + "\nUSER 1000:1000\n",
+	}
+}
 
-const port = `
-[[app.ports]]
-name = "web"
-port = 8080
-`
+// twoApps is a site on web 8080 and an api on api 9090, each in its folder, each with a Secret named keys of its own.
+func twoApps() (string, map[string]string) {
+	site, siteFiles := app("site", "site", serve("$WORD", 8080), "site-word", 8080, "web")
+	api, apiFiles := app("api", "api", serve("$WORD", 9090), "api-word", 9090, "api")
+	files := maps.Clone(siteFiles)
+	maps.Copy(files, apiFiles)
+	return site + api, files
+}
 
 // ownRouter is a router of this test's own: its own name, port and state folder.
 func ownRouter(t *testing.T) (*router.Router, int) {
@@ -78,12 +113,12 @@ func through(t *testing.T, p int, host, want string) {
 func TestAWorkspaceServesItsDevServerAtItsURLsAndDownLeavesNothing(t *testing.T) {
 	t.Parallel()
 	r, p := ownRouter(t)
-	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r,
-		App: "[app]\ncommand = " + fmt.Sprintf("%q", serve("dev-server")) + "\n" + health + "\n" + port})
+	table, files := app("web", "deploy", serve("dev-server", 8080), "unused", 8080, "web")
+	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r, Apps: table, AppFiles: files})
 	w.up()
 
-	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://app:8080/")); got != "dev-server" {
-		t.Errorf("the tools member asks app: expected dev-server, got %q", got)
+	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "dev-server" {
+		t.Errorf("the tools member asks web: expected dev-server, got %q", got)
 	}
 	through(t, p, w.name+".localhost", "dev-server")
 	through(t, p, "web."+w.name+".localhost", "dev-server")
@@ -97,49 +132,92 @@ func TestAWorkspaceServesItsDevServerAtItsURLsAndDownLeavesNothing(t *testing.T)
 	}
 }
 
-func TestACheckRunsTheBuiltAppAsProductionDoes(t *testing.T) {
+// A workspace runs each app's dev server as a Pod of its own: each by its name on the network and by its URL, each
+// port a route and the first app's first port the workspace's own host, and each app's secrets its own, though two
+// apps name a Secret alike.
+func TestAWorkspaceRunsEachAppAsItsOwnPod(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true,
-		App: "[app]\nbuild = \"app.Containerfile\"\n" + health + "\nenv = { GREETING = \"built-app\" }\n" + port,
-		AppFiles: map[string]string{"app.Containerfile": "FROM " + busyboxImage + "\n" +
-			`CMD ["sh", "-c", "mkdir -p /tmp/www && echo $GREETING >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"]` + "\n"}})
+	r, p := ownRouter(t)
+	tables, files := twoApps()
+	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r, Apps: tables, AppFiles: files})
 	w.up()
 
-	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://app:8080/")); got != "built-app" {
-		t.Errorf("the tools member asks app: expected built-app, got %q", got)
-	}
-	if got := strings.ReplaceAll(strings.TrimSpace(w.mustRun("sh", "-c", `echo "$CRATE_APP_URL"; wget -qO- "$CRATE_APP_URL/"`)), "\r", ""); got != "http://"+w.name+"-app:8080\nbuilt-app" {
-		t.Errorf("the tools member asks CRATE_APP_URL: expected its URL, then built-app, got %q", got)
-	}
-	app := w.name + "-app"
-	rows := []struct{ what, format, want string }{
-		{"the user", "{{.Config.User}}", "1000:1000"},
-		{"the root", "{{.HostConfig.ReadonlyRootfs}}", "true"},
-		{"the capabilities", "{{.EffectiveCaps}}", "[]"},
-	}
-	for _, row := range rows {
-		if got := w.podmanOK("inspect", "-f", row.format, app); got != row.want {
-			t.Errorf("%s of the built app: expected %s, got %s", row.what, row.want, got)
+	for host, want := range map[string]string{"http://site:8080/": "site-word", "http://api:9090/": "api-word"} {
+		if got := strings.TrimSpace(w.mustRun("wget", "-qO-", host)); got != want {
+			t.Errorf("the tools member asks %s: expected its own app's secret, %s, got %q", host, want, got)
 		}
 	}
-	if got := w.podmanOK("inspect", "-f", "{{.HostConfig.SecurityOpt}}", app); !strings.Contains(got, "no-new-privileges") {
-		t.Errorf("the built app's security options: expected no-new-privileges, got %s", got)
+	want := fmt.Sprintf("http://%s-site:8080 http://%s-api:9090", w.name, w.name)
+	if got := strings.TrimSpace(w.mustRun("sh", "-c", `echo "$CRATE_APP_URL_SITE" "$CRATE_APP_URL_API"`)); got != want {
+		t.Errorf("CRATE_APP_URL_<APP>: expected each app's name and first port, %q, got %q", want, got)
+	}
+	for _, pod := range []string{w.name + "-site", w.name + "-api"} {
+		if _, err := w.podman("pod", "exists", pod); err != nil {
+			t.Errorf("each app its own Pod: expected %s", pod)
+		}
+	}
+	through(t, p, w.name+".localhost", "site-word")
+	through(t, p, "web."+w.name+".localhost", "site-word")
+	through(t, p, "api."+w.name+".localhost", "api-word")
+
+	if err := w.sys.Remove(nil); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	w.mustLeaveNothing()
+}
+
+// A check builds and plays only the apps it names: the others' Pods are never made.
+func TestACheckBuildsAndPlaysOnlyTheAppsItNames(t *testing.T) {
+	t.Parallel()
+	tables, files := twoApps()
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: tables, AppFiles: files, Built: []string{"api"}})
+	w.up()
+
+	if got := strings.TrimSpace(w.mustRun("sh", "-c", `wget -qO- "$CRATE_APP_URL_API/"; echo "site:$CRATE_APP_URL_SITE"`)); got != "api-word\nsite:" {
+		t.Errorf("the built api, and no site: expected api-word and no URL of the site, got %q", got)
+	}
+	if got := w.podmanOK("inspect", "-f", "{{.Config.Image}}", w.name+"-api-web"); got != "localhost/"+w.name+"-api:latest" {
+		t.Errorf("the api's image: expected the check's build, got %s", got)
+	}
+	if _, err := w.podman("pod", "exists", w.name+"-site"); err == nil {
+		t.Errorf("an app the check does not name: expected no Pod of it, found %s-site", w.name)
 	}
 
 	if err := w.sys.Remove(nil); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	w.mustLeaveNothing()
-	if _, err := w.podman("image", "exists", app); err == nil {
-		t.Errorf("after down: expected the image %s gone, it is there", app)
+	if _, err := w.podman("image", "exists", w.name+"-api"); err == nil {
+		t.Errorf("after down: expected the image %s-api gone, it is there", w.name)
 	}
+}
+
+// Each port's name is its route's, so two apps that share one are refused before anything starts.
+func TestTwoAppsThatShareAPortNameAreRefused(t *testing.T) {
+	t.Parallel()
+	site, files := app("site", "site", serve("site", 8080), "w", 8080, "web")
+	api, apiFiles := app("api", "api", serve("api", 9090), "w", 9090, "web")
+	maps.Copy(files, apiFiles)
+	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Apps: site + api, AppFiles: files})
+	if err := w.sys.Hold(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.sys.Image(); err != nil {
+		t.Fatal(err)
+	}
+	err := w.sys.Up(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "site and api both have a port named web") {
+		t.Fatalf("Up: expected an error that names both apps and the port, got %v", err)
+	}
+	w.mustLeaveNothing()
 }
 
 // The one test that shortens AppReady, so it runs alone: CRATE_LIMIT_SCALE is the process's.
 func TestAnAppThatNeverPassesItsHealthFailsUpWithItsLog(t *testing.T) {
 	t.Setenv("CRATE_LIMIT_SCALE", "6")
-	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true,
-		App: "[app]\ncommand = \"echo app-says-hello; exec sleep 600\"\nhealth = \"false\"\n"})
+	table, files := app("web", "deploy", "echo app-says-hello; exec sleep 600", "w", 8080, "web")
+	files["deploy/app.yaml"] = strings.Replace(files["deploy/app.yaml"], `["wget", "-qO-", "http://127.0.0.1:8080/"]`, `["false"]`, 1)
+	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Apps: table, AppFiles: files})
 	if err := w.sys.Hold(); err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +245,12 @@ func TestAnAppThatNeverPassesItsHealthFailsUpWithItsLog(t *testing.T) {
 func TestAWorkspaceReachesAnothersAppThroughTheRouter(t *testing.T) {
 	t.Parallel()
 	r, _ := ownRouter(t)
-	app := func(word string) string {
-		return "[app]\ncommand = " + fmt.Sprintf("%q", serve(word)) + "\n" + health + "\n" + port
+	workspace := func(word string) *world {
+		table, files := app("web", "deploy", serve(word, 8080), "w", 8080, "web")
+		return newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r, Apps: table, AppFiles: files})
 	}
-	glass := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r, App: app("glass")})
-	landl := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r, App: app("landl")})
+	glass := workspace("glass")
+	landl := workspace("landl")
 	glass.up()
 	landl.up()
 
@@ -182,7 +261,7 @@ func TestAWorkspaceReachesAnothersAppThroughTheRouter(t *testing.T) {
 	if got := strings.TrimSpace(glass.mustRun("sh", "-c", `echo "$CRATE_ROUTER"`)); got != within {
 		t.Errorf("the tools member's CRATE_ROUTER: expected %q, got %q", within, got)
 	}
-	if got := strings.TrimSpace(glass.podmanOK("exec", glass.name+"-app", "sh", "-c", `echo "$CRATE_ROUTER"`)); got != within {
+	if got := strings.TrimSpace(glass.podmanOK("exec", glass.name+"-web-web", "sh", "-c", `echo "$CRATE_ROUTER"`)); got != within {
 		t.Errorf("the dev server's CRATE_ROUTER: expected %q, got %q", within, got)
 	}
 	ask := `wget -qO- --header "Host: ` + landl.name + `.localhost" "$CRATE_ROUTER/"`
@@ -197,21 +276,21 @@ func TestAWorkspaceReachesAnothersAppThroughTheRouter(t *testing.T) {
 	}
 }
 
-// crate up -e: the dev server takes a need from the host's env by its name, and a second up with -e makes it again,
+// crate up -e: the dev server takes a value from the host's env by its name, and a second up with -e makes it again,
 // so it takes the name's new value.
-func TestAWorkspacesDevServerTakesANeedPassedByName(t *testing.T) {
+func TestAWorkspacesDevServerTakesANamePassedByName(t *testing.T) {
 	t.Setenv("SECRET", "first")
-	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Pass: []string{"SECRET"},
-		App: "[app]\ncommand = " + fmt.Sprintf("%q", serve("$SECRET")) + "\n" + health + "\nneeds = [\"SECRET\"]\n" + port})
+	table, files := app("web", "deploy", serve("$SECRET", 8080), "w", 8080, "web")
+	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Pass: []string{"SECRET"}, Apps: table, AppFiles: files})
 	w.up()
-	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://app:8080/")); got != "first" {
+	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "first" {
 		t.Errorf("the dev server: expected the host's SECRET, first, got %q", got)
 	}
 	t.Setenv("SECRET", "second")
 	if err := w.sys.Up(context.Background()); err != nil {
 		t.Fatalf("the second Up: %v", err)
 	}
-	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://app:8080/")); got != "second" {
+	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "second" {
 		t.Errorf("the dev server after a second up -e: expected second, got %q", got)
 	}
 	if err := w.sys.Remove(nil); err != nil {
@@ -220,46 +299,15 @@ func TestAWorkspacesDevServerTakesANeedPassedByName(t *testing.T) {
 	w.mustLeaveNothing()
 }
 
-// needsApp is a check's built app that needs SECRET, with the image's CMD given.
-func needsApp(env, cmd string) worldOpts {
-	return worldOpts{Kind: system.Check, Busybox: true,
-		App:      "[app]\nbuild = \"app.Containerfile\"\n" + health + "\nneeds = [\"SECRET\"]\nenv = { " + env + " }\n" + port,
-		AppFiles: map[string]string{"app.Containerfile": "FROM " + busyboxImage + "\nCMD [\"sh\", \"-c\", " + fmt.Sprintf("%q", cmd) + "]\n"}}
-}
-
-// guarded starts only with SECRET, and names it when it has none.
-const guarded = `[ -n "$SECRET" ] || { echo "missing SECRET" >&2; exit 1; }; ` +
-	`mkdir -p /tmp/www && echo up >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www`
-
-// A check's built app with needs: given them by [app] env it runs, and crate first proves the image refuses to start
-// without them. The proof's run is gone after.
-func TestACheckProvesTheBuiltAppRefusesWithoutItsNeeds(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, needsApp(`SECRET = "test-value"`, guarded))
-	w.up()
-	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://app:8080/")); got != "up" {
-		t.Errorf("the tools member asks app: expected up, got %q", got)
-	}
-	if _, err := w.podman("container", "exists", w.name+"-app-without-needs"); err == nil {
-		t.Errorf("after up: expected the proof's run gone, it is there")
-	}
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	w.mustLeaveNothing()
-}
-
 // A check records each step it takes, in order, on its run: one JSON line each, the image's saying where it came
-// from.
+// from, and an app's naming the app.
 func TestACheckRecordsEachStepInOrder(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "log.jsonl")
 	rec := record.Start(path, nil, record.Line{Kind: system.Check})
-	o := needsApp(`SECRET = "test-value"`, guarded)
-	o.Services = true
-	o.Setup = "true"
-	o.Record = rec
-	w := newWorld(t, o)
+	table, files := app("web", "deploy", "", "up", 8080, "web")
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: table, AppFiles: files, Built: []string{"web"},
+		Services: true, Setup: "true", Record: rec})
 	w.up()
 	rec.End(record.Pass, "")
 
@@ -277,65 +325,16 @@ func TestACheckRecordsEachStepInOrder(t *testing.T) {
 		if line.Step == record.Image && line.Note != string(devimage.Stored) {
 			t.Errorf("the image step: expected the note %q, got %q", devimage.Stored, line.Note)
 		}
+		if (line.Step == record.Build || line.Step == record.App) && line.Note != "web" {
+			t.Errorf("the %s step: expected the app's name as its note, got %q", line.Step, line.Note)
+		}
 	}
 	// a check readies its kept volumes with setup before its tools member mounts them (warm.go)
-	want := "hold:pass image:pass services:pass setup:pass tools:pass build:pass needs:pass app:pass total:pass"
+	want := "hold:pass image:pass services:pass setup:pass tools:pass build:pass app:pass total:pass"
 	if got := strings.Join(steps, " "); got != want {
 		t.Errorf("expected the steps %q, got %q", want, got)
 	}
 	if err := w.sys.Remove(nil); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
-}
-
-// A built app that does not hold to its needs fails the check, with what it did and its output. These shorten
-// AppReady, so they run alone: CRATE_LIMIT_SCALE is the process's.
-func TestABuiltAppThatDoesNotHoldToItsNeedsFailsTheCheck(t *testing.T) {
-	t.Setenv("CRATE_LIMIT_SCALE", "6")
-	rows := []struct{ name, env, cmd, says string }{
-		{"[app] env does not give a need", `OTHER = "x"`, guarded, "[app] env does not give them"},
-		{"it starts anyway", `SECRET = "test-value"`, "exec sleep 600", "still running"},
-		{"it exits 0", `SECRET = "test-value"`, `[ -n "$SECRET" ] || exit 0; exec sleep 600`, "exited 0"},
-		{"its output does not name the need", `SECRET = "test-value"`, `[ -n "$SECRET" ] || { echo "no config" >&2; exit 1; }; exec sleep 600`, "does not name SECRET"},
-	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			w := newWorld(t, needsApp(row.env, row.cmd))
-			if err := w.sys.Hold(); err != nil {
-				t.Fatal(err)
-			}
-			if err := w.sys.Image(); err != nil {
-				t.Fatal(err)
-			}
-			err := w.sys.Up(context.Background())
-			if err == nil || !strings.Contains(err.Error(), row.says) {
-				t.Errorf("Up: expected an error that says %q, got %v", row.says, err)
-			}
-			if err := w.sys.Remove(nil); err != nil {
-				t.Fatalf("Remove: %v", err)
-			}
-			w.mustLeaveNothing()
-		})
-	}
-}
-
-// A person's workspace gives the dev server its needs by [tools] env; one it does not give fails up, named.
-func TestAWorkspaceWhoseToolsEnvLacksANeedFailsUp(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, ToolsEnv: map[string]string{"OTHER": "x"},
-		App: "[app]\ncommand = " + fmt.Sprintf("%q", serve("dev")) + "\n" + health + "\nneeds = [\"SECRET\", \"OTHER\"]\n" + port})
-	if err := w.sys.Hold(); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.sys.Image(); err != nil {
-		t.Fatal(err)
-	}
-	err := w.sys.Up(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "needs SECRET;") || !strings.Contains(err.Error(), "crate up -e") {
-		t.Errorf("Up: expected an error that names SECRET alone and crate up -e, got %v", err)
-	}
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	w.mustLeaveNothing()
 }
