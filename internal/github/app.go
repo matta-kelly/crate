@@ -1,7 +1,8 @@
 // Package github is crate's one login to GitHub: a GitHub App, installed on the operator's account, whose key is on the
 // server. It makes a token for a repo's installation, an hour long, which every call of crate's to GitHub sends: the
-// copy of a green main and its tags, the intake's fetch, a new repo's seed, and a commit status. So a repo needs no key
-// of its own: the App's installation covers each repo on the account, a new one or a renamed one too.
+// copy of a green main and its tags, the intake's fetch, a new repo's seed, a commit status, and a version's release.
+// So a repo needs no key of its own: the App's installation covers each repo on the account, a new one or a renamed one
+// too.
 package github
 
 import (

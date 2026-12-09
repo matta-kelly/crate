@@ -142,6 +142,12 @@ func (r *Repo) Release(commit string, out io.Writer) {
 			fmt.Fprintln(out, "crate: the copy of the version tags to github failed; the next green main copies again")
 		}
 	}
+	// An npm version publishes from its GitHub release, which carries the package its check packed (npm.go).
+	if decl.Ship == ShipNpm {
+		if err := r.StartNpm(); err != nil {
+			fmt.Fprintf(out, "crate: the npm release did not start: %v; crate apply starts it again\n", err)
+		}
+	}
 }
 
 // copyTags pushes to github each version tag with prefix that github does not have, oldest first, one tag a push, so

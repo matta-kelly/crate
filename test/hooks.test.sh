@@ -217,7 +217,7 @@ push_tags() {
 # a version tag is refused on every repo, whatever its settings say: one that ships a package folder, one that ships
 # nothing. Each row is a tag shape release counts from: full, short, prerelease, a folder's.
 setup
-printf 'crate = "5"\nimage = "%s"\nship = "npm"\npackages = ". it"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\nship = "source"\npackages = ". it"\n' "$alpine" >crate.toml
 mkdir it && touch it/a
 git add -A && git commit -qm "chore: ship"
 land >/dev/null
@@ -257,7 +257,7 @@ else not_ok "a tag that is no version is kept" "repo: $got"; fi
 
 # crate's own tags, made in the bare repo by release, are not touched: the version follows a land, and goes to github
 setup
-printf 'crate = "5"\nimage = "%s"\nship = "npm"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\nship = "source"\n' "$alpine" >crate.toml
 git add -A && git commit -qm "chore: ship"
 land >/dev/null
 git -C "$tmp/repo.git" tag v0.1.0 main

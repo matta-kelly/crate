@@ -48,12 +48,19 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 		return fault.Change(err)
 	}
 	rec := r.begin("check", r.slotSystem(rn.slot), rn.tip, out)
-	apps, err := changedApps(dir, rn.base, decl)
+	// GitHub builds and checks nothing of a repo crate serves (workflows.go)
+	if err = checkWorkflows(dir, rn.base); err != nil {
+		fmt.Fprintf(out, "crate: %v\n", err)
+	}
 	if err == nil {
-		err = r.run(ctx, rec, system.Check, r.slotSystem(rn.slot), dir, decl, apps, seconds(decl.Timeout, 900),
-			[]string{"CHECK_BASE=" + rn.base}, nil, out)
-	} else {
-		fmt.Fprintf(out, "crate: the apps the run changed: %v\n", err)
+		var apps []string
+		apps, err = changedApps(dir, rn.base, decl)
+		if err == nil {
+			err = r.run(ctx, rec, system.Check, r.slotSystem(rn.slot), dir, decl, apps, seconds(decl.Timeout, 900),
+				[]string{"CHECK_BASE=" + rn.base}, nil, out)
+		} else {
+			fmt.Fprintf(out, "crate: the apps the run changed: %v\n", err)
+		}
 	}
 	if err == nil {
 		err = r.buildImages(ctx, dir, rn.base, decl, rec, out)
@@ -239,6 +246,15 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 			}
 			if err != nil {
 				return refuse(fmt.Errorf("the check passed, but the image of %s is not kept to ship: %w", a.Name, err))
+			}
+		}
+		// A passed check packs each npm version its land would make, in the tools member that checked it (npm.go).
+		if decl.Ship == ShipNpm {
+			if err := r.packNpm(ctx, s, dir, decl, rec, out); err != nil {
+				if ctx.Err() != nil {
+					return stopped()
+				}
+				return err
 			}
 		}
 	}

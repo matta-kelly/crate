@@ -44,7 +44,7 @@ check_tags() {
 got:  $3"; fi
 }
 
-setup 'ship = "npm"' v0.1.0
+setup 'ship = "source"' v0.1.0
 change a "feat: one" >/dev/null
 check_tags "before 1.0.0, feat bumps patch, tagged on main" "v0.1.0 v0.1.1 " "$(tags "$tmp/repo.git")"
 check_tags "every version tag is copied to github" "v0.1.0 v0.1.1 " "$(tags "$tmp/github.git")"
@@ -60,7 +60,7 @@ check_tags "docs and chore make no version" "v0.1.0 v0.1.1 v0.1.2 v0.1.3 " "$(ta
 change a "feat!: six" >/dev/null
 check_tags "before 1.0.0, a breaking change bumps minor" "v0.1.0 v0.1.1 v0.1.2 v0.1.3 v0.2.0 " "$(tags "$tmp/repo.git")"
 
-setup 'ship = "npm"' v0.3.0
+setup 'ship = "source"' v0.3.0
 # GitHub is out for three versions, so their tags wait on the server.
 mv "$tmp/github.git" "$tmp/github.out"
 change a "fix: one" >/dev/null
@@ -74,7 +74,7 @@ change a "fix: four" >/dev/null
 check_tags "tags github missed are copied with the next" "v0.3.0 v0.3.1 v0.3.2 v0.3.3 v0.3.4 " "$(tags "$tmp/github.git")"
 check_tags "each tag goes to github in its own push" "1 1 1 1 1 " "$(grep -v '^0$' "$tmp/pushes" | tr '\n' ' ')"
 
-setup 'ship = "npm"' v1.4.2
+setup 'ship = "source"' v1.4.2
 change a "fix: one" >/dev/null
 change a "feat: two" >/dev/null
 check_tags "from 1.0.0, feat bumps minor" "v1.4.2 v1.4.3 v1.5.0 " "$(tags "$tmp/repo.git")"
@@ -86,7 +86,7 @@ BREAKING CHANGE: a footer" && land >/dev/null
 check_tags "a BREAKING CHANGE footer is breaking, and one land of three commits is one version" \
   "v1.4.2 v1.4.3 v1.5.0 v2.0.0 v3.0.0 " "$(tags "$tmp/repo.git")"
 
-setup 'ship = "npm"
+setup 'ship = "source"
 packages = ". it"' v0.5.0 it-v0.2.0
 change it/a "feat: in it" >/dev/null
 check_tags "a change in a package folder versions that package only" "it-v0.2.0 it-v0.2.1 v0.5.0 " "$(tags "$tmp/repo.git")"
@@ -98,7 +98,7 @@ setup ''
 change a "feat: one" >/dev/null
 check_tags "a repo that names no ship has no versions" "" "$(tags "$tmp/repo.git")"
 
-setup 'ship = "npm"'
+setup 'ship = "source"'
 out=$(change a "feat: one")
 if [ -z "$(tags "$tmp/repo.git")" ] && grep -q "no v<version> tag to count from" <<<"$out" &&
   [ "$(git -C "$tmp/repo.git" rev-parse main)" = "$(git rev-parse HEAD)" ]; then
@@ -107,7 +107,7 @@ else not_ok "a package with no tag yet makes none, says so, and main still moves
 
 # the message for a package with no tag gives the command that sets a first version in the bare repo, the same one the
 # refusal of a pushed version tag gives
-setup 'ship = "npm"'
+setup 'ship = "source"'
 out=$(change a "feat: one")
 git tag v9.9.9
 refusal=$(git push "$tmp/repo.git" v9.9.9 2>&1)

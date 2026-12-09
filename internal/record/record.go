@@ -32,6 +32,8 @@ const (
 	Check    = "check"     // scripts/check.sh
 	Revert   = "revert"    // postsubmit's revert of a red main
 	Artifact = "artifact"  // a declared artifact, built with its version, or kept from its check
+	Pack     = "pack"      // a package packed with its version (npm pack), in a check, for ship = "npm"
+	Attach   = "attach"    // a version's packed package put on its tag's GitHub release, which publishes it
 	Push     = "push"      // an image sent to the registry: an app's, where its [[apps]] publish names, or a dev image
 	RunFiles = "run files" // its run files, stamped and pushed beside it
 	Point    = "point"     // the dev image's :main moved to the green main's

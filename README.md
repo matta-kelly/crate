@@ -254,6 +254,11 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 
 - the check: `scripts/check.sh` in a workspace of kind check (its services, its tools member on the repo's `image`, its
   built app), with `CHECK_BASE` the run's base, within `timeout` seconds (900 by default)
+- the workflows rule: crate is the only build and check of a repo it serves, so GitHub never holds a second check that
+  can disagree with the gate. A run whose changes add or change a GitHub Actions workflow (`.github/workflows/*.yml`
+  or `*.yaml`) that does more than publish what crate made is refused, before its check, as the change's fault. The
+  one shape allowed is publish-only ([The npm ship](#the-npm-ship)). A workflow the changes delete, or leave as it is,
+  is not read
 - a check's setup runs once per key: the image (a dev image's tag is the hash of `[dev] inputs`), `[tools] setup`,
   `volumes` and `env`. The slot's kept volumes are its bases. Setup fills them once, from a read-only checkout, and
   each check mounts them as overlays (podman's `:O`): it reads what setup made, and what it writes is gone with it. So
@@ -284,8 +289,9 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   both
 - release: each green main tags a version of each of `packages` whose files changed since its last version and whose
   commits ask for one (Conventional Commits as semver; before 1.0.0 each bump moves down a place). The tag is the
-  truth, and `ship` names how it publishes: `npm` and `source` from the tag, by the repo's own workflow on GitHub,
-  which each tag starts as crate copies it alone (GitHub starts nothing for a push of more than three tags). An app's
+  truth, and `ship` names how it publishes: `npm`, the tarball its check packed, from the tag's GitHub release
+  ([The npm ship](#the-npm-ship)); `source`, the tag alone. crate copies each tag to GitHub alone (GitHub starts
+  nothing for a push of more than three tags). An app's
   image has no version: crate ships it itself, by a build number, whatever `ship` says ([The ship](#the-ship)). A
   package's first version is tagged by hand in
   the bare repo: `git -C <bare> tag v<version> <commit>`
@@ -296,7 +302,7 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 - the login to GitHub: one GitHub App, installed on the account with all its repositories, so a new or renamed repo
   needs nothing more than its name in `REPOS`. Its id and private key are in `$XDG_CONFIG_HOME/crate/` (`~/.config`
   when unset): `github-app-id` and `github-app.pem`. Its permissions: contents and workflows, read and write (the copy
-  of main and its tags, the intake's fetch, a new repo's seed), and commit statuses, read and write (the status). The
+  of main and its tags, the intake's fetch, a new repo's seed, an npm version's release), and commit statuses, read and write (the status). The
   update bot logs in as the same App, by `crate github-login get` at the start of each pass, so the App also has pull
   requests and issues, read and write: Renovate opens its pull requests, and reads issues before each repo. With
   `GITHUB_BASE=https://github.com/<owner>`, `crate init` makes `crate github-login` each bare repo's git credential
@@ -431,6 +437,53 @@ package = "."                                # the package whose versions it shi
   and says `published` ([Events](#events)). Its state is in `<bare>/crate/artifacts`: `published`, each
   `<publish>:<version>` pushed, one a line; `run.log`, the runs' output
 
+## The npm ship
+
+`ship = "npm"`: each version of a package goes to npm as the tarball its check packed, so what npm serves is the tree
+crate checked. Nothing on GitHub checks out, installs, builds or checks it again.
+
+- the pack: a check whose run makes a version of a package (the release's rule, from the commit types) packs it, after
+  `scripts/check.sh` passes, in the tools member that ran it: `npm pkg set version=<version>`, then `npm pack`, in the
+  package's folder. `npm pack` runs the package's own `prepack`, so a package whose files are built (`dist/`) builds
+  them there, whatever sets the check ran. The tarball is kept in `<bare>/crate/npm/kept/<commit>-<tag>/`. A pack
+  that fails refuses the change. A run that makes no version packs nothing
+- the attach: the release that tags the version starts it, from a process of its own (`crate npm <bare>`), also
+  started by the worker's start and `crate apply`. Once the tag is on GitHub, the kept tarball goes on the tag's
+  GitHub release: made a draft, the file put on it, then published, so the workflow starts with the file there. A try
+  that stopped half way is taken up by the next start. It logs in as crate's GitHub App ([The merge
+  queue](#the-merge-queue)). A version with no kept tarball (tagged before crate packed it, or a machine that lost
+  it) gets no release, recorded: it is published by hand. Its state is in `<bare>/crate/npm`: `released`, each tag
+  handled, one a line; `run.log`, the runs' output
+- the publish: the repo's own workflow, on `release: published`, publishes that file by npm's trusted publishing
+  (OIDC, no token), with provenance. npmjs.com's Trusted Publisher for the package names the repo and the workflow's
+  file. The workflows rule ([The merge queue](#the-merge-queue)) allows this shape alone: no reusable workflow, no
+  shell of its own, and each step either `actions/setup-node` (Node 24 or later, whose npm does trusted publishing) or
+  a run whose each command, one a line, is `gh release download` of the release's files (not `--archive`, the source)
+  or `npm publish` of a `.tgz`
+
+```yaml
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write                # the OIDC token npm trades for a publish
+    steps:
+      - uses: actions/setup-node@<sha>
+        with:
+          node-version: 24
+      - run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.tgz'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+      - run: npm publish ./*.tgz --provenance
+```
+
 ## Events
 
 crate says on its server what it did, so the step that follows need not wait for its timer: a file under
@@ -447,8 +500,9 @@ each watcher's timer still runs.
 
 crate's record of what it did and how long each part took: one JSON line per step of a run, appended as the step
 ends, and a total line when the run ends. A run is one thing crate does: a check, a change's land through the queue,
-a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an app's publish), a push of dev images
-(cache), a declared image's publish (image), a declared artifact's publish (artifact) or a commit status (status).
+a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, an app's publish, or an npm version's GitHub
+release), a push of dev images (cache), a declared image's publish (image), a declared artifact's publish (artifact)
+or a commit status (status).
 
 - the files
   - the queue: `<bare>/crate/log.jsonl`, each check, land, postsubmit, mirror, release, cache, intake and status of that repo
@@ -473,10 +527,12 @@ a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, or an ap
   - `build`: an app's built image (a check and postsubmit), one line for each app, its note the app's name
   - `app`: an app started until healthy, one line for each app, its note the app's name
   - `check`: `scripts/check.sh`
+  - `pack`: a package packed with its version, in a check of a repo with `ship = "npm"`, its note the tag
   - `revert`: postsubmit's revert of a red main
   - `push`, `run files`: an app's image, and its run files beside it (a release of an app with `publish`); a dev
     image the cache pushed by its hash
   - `point`: the cache's push of the green main's dev image as `:main`
+  - `attach`: an npm version's tarball put on its tag's GitHub release, which is then published
   - `total`: the run, its result the run's; a land's runs from entering the queue to its verdict
 - the summary: one line at the end of a run, in its output (the push, postsubmit's log, `up`'s stderr):
   `crate: hold 0s, image 2s (stored), tools 1s, setup 61s, build 140s, app 5s, check 30s; total 242s, pass`

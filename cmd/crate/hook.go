@@ -18,6 +18,7 @@ func init() {
 	register("cache", cacheVerb)
 	register("images", imagesVerb)
 	register("artifacts", artifactsVerb)
+	register("npm", npmVerb)
 }
 
 const (
@@ -176,6 +177,22 @@ func artifactsVerb(args []string) error {
 		return err
 	}
 	if err := r.Artifacts(os.Stdout); err != nil {
+		return commandExit(1)
+	}
+	return nil
+}
+
+// npmVerb puts each npm version of the green main not attached yet on its GitHub release, which the repo's workflow
+// publishes (gate.Npm). Its output is the run's; detached, it goes to <bare>/crate/npm/run.log.
+func npmVerb(args []string) error {
+	if len(args) != 1 {
+		return usagef("crate npm <bare repo>")
+	}
+	r, err := gate.Open(args[0])
+	if err != nil {
+		return err
+	}
+	if err := r.Npm(os.Stdout); err != nil {
 		return commandExit(1)
 	}
 	return nil

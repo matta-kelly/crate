@@ -26,8 +26,9 @@ const (
 // StartWorker starts the repo's worker, crate queue run <bare>, when changes wait, none runs and the machine is not
 // paused, and says which it found. Its output goes to worker.log. It also starts the publish of the green main's apps
 // not yet published (StartShip), the dev image cache's pending work (StartCache), the declared images not yet published
-// (StartImages), the declared artifacts not yet published (StartArtifacts), and a postsubmit that crate could not run
-// (startRetry), so none of them, when it cannot start, ever holds the queue.
+// (StartImages), the declared artifacts not yet published (StartArtifacts), the npm versions whose packed package is
+// not on their GitHub release yet (StartNpm), and a postsubmit that crate could not run (startRetry), so none of them,
+// when it cannot start, ever holds the queue.
 func (r *Repo) StartWorker() (string, error) {
 	var ship, cache error
 	if err := r.StartShip(); err != nil {
@@ -44,6 +45,10 @@ func (r *Repo) StartWorker() (string, error) {
 	if err := r.StartArtifacts(); err != nil {
 		artifacts = fmt.Errorf("the artifacts' publish did not start: %w", err)
 	}
+	var npm error
+	if err := r.StartNpm(); err != nil {
+		npm = fmt.Errorf("the npm release did not start: %w", err)
+	}
 	var retry error
 	if err := r.startRetry(); err != nil {
 		retry = fmt.Errorf("the postsubmit to run again did not start: %w", err)
@@ -53,7 +58,7 @@ func (r *Repo) StartWorker() (string, error) {
 	if err != nil {
 		worker = fmt.Errorf("its worker did not start: %w", err)
 	}
-	return state, errors.Join(worker, ship, cache, images, artifacts, retry)
+	return state, errors.Join(worker, ship, cache, images, artifacts, npm, retry)
 }
 
 func (r *Repo) startWorker() (string, error) {

@@ -113,12 +113,8 @@ func artifactFiles(dir string) ([]ship.File, error) {
 
 // artifactVersion is a package's newest version tag on main, with its commit and its version: "" for none.
 func (r *Repo) artifactVersion(main string, a declaration.Artifact) (tag, commit, version string) {
-	tag, err := r.git("describe", "--tags", "--abbrev=0", "--match", tagPrefix(a.Pkg())+"[0-9]*", main)
-	if err != nil {
-		return "", "", ""
-	}
-	commit, err = r.git("rev-list", "-n", "1", tag)
-	if err != nil {
+	tag, commit = r.newestTag(main, a.Pkg())
+	if tag == "" {
 		return "", "", ""
 	}
 	return tag, commit, strings.TrimPrefix(tag, tagPrefix(a.Pkg()))
