@@ -327,7 +327,11 @@ it, so a node runs what crate tested. Nothing on GitHub builds it again.
   - the build number: the count of main's first-parent commits up to the green main. Main only moves forward, so a
     later main has a larger number, and an update bot (Renovate) orders the tags as versions. The
     commit is the run files' revision
-  - the image: pushed as `<publish>:<build>`. No `latest`
+  - the image: pushed as `<publish>:<build>`. No `latest`. Its manifest carries the same three annotations as the run
+    files: `org.opencontainers.image.revision` (the commit), `source` (the repo on GitHub, left out when there is no
+    `github` remote) and `created` (the commit's time). The build sets them by name (`podman build --annotation`), so
+    they replace the base image's own; podman 5.4 has no flag to drop the rest of a base image's annotations. The
+    source is also set as the image's label
   - the run files: each file of `quadlets` at the commit, or `deploy`'s definition as a `.kube` and the two files it
     plays ([The definition](#the-definition)), each `Image=` of a `.container` and each `image:` of a `.yaml` that ends
     in `:VERSION` stamped with `:<build>`. A `VERSION` left after is refused. They are packed as one tar.gz that is the

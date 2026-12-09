@@ -98,23 +98,38 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 	for _, folder := range folders {
 		keep = append(keep, member.VolumeName(name, folder))
 	}
-	source := ""
+	var annotations map[string]string
 	if decl.ShipsImage() {
+		source := ""
 		if url, err := r.git("remote", "get-url", "github"); err == nil {
 			source = ship.Source(url)
 		}
+		// the same commit the keep names, and the same time the run files carry
+		commit, err := work(dir, "rev-parse", "HEAD")
+		if err != nil {
+			return refuse(err)
+		}
+		stamp, err := work(dir, "log", "-1", "--format=%cI", commit)
+		if err != nil {
+			return refuse(err)
+		}
+		created, err := time.Parse(time.RFC3339, stamp)
+		if err != nil {
+			return refuse(err)
+		}
+		annotations = ship.Annotations(source, commit, created)
 	}
 	s := system.New(machine.Default(), system.Spec{
-		Kind:     kind,
-		Name:     name,
-		Checkout: dir,
-		Image:    image,
-		Mounts:   []system.Mount{{Path: r.Bare}},
-		Env:      env,
-		Keep:     keep,
-		Out:      out,
-		Record:   rec,
-		Source:   source,
+		Kind:        kind,
+		Name:        name,
+		Checkout:    dir,
+		Image:       image,
+		Mounts:      []system.Mount{{Path: r.Bare}},
+		Env:         env,
+		Keep:        keep,
+		Out:         out,
+		Record:      rec,
+		Annotations: annotations,
 	})
 	if err := s.Hold(); err != nil {
 		return refuse(err)

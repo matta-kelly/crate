@@ -17,6 +17,7 @@ import (
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/router"
+	"github.com/matta-kelly/crate/internal/ship"
 )
 
 // Router is the machine's router, as a person's workspace needs it for its app's routes.
@@ -183,8 +184,18 @@ func (s *System) build(ctx context.Context, dockerfile string, placement machine
 	step := s.spec.Record.Step(record.Build)
 	defer func() { step.End(err, "") }()
 	build := []string{"build", "-f", filepath.Join(s.spec.Checkout, dockerfile), "-t", s.appName()}
-	if s.spec.Source != "" {
-		build = append(build, "--label", "org.opencontainers.image.source="+s.spec.Source)
+	// podman build keeps the base image's annotations and labels (podman 5.4 has no flag to drop them), so ours are set
+	// by name and take their place: the three annotations on the manifest, and the source label beside them.
+	keys := make([]string, 0, len(s.spec.Annotations))
+	for key := range s.spec.Annotations {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		build = append(build, "--annotation", key+"="+s.spec.Annotations[key])
+	}
+	if source := s.spec.Annotations[ship.SourceKey]; source != "" {
+		build = append(build, "--label", ship.SourceKey+"="+source)
 	}
 	if placement != "" {
 		build = append(build, "--cgroup-parent="+string(placement))

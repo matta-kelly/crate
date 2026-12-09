@@ -42,18 +42,18 @@ type Mount struct {
 // folder that holds crate.toml. Keep names the volumes a gate's Up leaves in place when it clears a crash's
 // system, and Out is where Up's and Remove's steps and failures go.
 type Spec struct {
-	Kind     string
-	Name     string
-	Checkout string
-	Mounts   []Mount
-	Env      []string
-	Pass     []string // names the dev server takes from the caller's env by name alone (crate up -e); nil for none
-	Keep     []string
-	Out      io.Writer
-	Router   Router      // a person's workspace's routes; nil for none
-	Image    string      // the tools member's image when the caller has one; "" for the repo's dev image
-	Record   *record.Run // the run that records Hold's, Image's and Up's steps; nil for none
-	Source   string      // the built app's org.opencontainers.image.source label, the repo's URL; "" for none
+	Kind        string
+	Name        string
+	Checkout    string
+	Mounts      []Mount
+	Env         []string
+	Pass        []string // names the dev server takes from the caller's env by name alone (crate up -e); nil for none
+	Keep        []string
+	Out         io.Writer
+	Router      Router            // a person's workspace's routes; nil for none
+	Image       string            // the tools member's image when the caller has one; "" for the repo's dev image
+	Record      *record.Run       // the run that records Hold's, Image's and Up's steps; nil for none
+	Annotations map[string]string // the built app's image annotations (ship.Annotations); nil for none
 }
 
 // System is a system of one name on one machine.

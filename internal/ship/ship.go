@@ -36,7 +36,19 @@ const (
 	LayerMediaType = ocispec.MediaTypeImageLayerGzip
 	SourceKey      = "org.opencontainers.image.source"
 	RevisionKey    = "org.opencontainers.image.revision"
+	CreatedKey     = ocispec.AnnotationCreated
 )
+
+// Annotations is what says which commit a shipped image or artifact came from: the source (left out when empty), the
+// commit as the revision, and the commit time as the created time (RFC 3339, UTC). The image and the run files carry
+// the same three.
+func Annotations(source, revision string, created time.Time) map[string]string {
+	annotations := map[string]string{CreatedKey: created.UTC().Format(time.RFC3339), RevisionKey: revision}
+	if source != "" {
+		annotations[SourceKey] = source
+	}
+	return annotations
+}
 
 // Tag is the tag of a main's image and run files: its build number, the count of main's first-parent commits up to
 // it. Main only moves forward, so a later main has a larger number, and an update bot orders the tags as versions.
@@ -223,13 +235,9 @@ func Package(ctx context.Context, store *memory.Store, layer []byte, t Target, s
 	if err := store.Push(ctx, desc, bytes.NewReader(layer)); err != nil {
 		return ocispec.Descriptor{}, err
 	}
-	annotations := map[string]string{ocispec.AnnotationCreated: created.UTC().Format(time.RFC3339), RevisionKey: revision}
-	if source != "" {
-		annotations[SourceKey] = source
-	}
 	manifest, err := oras.PackManifest(ctx, store, oras.PackManifestVersion1_1, t.Type, oras.PackManifestOptions{
 		Layers:              []ocispec.Descriptor{desc},
-		ManifestAnnotations: annotations,
+		ManifestAnnotations: Annotations(source, revision, created),
 	})
 	if err != nil {
 		return ocispec.Descriptor{}, err

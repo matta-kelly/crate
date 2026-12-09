@@ -115,6 +115,11 @@ if grep -q "crate: landed" <<<"$out" && grep -q "publishes in the background" <<
 else not_ok "the land says its image publishes in the background, and does not wait for it" "$out"; fi
 if in_registry o/app "$tag"; then ok "the image is in the registry as its build number"
 else not_ok "the image is in the registry as its build number" "$(cat "$tmp/repo.git/crate/ship/run.log")"; fi
+image=$(curl -fs -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://$reg/v2/o/app/manifests/$tag")
+if [ "$(jq -r '.annotations["org.opencontainers.image.revision"]' <<<"$image")" = "$main" ] &&
+  [ "$(jq -r '.annotations["org.opencontainers.image.created"]' <<<"$image")" = "$(git -C "$tmp/repo.git" log -1 --format=%cI --date=iso-strict "$main" | xargs -I{} date -u -d {} +%Y-%m-%dT%H:%M:%SZ)" ]; then
+  ok "the image's manifest names the commit as its revision, and the commit's time as its created time"
+else not_ok "the image's manifest names the commit as its revision, and the commit's time as its created time" "$image"; fi
 if ! in_registry o/app latest; then ok "no latest tag"; else not_ok "no latest tag"; fi
 if [ "$pin" = "shipped $tag $reg/o/app-quadlets $digest" ] && [[ "$digest" == sha256:* ]]; then ok "the pin line names the run files by their digest"
 else not_ok "the pin line names the run files by their digest" "pin: $pin"; fi

@@ -269,6 +269,13 @@ func TestTheManifestIsTheShapeMonkeydoFetches(t *testing.T) {
 	if m.Annotations["org.opencontainers.image.created"] != "2026-11-18T20:00:00Z" {
 		t.Errorf("created %q", m.Annotations["org.opencontainers.image.created"])
 	}
+	// The image and the artifact carry the same three annotations.
+	want := Annotations("https://github.com/o/landl-dash", "0123456789abcdef", created)
+	for key, value := range want {
+		if m.Annotations[key] != value {
+			t.Errorf("%s: the artifact has %q, the image takes %q", key, m.Annotations[key], value)
+		}
+	}
 	// The same commit packs the same manifest.
 	again, err := Package(ctx, memory.New(), layer, Quadlets("ghcr.io/o/landl-dash"), "https://github.com/o/landl-dash", "0123456789abcdef", created, "1")
 	if err != nil {
@@ -303,5 +310,23 @@ func TestTheNamesAndThePin(t *testing.T) {
 	}
 	if !Plain("localhost:5000/x") || !Plain("127.0.0.1:5000/x") || Plain("ghcr.io/o/x") {
 		t.Error("Plain")
+	}
+}
+
+// With no source, the annotations hold the revision and the created time alone; the time is the commit's, in UTC.
+func TestAnnotationsLeaveOutAnEmptySource(t *testing.T) {
+	when := time.Date(2026, 11, 18, 22, 0, 0, 0, time.FixedZone("x", 2*3600))
+	got := Annotations("", "abc", when)
+	want := map[string]string{
+		"org.opencontainers.image.revision": "abc",
+		"org.opencontainers.image.created":  "2026-11-18T20:00:00Z",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("%s: got %q, want %q", key, got[key], value)
+		}
 	}
 }
