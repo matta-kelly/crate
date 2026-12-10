@@ -93,7 +93,7 @@ git -C "$tmp/client" push -q "$tmp/github/a.git" bot:refs/heads/renovate/w
 timer=$(git -C "$tmp/client" rev-parse HEAD)
 printf '%s\n' "$conf" >"$tmp/crate.env"
 env_args=()
-for name in PATH HOME XDG_STATE_HOME XDG_CONFIG_HOME CRATE_SLICE GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
+for name in PATH HOME XDG_STATE_HOME XDG_CONFIG_HOME CRATE_SLICE CRATE_JOURNAL CRATE_EVENTS GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL; do
   [ -n "${!name:-}" ] && env_args+=("--setenv=$name=${!name}")
 done
 out=$(systemd-run --user --wait --quiet --collect -p Type=oneshot "${env_args[@]}" "$root/bin/crate" apply "$tmp/crate.env" 2>&1)

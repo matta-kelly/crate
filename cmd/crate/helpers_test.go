@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/matta-kelly/crate/internal/record"
 )
 
 const (
@@ -35,6 +37,8 @@ const (
 var crateBin string
 
 func TestMain(m *testing.M) {
+	// A test run never writes the real journal: every crate this package starts inherits it.
+	os.Setenv(record.JournalEnv, "off")
 	dir, err := os.MkdirTemp("", "crate-bin-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

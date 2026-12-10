@@ -531,8 +531,8 @@ format is a public interface: a change to it is a breaking change, a major versi
     same fields, and its layers (`work`, `attempt`) are not in the contract: a person's record stays on the machine
 - the journal: on the server, each line of the queue's record is also one journal entry, `SYSLOG_IDENTIFIER=crate`,
   the JSON line its message, so the node's log shipper carries it (Loki: `{source="crate"}`). A person's record stays
-  in its file. `CRATE_JOURNAL=off` keeps a server verb's record out of it: the shell suites set it, as their repos are
-  not the server's. For the same reason they set `CRATE_EVENTS`, a folder of their own for the events
+  in its file. `CRATE_JOURNAL=off` keeps a server verb's record out of it: the shell suites and the Go tests set it, as
+  their repos are not the server's. For the same reason they set `CRATE_EVENTS`, a folder of their own for the events
   ([Events](#events))
 - the queue line: `crate apply` prints `crate: queue repo=<repo> depth=<changes> oldest=<seconds> worker=<what>` for
   each repo whose queue holds a change, so a queue that stops moving shows as a wait that grows in the server's log.

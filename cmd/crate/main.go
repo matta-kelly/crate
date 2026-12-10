@@ -30,6 +30,11 @@ var verbs = map[string]verb{}
 // server are the verbs that run on the git server, as its account: their record also goes to the system journal.
 var server = map[string]bool{"apply": true, "hook": true, "queue": true, "postsubmit": true, "ship": true, "cache": true, "images": true, "artifacts": true, "npm": true}
 
+// journalOn is whether the verb sends its record to the journal: a server verb does, unless CRATE_JOURNAL=off.
+func journalOn(verb string) bool {
+	return server[verb] && os.Getenv(record.JournalEnv) != "off"
+}
+
 func register(name string, v verb) { verbs[name] = v }
 
 type usageError string
@@ -121,7 +126,7 @@ func dispatch(args []string) error {
 	if err := limit.CheckScale(); err != nil {
 		return err
 	}
-	record.Journal = server[flags.Arg(0)] && os.Getenv(record.JournalEnv) != "off"
+	record.Journal = journalOn(flags.Arg(0))
 	return run(flags.Args()[1:])
 }
 
