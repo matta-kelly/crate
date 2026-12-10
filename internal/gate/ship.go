@@ -200,11 +200,11 @@ func (r *Repo) shipAll(out io.Writer) (string, error) {
 func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
 	a := w.app
 	image := a.Publish + ":" + w.tag
-	rec := r.begin("release", "", main, nil)
+	rec := r.begin(record.LayerRelease, "", main, nil)
 	authfile := ship.AuthFile()
 	fail := func(step *record.Step, err error) error {
-		step.End(err, "")
-		rec.End(record.Fail, err.Error())
+		step.End(err)
+		rec.End(record.Fail, record.Detail{App: a.Name, Version: w.tag, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %s is not published: %v; the next start tries again\n", image, err)
 		return err
 	}
@@ -228,7 +228,7 @@ func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
 	if _, err := podman(limit.Push(), append(args, kept, image)...); err != nil {
 		return fail(step, fmt.Errorf("the image's push to %s: %w", image, err))
 	}
-	step.End(nil, image)
+	step.End(nil)
 
 	step = rec.Step(record.RunFiles)
 	// the definition and production's values, and the app's own .kube if it has one: a workspace's dev.yaml stays in
@@ -262,13 +262,13 @@ func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
 	if err != nil {
 		return fail(step, fmt.Errorf("the run files' push to %s:%s: %w", target.Repository, w.tag, err))
 	}
-	step.End(nil, target.Repository+"@"+pushed.Digest)
+	step.End(nil)
 
 	pin := ship.Pin(a.Name, w.tag, target.Repository, pushed.Digest)
 	if err := r.appendState("ship", "published", image); err != nil {
 		return fail(step, err)
 	}
-	rec.End(record.Pass, pin)
+	rec.End(record.Pass, record.Detail{App: a.Name, Version: w.tag, Ref: target.Repository + "@" + pushed.Digest})
 	r.eventLine(EventPublished, fmt.Sprintf("%s %s %s %s", r.Name(), a.Name, w.tag, commit))
 	fmt.Fprintf(out, "crate: published %s from %s; the pin line:\n%s\n", image, short(commit), pin)
 	return nil

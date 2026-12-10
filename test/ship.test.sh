@@ -145,9 +145,9 @@ else not_ok "the image's manifest names the commit as its revision, and the comm
 if ! in_registry o/shipped latest; then ok "no latest tag"; else not_ok "no latest tag"; fi
 if [ "$pin" = "shipped $tag $reg/o/shipped-quadlets $digest" ] && [[ "$digest" == sha256:* ]]; then ok "the pin line names the app and its run files by their digest"
 else not_ok "the pin line names the app and its run files by their digest" "pin: $pin"; fi
-if jq -e --arg pin "$pin" 'select(.kind == "release" and .step == "total" and .result == "pass" and .note == $pin)' \
-  "$tmp/repo.git/crate/log.jsonl" >/dev/null; then ok "the record holds the pin line"
-else not_ok "the record holds the pin line" "$(grep release "$tmp/repo.git/crate/log.jsonl")"; fi
+if jq -e --arg tag "$tag" --arg ref "$reg/o/shipped-quadlets@$digest" 'select(.layer == "release" and .event == "published" and .step == "total" and .verdict == "pass" and .app == "shipped" and .version == $tag and .ref == $ref)' \
+  "$tmp/repo.git/crate/log.jsonl" >/dev/null; then ok "the record holds the pin line's app, version and artifact with its digest"
+else not_ok "the record holds the pin line's app, version and artifact with its digest" "$(grep release "$tmp/repo.git/crate/log.jsonl")"; fi
 if got=$(fetch o/shipped-quadlets "$digest" "$tmp/node" 2>&1) &&
   [ "$(find "$tmp/node" -type f ! -name quadlets.tar.gz -printf '%f\n' | sort | tr '\n' ' ')" = "shipped.kube shipped.prod.yaml shipped.yaml " ] &&
   grep -qx "Yaml=shipped.yaml" "$tmp/node/shipped.kube" && grep -qx "ConfigMap=shipped.prod.yaml" "$tmp/node/shipped.kube" &&
@@ -174,7 +174,7 @@ change >/dev/null
 settle
 next=$(tag_of "$(main_of "$tmp/repo.git")")
 if [ "$(published)" = "$(printf '%s\n' "$reg/o/shipped:$tag" "$reg/o/shipped:$next" | sort | tr '\n' ' ')" ] &&
-  [ "$(jq -s --arg ref "$reg/o/shipped:$tag" '[.[] | select(.kind == "release" and .step == "push" and .note == $ref)] | length' "$tmp/repo.git/crate/log.jsonl")" = 1 ]; then
+  [ "$(jq -s --arg tag "$tag" '[.[] | select(.layer == "release" and .step == "total" and .verdict == "pass" and .version == $tag)] | length' "$tmp/repo.git/crate/log.jsonl")" = 1 ]; then
   ok "a published file of one commit is read as the app's tag at it, and that tag is not pushed again"
 else not_ok "a published file of one commit is read as the app's tag at it, and that tag is not pushed again" "published: $(published)"; fi
 
@@ -188,7 +188,7 @@ settle
 second=$(main_of "$tmp/repo.git")
 if grep -q "crate: landed" <<<"$out" && ! grep -q ":$(tag_of "$second")\$" "$tmp/repo.git/crate/ship/published" &&
   grep -q "no push login at $XDG_CONFIG_HOME/crate/push-auth.json" "$tmp/repo.git/crate/ship/run.log" &&
-  jq -e 'select(.kind == "release" and .step == "push" and .result == "fail")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
+  jq -e 'select(.layer == "release" and .step == "push" and .verdict == "fail")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
   ok "with no push login, main still lands, and the failed publish is recorded"
 else not_ok "with no push login, main still lands, and the failed publish is recorded" "$out
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi

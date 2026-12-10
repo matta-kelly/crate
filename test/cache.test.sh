@@ -84,8 +84,8 @@ $(cache_log)"; fi
 if [ -n "$(digest_of main)" ] && [ "$(digest_of main)" = "$(digest_of "$hash")" ]; then ok ":main is the green main's dev image"
 else not_ok ":main is the green main's dev image" "main: $(digest_of main) hash: $(digest_of "$hash")
 $(cache_log)"; fi
-if jq -e 'select(.kind == "cache" and .step == "push" and .result == "pass")' "$tmp/repo.git/crate/log.jsonl" >/dev/null &&
-  jq -e 'select(.kind == "cache" and .step == "point" and .result == "pass")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
+if jq -e 'select(.layer == "cache" and .step == "push" and .verdict == "pass")' "$tmp/repo.git/crate/log.jsonl" >/dev/null &&
+  jq -e 'select(.layer == "cache" and .step == "point" and .verdict == "pass")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
   ok "the record holds the push and the move of :main"
 else not_ok "the record holds the push and the move of :main" "$(grep '"cache"' "$tmp/repo.git/crate/log.jsonl")"; fi
 
@@ -116,7 +116,7 @@ settle
 main=$(main_of "$tmp/repo.git")
 hash=$(hash_of "$main")
 if grep -q "crate: landed" <<<"$out" && [ -z "$(digest_of "$hash")" ] &&
-  jq -e 'select(.kind == "cache" and .step == "push" and .result == "fail")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
+  jq -e 'select(.layer == "cache" and .step == "push" and .verdict == "fail")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
   ok "with no push login, main lands, and the failed push is recorded"
 else not_ok "with no push login, main lands, and the failed push is recorded" "$out
 $(cache_log)"; fi

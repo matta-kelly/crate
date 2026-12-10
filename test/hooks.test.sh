@@ -38,7 +38,7 @@ SH
 
 # steps <kind>: the steps of the repo's last run of kind on the record, each step:result.
 steps() {
-  jq -r -s --arg k "$1" '[.[] | select(.kind == $k)] | (last.run) as $r | map(select(.run == $r) | "\(.step):\(.result)") | join(" ")' \
+  jq -r -s --arg k "$1" '[.[] | select(.layer == $k)] | (last.run) as $r | map(select(.run == $r) | "\(.step):\(.verdict)") | join(" ")' \
     "$tmp/repo.git/crate/log.jsonl" 2>/dev/null
 }
 
@@ -119,8 +119,8 @@ b=$!
 wait $a
 wait $b
 landed=$(git -C "$tmp/repo.git" log --format=%s main | head -2 | tr '\n' ' ')
-overlap=$(jq -r -s '[.[] | select(.kind == "check" and .step == "total")] | .[-2:] |
-  if ((.[1].at | fromdateiso8601) - .[1].seconds < (.[0].at | fromdateiso8601)) then "yes" else "no" end' \
+overlap=$(jq -r -s '[.[] | select(.layer == "check" and .step == "total")] | .[-2:] |
+  if ((.[1].ts | fromdateiso8601) - .[1].duration_s < (.[0].ts | fromdateiso8601)) then "yes" else "no" end' \
   "$tmp/repo.git/crate/log.jsonl")
 if [ "$landed" = "second first " ] && grep -q "crate: landed" "$tmp/a.out" && grep -q "crate: landed" "$tmp/b.out" &&
   [ "$overlap" = yes ]; then
@@ -170,7 +170,7 @@ dev="localhost/crate-test-dev:$("$root/bin/crate" dev-image hash)"
 "$engine" tag "$alpine" "$dev"
 out=$(land)
 "$engine" rmi -f "$dev" >/dev/null 2>&1
-if [ "$(main_of "$tmp/repo.git")" = "$(git rev-parse HEAD)" ] && grep -q "image [0-9]*s (stored)" <<<"$out"; then
+if [ "$(main_of "$tmp/repo.git")" = "$(git rev-parse HEAD)" ] && grep -q "image [0-9]*s," <<<"$out"; then
   ok "image dev: the check runs in crate's dev image of the change"
 else not_ok "image dev: the check runs in crate's dev image of the change" "$out"; fi
 

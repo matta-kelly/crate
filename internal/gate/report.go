@@ -19,7 +19,7 @@ func (r *Repo) report(e Entry, state, description string) {
 	if e.Branch == "" {
 		return
 	}
-	rec := r.begin("status", "", e.Sha, nil)
+	rec := r.begin(record.LayerStatus, "", e.Sha, nil)
 	url, err := r.git("remote", "get-url", "github")
 	if err == nil {
 		var repo string
@@ -28,13 +28,13 @@ func (r *Repo) report(e Entry, state, description string) {
 		}
 	}
 	if err != nil {
-		rec.End(record.Error, err.Error())
+		rec.End(record.Error, record.Detail{Branch: e.Branch, FailedCheck: "post", Reason: err.Error()})
 		return
 	}
 	if os.MkdirAll(r.state("queue"), 0o755) == nil {
 		_ = os.WriteFile(r.shownFile(e.Sha), []byte(state+"\n"), 0o644)
 	}
-	rec.End(record.Pass, state)
+	rec.End(record.Pass, record.Detail{Branch: e.Branch})
 }
 
 // shownFile holds the last state report posted on a change.

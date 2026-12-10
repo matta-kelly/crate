@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/machine/machinetest"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/router"
@@ -299,17 +298,16 @@ func TestAWorkspacesDevServerTakesANamePassedByName(t *testing.T) {
 	w.mustLeaveNothing()
 }
 
-// A check records each step it takes, in order, on its run: one JSON line each, the image's saying where it came
-// from, and an app's naming the app.
+// A check records each step it takes, in order, on its run: one JSON line each, and an app's naming the app.
 func TestACheckRecordsEachStepInOrder(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "log.jsonl")
-	rec := record.Start(path, nil, record.Line{Kind: system.Check})
+	rec := record.Start(path, nil, record.Line{Layer: record.LayerCheck})
 	table, files := app("web", "deploy", "", "up", 8080, "web")
 	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: table, AppFiles: files, Built: []string{"web"},
 		Services: true, Setup: "true", Record: rec})
 	w.up()
-	rec.End(record.Pass, "")
+	rec.End(record.Pass, record.Detail{})
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -321,12 +319,9 @@ func TestACheckRecordsEachStepInOrder(t *testing.T) {
 		if err := json.Unmarshal([]byte(l), &line); err != nil {
 			t.Fatalf("not a JSON line: %q", l)
 		}
-		steps = append(steps, line.Step+":"+line.Result)
-		if line.Step == record.Image && line.Note != string(devimage.Stored) {
-			t.Errorf("the image step: expected the note %q, got %q", devimage.Stored, line.Note)
-		}
-		if (line.Step == record.Build || line.Step == record.App) && line.Note != "web" {
-			t.Errorf("the %s step: expected the app's name as its note, got %q", line.Step, line.Note)
+		steps = append(steps, line.Step+":"+line.Verdict)
+		if (line.Step == record.Build || line.Step == record.App) && line.App != "web" {
+			t.Errorf("the %s step: expected the app's name, got %q", line.Step, line.App)
 		}
 	}
 	// a check readies its kept volumes with setup before its tools member mounts them (warm.go)

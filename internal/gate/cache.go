@@ -105,11 +105,11 @@ func (r *Repo) Cache(out io.Writer) error {
 
 // cacheOnce is one run of the cache: each push, then the move of :main, each a step of the record.
 func (r *Repo) cacheOnce(image string, push []string, point string, out io.Writer) error {
-	rec := r.begin("cache", "", r.greenMain(), nil)
+	rec := r.begin(record.LayerCache, "", r.greenMain(), nil)
 	authfile := ship.AuthFile()
 	fail := func(step *record.Step, err error) error {
-		step.End(err, "")
-		rec.End(record.Fail, err.Error())
+		step.End(err)
+		rec.End(record.Fail, record.Detail{Ref: image, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %v; the next start tries again\n", err)
 		return ErrRefused
 	}
@@ -124,7 +124,7 @@ func (r *Repo) cacheOnce(image string, push []string, point string, out io.Write
 		if err := r.appendState("cache", "pushed", hash); err != nil {
 			return fail(step, err)
 		}
-		step.End(nil, image+":"+hash)
+		step.End(nil)
 		fmt.Fprintf(out, "crate: pushed %s:%s\n", image, hash)
 	}
 	if point != "" {
@@ -138,10 +138,10 @@ func (r *Repo) cacheOnce(image string, push []string, point string, out io.Write
 		if err := os.WriteFile(r.state("cache", "main"), []byte(point+"\n"), 0o644); err != nil {
 			return fail(step, err)
 		}
-		step.End(nil, image+":main is "+point)
+		step.End(nil)
 		fmt.Fprintf(out, "crate: %s:main is %s\n", image, point)
 	}
-	rec.End(record.Pass, "")
+	rec.End(record.Pass, record.Detail{Ref: image})
 	return nil
 }
 

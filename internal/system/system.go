@@ -88,7 +88,7 @@ func (s *System) Hold() (err error) {
 		return err
 	}
 	step := s.spec.Record.Step(record.Hold)
-	defer func() { step.End(err, "") }()
+	defer func() { step.End(err) }()
 	type held struct {
 		slot machine.Slot
 		err  error
@@ -128,11 +128,11 @@ func (s *System) Image() error {
 	step := s.spec.Record.Step(record.Image)
 	placement, err := s.place()
 	if err != nil {
-		step.End(err, "")
+		step.End(err)
 		return err
 	}
-	tag, source, err := devimage.Local(context.Background(), devimage.Options{Root: s.spec.Checkout, Stderr: s.out()}, placement)
-	step.End(err, string(source))
+	tag, _, err := devimage.Local(context.Background(), devimage.Options{Root: s.spec.Checkout, Stderr: s.out()}, placement)
+	step.End(err)
 	if err != nil {
 		return err
 	}
@@ -180,7 +180,7 @@ func (s *System) Up(ctx context.Context) (err error) {
 
 	step := s.spec.Record.Step(record.Services)
 	if err := s.network(ctx); err != nil {
-		step.End(err, "")
+		step.End(err)
 		return err
 	}
 	if s.slot != nil && !s.bound {
@@ -189,7 +189,7 @@ func (s *System) Up(ctx context.Context) (err error) {
 	}
 	err = s.play(ctx, services, false)
 	if len(services) > 0 || err != nil {
-		step.End(err, "")
+		step.End(err)
 	}
 	if err != nil {
 		return err
@@ -202,7 +202,7 @@ func (s *System) Up(ctx context.Context) (err error) {
 		step = s.spec.Record.Step(record.Setup)
 		readied, err = s.warm(ctx, decl, folders)
 		if err != nil || readied != run {
-			step.End(err, readied)
+			step.End(err)
 		}
 		if err != nil {
 			return err
@@ -212,18 +212,14 @@ func (s *System) Up(ctx context.Context) (err error) {
 
 	step = s.spec.Record.Step(record.Tools)
 	created, err := s.tools(ctx, decl, folders, apps, overlay)
-	step.End(err, "")
+	step.End(err)
 	if err != nil {
 		return err
 	}
 	if created && decl.Tools.Setup != "" && !overlay {
 		step = s.spec.Record.Step(record.Setup)
 		err := s.setup(ctx, decl.Tools.Setup)
-		note := ""
-		if readied != "" {
-			note = run
-		}
-		step.End(err, note)
+		step.End(err)
 		if err != nil {
 			return err
 		}

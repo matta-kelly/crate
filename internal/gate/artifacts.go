@@ -51,11 +51,11 @@ func (r *Repo) buildArtifacts(ctx context.Context, dir, tip string, decl declara
 		step := rec.Step(record.Artifact)
 		fmt.Fprintf(out, "crate: building %s %s\n", a.Publish, version)
 		if err := r.exportArtifact(ctx, dir, "HEAD", a, version, kept, out); err != nil {
-			step.End(err, a.Publish)
+			step.End(err)
 			fmt.Fprintf(out, "crate: the artifact %s did not build: %v\n", a.Publish, err)
 			return err
 		}
-		step.End(nil, a.Publish+" "+version)
+		step.End(nil)
 	}
 	return nil
 }
@@ -189,23 +189,23 @@ func (r *Repo) Artifacts(out io.Writer) error {
 // node takes: <name> <version> <publish> <manifest digest>.
 func (r *Repo) publishArtifact(job artifactJob, out io.Writer) error {
 	ref := job.a.Publish + ":" + job.version
-	rec := r.begin("artifact", "", job.commit, nil)
+	rec := r.begin(record.LayerArtifact, "", job.commit, nil)
 	fail := func(step *record.Step, err error) error {
-		step.End(err, "")
-		rec.End(record.Fail, err.Error())
+		step.End(err)
+		rec.End(record.Fail, record.Detail{App: path.Base(job.a.Publish), Version: job.version, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %s: %v; the next start tries again\n", ref, err)
 		return ErrRefused
 	}
 	step := rec.Step(record.Artifact)
 	kept := r.keptArtifact(job.a, job.commit, job.version)
 	if _, err := os.Stat(kept); err == nil {
-		step.End(nil, "kept")
+		step.End(nil)
 	} else {
 		// a version tagged before its artifact was declared, or a build this machine no longer holds
 		if err := r.exportArtifact(context.Background(), r.Bare, job.tag, job.a, job.version, kept, out); err != nil {
 			return fail(step, err)
 		}
-		step.End(nil, "built")
+		step.End(nil)
 	}
 	step = rec.Step(record.Push)
 	files, err := artifactFiles(kept)
@@ -238,9 +238,9 @@ func (r *Repo) publishArtifact(job artifactJob, out io.Writer) error {
 	if err := r.appendState("artifacts", "published", ref); err != nil {
 		return fail(step, err)
 	}
-	step.End(nil, ref+"@"+pushed.Digest)
+	step.End(nil)
 	pin := ship.Pin(path.Base(job.a.Publish), job.version, job.a.Publish, pushed.Digest)
-	rec.End(record.Pass, pin)
+	rec.End(record.Pass, record.Detail{App: path.Base(job.a.Publish), Version: job.version, Ref: job.a.Publish + "@" + pushed.Digest})
 	r.event(EventPublished, job.commit)
 	fmt.Fprintf(out, "crate: published %s; a node pins it as:\n%s\n", ref, pin)
 	// this version's builds: the one published, and any of a run the queue split or refused

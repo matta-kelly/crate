@@ -146,7 +146,7 @@ func (r *Repo) Leave(sha, why string) error {
 	if err != nil || gone == nil {
 		return err
 	}
-	r.verdict(*gone, "", why)
+	r.verdict(*gone, "", why, failure{})
 	return nil
 }
 
@@ -154,24 +154,32 @@ func (r *Repo) Leave(sha, why string) error {
 // gone (refs/landed/<sha> at as when it landed, first, so a client never sees neither), and its land run on the
 // record: the wait from entering to its first run, and the whole of it. A change from the intake gets it as crate's
 // commit status on GitHub.
-func (r *Repo) verdict(e Entry, as, why string) { r.verdictAs(e, as, why, record.Fail) }
+func (r *Repo) verdict(e Entry, as, why string, f failure) { r.verdictAs(e, as, why, record.Fail, f) }
 
-// verdictAs is verdict with the result a change that does not land records: a fail, or an error when crate could not
-// check it.
-func (r *Repo) verdictAs(e Entry, as, why, failed string) {
-	line, result, text := notLandedPrefix+why, failed, why
+// failure is what a failed check says of itself: the step that failed and why. The land run that it ended says it
+// too, so a change that did not land is explained by the check's own output, not only by "its check failed".
+type failure struct{ check, reason string }
+
+// verdictAs is verdict with the verdict a change that does not land records: a fail, or an error when crate could not
+// check it. The land run's log_ref is the change's own log: its output from entering the queue to its verdict.
+func (r *Repo) verdictAs(e Entry, as, why, failed string, f failure) {
+	line, verdict, detail := notLandedPrefix+why, failed, record.Detail{
+		FailedCheck: f.check, Reason: f.reason, LogRef: record.Ref(r.entryLog(e.Sha))}
+	if detail.Reason == "" {
+		detail.Reason = why
+	}
 	if as != "" {
 		_, _ = r.git("update-ref", landedRef(e.Sha), as)
-		line, result, text = landedPrefix+short(e.Sha)+" as "+short(as), record.Pass, short(as)
+		line, verdict, detail = landedPrefix+short(e.Sha)+" as "+short(as), record.Pass, record.Detail{Landed: as}
 	}
 	appendTo(r.entryLog(e.Sha), line)
 	_, _ = r.git("update-ref", "-d", queueRef(e.Sha))
 	path := r.state("log.jsonl")
-	run := record.Line{Run: record.ID(), Kind: "land", Repo: r.Name(), Commit: e.Sha}
+	run := record.Line{Run: record.ID(), Layer: record.LayerLand, Repo: r.Name(), Commit: e.Sha}
 	if !e.Started.IsZero() {
-		record.Append(path, run, record.Wait, e.Started.Sub(e.At), record.Pass, "")
+		record.Append(path, run, record.Wait, e.Started.Sub(e.At), record.Pass, record.Detail{})
 	}
-	record.Append(path, run, record.Total, time.Since(e.At), result, text)
+	record.Append(path, run, record.Total, time.Since(e.At), verdict, detail)
 	state := status.Failure
 	switch {
 	case as != "":

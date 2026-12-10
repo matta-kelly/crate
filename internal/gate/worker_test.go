@@ -7,6 +7,7 @@ package gate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/machine"
+	"github.com/matta-kelly/crate/internal/record"
 )
 
 type fixture struct {
@@ -119,6 +121,7 @@ func (f *fixture) check(ctx context.Context, rn *run) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "red")); err == nil {
+		rn.failure = failure{check: "test:red.sh", reason: "red.sh: it is red"}
 		return fault.Change(ErrRefused)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sick")); err == nil {
@@ -136,7 +139,7 @@ func (f *fixture) check(ctx context.Context, rn *run) error {
 func (f *fixture) work(window int) {
 	f.t.Helper()
 	done := make(chan error, 1)
-	go func() { done <- f.repo.work(window, f.check, &f.out) }()
+	go func() { done <- f.repo.work(window, f.check, &f.out, nil) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -471,5 +474,160 @@ func TestOpenRefusesAPathThatIsNotABareRepo(t *testing.T) {
 	}
 	if made, _ := os.ReadDir(dir); len(made) > 0 {
 		t.Errorf("the folder: expected nothing made, got %v", made)
+	}
+}
+
+// A red change's land run on the record says what failed, why and where the output is; a green one says which commit
+// of main it became.
+func TestALandsRecordSaysWhatFailedAndWhatLanded(t *testing.T) {
+	f := newFixture(t, "batch = 1\n")
+	f.change("a", map[string]string{"a": "a\n"})
+	red := f.change("b", map[string]string{"red": "x\n"})
+	f.work(1)
+	main := f.git(f.repo.Bare, "rev-parse", "main")
+
+	var passed, failed record.Line
+	data, err := os.ReadFile(f.repo.state("log.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var line record.Line
+		if err := json.Unmarshal([]byte(l), &line); err != nil {
+			t.Fatalf("not a JSON line: %q", l)
+		}
+		if line.Layer == record.LayerLand && line.Step == record.Total {
+			if line.Verdict == record.Pass {
+				passed = line
+			} else {
+				failed = line
+			}
+		}
+	}
+	if passed.Landed != main || len(passed.Landed) != 40 {
+		t.Errorf("the land that passed: landed = %q, want main %q", passed.Landed, main)
+	}
+	if failed.Commit != red || failed.Verdict != record.Fail || failed.FailedCheck != "test:red.sh" || failed.Reason != "red.sh: it is red" {
+		t.Errorf("the land that failed: %+v", failed)
+	}
+	if want := record.Ref(f.repo.entryLog(red)); failed.LogRef != want {
+		t.Errorf("log_ref = %q, want the change's log %q", failed.LogRef, want)
+	}
+}
+
+// A worker whose install is no longer the current one takes no more runs once those it has end, and goes on as the
+// current release: the same arguments, the binary the link names. The queue is not left: a change it had not taken
+// waits for the new binary.
+func TestAWorkerGoesOnAsTheCurrentRelease(t *testing.T) {
+	f := newFixture(t, "batch = 1\n")
+	f.change("a", map[string]string{"a": "a\n"})
+	f.change("b", map[string]string{"b": "b\n"})
+	var execs []string
+	was := execve
+	execve = func(binary string, argv, env []string) error { execs = append(execs, binary); return nil }
+	defer func() { execve = was }()
+	// a release is installed once the first change is under way
+	newer := func() (string, error) {
+		f.mu.Lock()
+		started := len(f.checked) > 0
+		f.mu.Unlock()
+		if started {
+			return "/usr/local/lib/crate/9.9.9/bin/crate", nil
+		}
+		return "", nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- f.repo.work(1, f.check, &f.out, newer) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("work: %v\n%s", err, f.out.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the worker did not finish\n%s", f.out.String())
+	}
+	if got := f.landed(); got != "a" {
+		t.Errorf("main: the run under way should land, and no other start: got %q\n%s", got, f.out.String())
+	}
+	if len(execs) != 1 || execs[0] != "/usr/local/lib/crate/9.9.9/bin/crate" {
+		t.Errorf("the worker should go on as the new release once: %v\n%s", execs, f.out.String())
+	}
+	if q, _ := f.repo.readQueue(); len(q) != 1 {
+		t.Errorf("the change it did not take should wait for the new binary: %+v", q)
+	}
+}
+
+// The install's link decides: a worker from an old version is told the current one's binary, the current one is told
+// nothing, and a layout with no link is left alone.
+func TestNewerThanReadsTheInstallsCurrentLink(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"7.1.0", "7.2.1"} {
+		if err := os.MkdirAll(filepath.Join(root, v, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, v, "bin", "crate"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, cur := filepath.Join(root, "7.1.0", "bin", "crate"), filepath.Join(root, "7.2.1", "bin", "crate")
+	if got, err := newerThan(old); err != nil || got != "" {
+		t.Fatalf("with no link: %q, %v", got, err)
+	}
+	if err := os.Symlink("7.2.1", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newerThan(old); err != nil || got != cur {
+		t.Errorf("an old worker: %q, %v, want %q", got, err, cur)
+	}
+	if got, err := newerThan(cur); err != nil || got != "" {
+		t.Errorf("the current worker: %q, %v", got, err)
+	}
+	// reached through the link, as a hook does: still the current one
+	if got, err := newerThan(filepath.Join(root, "current", "bin", "crate")); err != nil || got != "" {
+		t.Errorf("through the link: %q, %v", got, err)
+	}
+	// a link to a release with no binary is an error, and the worker goes on as it is
+	if err := os.Remove(filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "8.0.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("8.0.0", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newerThan(old); err == nil || got != "" {
+		t.Errorf("a link to an empty release: %q, %v", got, err)
+	}
+}
+
+// A run's output is kept for OutputKeep, then swept: an older file goes, a newer one and anything else stays.
+func TestSweepRemovesOldRunOutput(t *testing.T) {
+	f := newFixture(t, "")
+	dir := f.repo.outputDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for name, age := range map[string]time.Duration{"check-old.log": OutputKeep + time.Hour, "check-new.log": time.Hour} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := f.repo.Sweep(now); err != nil || n != 1 {
+		t.Fatalf("Sweep = %d, %v, want 1", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "check-old.log")); err == nil {
+		t.Error("the old output stays")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "check-new.log")); err != nil {
+		t.Error("the new output went")
+	}
+	if n, err := newFixture(t, "").repo.Sweep(now); err != nil || n != 0 {
+		t.Errorf("a repo with no output: %d, %v", n, err)
 	}
 }

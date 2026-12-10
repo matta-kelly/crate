@@ -27,7 +27,7 @@ import (
 // setupLabel is the label of a base volume: the key its setup ran for, with " run" when that setup runs in each run.
 const setupLabel = "crate.setup"
 
-// How a run's volumes were readied for its setup, as the record notes it.
+// How a run's volumes were readied for its setup.
 const (
 	kept    = "kept"    // the bases hold this key's setup: no setup
 	primed  = "primed"  // setup filled the bases now

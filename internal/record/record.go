@@ -3,6 +3,10 @@
 // land through the queue, a postsubmit, a person's up, a mirror or a release. The gate's record is
 // <bare>/crate/log.jsonl, each line also in the system journal (Journal); a person's is
 // $XDG_STATE_HOME/crate/log.jsonl. The record never fails a run: a line it cannot write is dropped.
+//
+// A line is the drivetrain's change_event, version 1. The contract is a JSON Schema that lives in dazoo, at
+// nodes/immutable/zookeeper/loki/change-event.schema.json. Line is the emitter's side of it: one vocabulary, no
+// mapping layer. testdata/change-event.v1.schema.json is the copy the tests check every kind of line against.
 package record
 
 import (
@@ -19,16 +23,54 @@ import (
 	"time"
 )
 
+// SchemaVersion is the version of the change_event contract a line follows, and Source is the emitter's name in it.
+const (
+	SchemaVersion = 1
+	Source        = "crate"
+)
+
+// The layers: what gave a line's verdict, the kind of its run. Each belongs to one event (events).
+const (
+	LayerIntake     = "intake"     // a head from the update bot entering the queue
+	LayerCheck      = "check"      // the queue's check of a run
+	LayerLand       = "land"       // a change's whole way through the queue, to its verdict
+	LayerPostsubmit = "postsubmit" // the slow sets on a new main
+	LayerRelease    = "release"    // a version tag, an app's publish, or an npm version's GitHub release
+	LayerArtifact   = "artifact"   // a declared artifact's publish
+	LayerMirror     = "mirror"     // the copy of main to GitHub
+	LayerCache      = "cache"      // the dev image's push
+	LayerImage      = "image"      // a declared image's publish
+	LayerStatus     = "status"     // a commit status posted on GitHub
+	LayerWork       = "work"       // a person's up
+	LayerAttempt    = "attempt"    // a person's up of an attempt
+)
+
+// The events: the hop of a change a line belongs to; operation is crate's own work, not a hop.
+const (
+	EventPublished = "published"
+	EventProposed  = "proposed"
+	EventLanded    = "landed"
+	EventOperation = "operation"
+)
+
+// events is each layer's event. A person's up is no hop of a change.
+var events = map[string]string{
+	LayerIntake: EventProposed, LayerCheck: EventLanded, LayerLand: EventLanded, LayerPostsubmit: EventLanded,
+	LayerRelease: EventPublished, LayerArtifact: EventPublished,
+	LayerMirror: EventOperation, LayerCache: EventOperation, LayerImage: EventOperation, LayerStatus: EventOperation,
+	LayerWork: EventOperation, LayerAttempt: EventOperation,
+}
+
 // The steps of a run, in the order a run takes them. A step that does not run writes no line.
 const (
 	Wait     = "wait"      // a change's time in the queue before a run took it
 	Hold     = "hold"      // the wait for the system's slot on its machine
-	Image    = "image"     // the dev image on this machine; its note says stored, pulled or built
+	Image    = "image"     // the dev image on this machine
 	Services = "services"  // the network and each service's pod
 	Tools    = "tools"     // the tools member, made or started
 	Setup    = "setup"     // [tools] setup, on a new tools member only
-	Build    = "build"     // an app's built image, for a check or postsubmit; its note is the app's name
-	App      = "app"       // an app, started until healthy; its note is the app's name
+	Build    = "build"     // an app's built image, for a check or postsubmit; its line's app is the app's name
+	App      = "app"       // an app, started until healthy; its line's app is the app's name
 	Check    = "check"     // scripts/check.sh
 	Revert   = "revert"    // postsubmit's revert of a red main
 	Artifact = "artifact"  // a declared artifact, built with its version, or kept from its check
@@ -37,10 +79,10 @@ const (
 	Push     = "push"      // an image sent to the registry: an app's, where its [[apps]] publish names, or a dev image
 	RunFiles = "run files" // its run files, stamped and pushed beside it
 	Point    = "point"     // the dev image's :main moved to the green main's
-	Total    = "total"     // the whole run; its result is the run's
+	Total    = "total"     // the whole run; its verdict is the run's
 )
 
-// The results of a step, and of a run. A run that crate could not do (its machine failed, not the change) is an
+// The verdicts of a step, and of a run. A run that crate could not do (its machine failed, not the change) is an
 // error, never a fail.
 const (
 	Pass  = "pass"
@@ -48,33 +90,63 @@ const (
 	Error = "error"
 )
 
-// Line is one line of the record.
+// ReasonMax is the most characters of a reason (the contract's maxLength).
+const ReasonMax = 500
+
+// Line is one line of the record: a change_event, version 1.
 type Line struct {
-	At      string  `json:"at"`
-	Run     string  `json:"run"`
-	Kind    string  `json:"kind"`
-	Repo    string  `json:"repo,omitempty"`
-	System  string  `json:"system,omitempty"`
-	Commit  string  `json:"commit,omitempty"`
-	Step    string  `json:"step"`
-	Seconds float64 `json:"seconds"`
-	Result  string  `json:"result"`
-	Note    string  `json:"note,omitempty"`
+	SchemaVersion int      `json:"schema_version"`
+	Ts            string   `json:"ts"`
+	Source        string   `json:"source"`
+	Event         string   `json:"event"`
+	Layer         string   `json:"layer"`
+	Run           string   `json:"run"`
+	Repo          string   `json:"repo,omitempty"`
+	System        string   `json:"system,omitempty"`
+	Commit        string   `json:"commit,omitempty"`
+	Landed        string   `json:"landed,omitempty"`
+	Changes       []string `json:"changes,omitempty"`
+	App           string   `json:"app,omitempty"`
+	Version       string   `json:"version,omitempty"`
+	Ref           string   `json:"ref,omitempty"`
+	Branch        string   `json:"branch,omitempty"`
+	Step          string   `json:"step"`
+	DurationS     float64  `json:"duration_s"`
+	Verdict       string   `json:"verdict"`
+	FailedCheck   string   `json:"failed_check,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	LogRef        string   `json:"log_ref,omitempty"`
+}
+
+// Detail is what a run's total line says beyond its base. A run that fails or errs gets its failed_check, reason and
+// log_ref from its failing step and its output file when the caller gives none.
+type Detail struct {
+	Landed      string   // a land that passed: main's sha the pushed commit became
+	Changes     []string // a check: the pushed shas its candidate holds
+	App         string
+	Version     string
+	Ref         string
+	Branch      string
+	FailedCheck string
+	Reason      string
+	LogRef      string
 }
 
 // Run is one run, being recorded. A nil Run records nothing, so a caller with no record needs no stand-in.
 type Run struct {
-	path  string
-	out   io.Writer
-	base  Line
-	start time.Time
-	mu    sync.Mutex
-	done  []Line
-	ended bool
+	path    string
+	out     io.Writer
+	base    Line
+	start   time.Time
+	mu      sync.Mutex
+	done    []Line // the run's steps, for its summary
+	failing []Line // the lines that failed or erred, in the order they ended: the run's steps, and a check's own
+	log     *logFile
+	ended   bool
 }
 
 // Start begins a run that appends to path, and prints its summary to out when it ends; a nil out prints none.
-// base gives the run's kind, repo, system and commit.
+// base gives the run's layer, repo, system and commit.
 func Start(path string, out io.Writer, base Line) *Run {
 	base.Run = id()
 	return &Run{path: path, out: out, base: base, start: time.Now()}
@@ -90,10 +162,39 @@ func (r *Run) SetCommit(commit string) {
 	r.mu.Unlock()
 }
 
+// Output is where the run's own output goes: a file of this run alone, <dir>/<layer>-<run id>.log, made when the run
+// first writes to it. A run that fails or errs names it as its log_ref. A nil Run gives a writer that drops what it is
+// given.
+func (r *Run) Output(dir string) io.Writer {
+	if r == nil {
+		return io.Discard
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.log == nil {
+		r.log = &logFile{path: filepath.Join(dir, r.base.Layer+"-"+r.base.Run+".log")}
+	}
+	return r.log
+}
+
+// OutputPath is the path of the run's output file (Output): "" when the run has none.
+func (r *Run) OutputPath() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.log == nil {
+		return ""
+	}
+	return r.log.path
+}
+
 // Step is one step of a run, timed from its start.
 type Step struct {
 	run   *Run
 	name  string
+	app   string
 	start time.Time
 }
 
@@ -105,23 +206,39 @@ func (r *Run) Step(name string) *Step {
 	return &Step{run: r, name: name, start: time.Now()}
 }
 
-// End writes the step's line: pass when err is nil, else fail with err as its note when note is "".
-func (s *Step) End(err error, note string) {
+// For names the app the step is of: an app's build, or its start.
+func (s *Step) For(app string) *Step {
+	if s != nil {
+		s.app = app
+	}
+	return s
+}
+
+// End writes the step's line: pass when err is nil, else fail with err as its reason.
+func (s *Step) End(err error) { s.EndWith(err, "") }
+
+// EndWith is End with reason as a failed step's reason, in place of err's text, when it is not "".
+func (s *Step) EndWith(err error, reason string) {
 	if s == nil {
 		return
 	}
-	result := Pass
+	verdict := Pass
 	if err != nil {
-		result = Fail
-		if note == "" {
-			note = err.Error()
+		verdict = Fail
+		if reason == "" {
+			reason = err.Error()
 		}
 	}
-	s.run.write(s.name, time.Since(s.start), result, note)
+	line := s.run.line(s.name, time.Since(s.start), verdict, reason)
+	line.App = s.app
+	s.run.keep(line, true)
+	appendLine(s.run.path, line)
 }
 
-// End writes the run's total line and prints its summary. A second End does nothing.
-func (r *Run) End(result, note string) {
+// End writes the run's total line and prints its summary. A second End does nothing. A run that fails or errs says
+// what failed (failed_check), why (reason) and where its output is (log_ref): the detail's, else the run's first
+// failing line (a test: step before a crate step) and its output file.
+func (r *Run) End(verdict string, d Detail) {
 	if r == nil {
 		return
 	}
@@ -131,77 +248,149 @@ func (r *Run) End(result, note string) {
 		return
 	}
 	r.ended = true
+	failing := append([]Line(nil), r.failing...)
+	log := r.log
 	r.mu.Unlock()
-	line := r.write(Total, time.Since(r.start), result, note)
+	line := r.line(Total, time.Since(r.start), verdict, d.Reason)
+	line.Landed, line.Changes, line.App, line.Version, line.Ref, line.Branch = d.Landed, d.Changes, d.App, d.Version, d.Ref, d.Branch
+	if verdict != Pass {
+		pick := firstFailing(failing)
+		line.FailedCheck = first(d.FailedCheck, pick.Step, r.base.Layer)
+		line.Reason = Clip(first(d.Reason, pick.Reason, "crate did not say why it ended: "+verdict))
+		line.LogRef = d.LogRef
+		if line.LogRef == "" && log != nil {
+			// a run that wrote nothing still has its file, with its reason in it
+			log.ensure("crate: " + line.Reason + "\n")
+			line.LogRef = Ref(log.path)
+		}
+	}
+	r.mu.Lock()
+	steps := append([]Line(nil), r.done...)
+	r.mu.Unlock()
+	appendLine(r.path, line)
+	summary := Summary(append(steps, line))
 	if r.out != nil {
-		fmt.Fprintln(r.out, Summary(append(r.steps(), line)))
+		fmt.Fprintln(r.out, summary)
+	}
+	if log != nil {
+		fmt.Fprintln(log, summary)
+		log.close()
 	}
 }
 
-func (r *Run) steps() []Line {
+// Failure is the step that failed first, and why: the first test: step before any other. It is "" and "" while no step of
+// the run has failed.
+func (r *Run) Failure() (check, reason string) {
+	if r == nil {
+		return "", ""
+	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]Line(nil), r.done...)
+	failing := append([]Line(nil), r.failing...)
+	r.mu.Unlock()
+	pick := firstFailing(failing)
+	return pick.Step, pick.Reason
 }
 
-// line is one line of the run: its base, with the step's name, its duration, result and note.
-func (r *Run) line(step string, d time.Duration, result, note string) Line {
+// firstFailing is the line that says what failed: the first test: step that failed, else the first line that did.
+func firstFailing(lines []Line) Line {
+	for _, l := range lines {
+		if strings.HasPrefix(l.Step, "test:") {
+			return l
+		}
+	}
+	if len(lines) > 0 {
+		return lines[0]
+	}
+	return Line{}
+}
+
+func first(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// line is one line of the run: its base, with the step's name, its duration, its verdict and, for a failure, reason.
+func (r *Run) line(step string, d time.Duration, verdict, reason string) Line {
 	r.mu.Lock()
 	line := r.base
 	r.mu.Unlock()
-	line.At = time.Now().UTC().Format(time.RFC3339)
+	stamp(&line)
 	line.Step = step
-	line.Seconds = math.Round(d.Seconds()*10) / 10
-	line.Result = result
-	line.Note = firstLine(note)
-	return line
-}
-
-func (r *Run) write(step string, d time.Duration, result, note string) Line {
-	line := r.line(step, d, result, note)
-	if step != Total {
-		r.mu.Lock()
-		r.done = append(r.done, line)
-		r.mu.Unlock()
+	line.DurationS = math.Round(d.Seconds()*10) / 10
+	line.Verdict = verdict
+	if verdict != Pass {
+		line.Reason = Clip(reason)
 	}
-	appendLine(r.path, line)
 	return line
 }
 
-// Append writes one step of a run that the run did not start or time itself: its name, how long it took, its result
-// and note. A check reports its own sub-steps this way (a crate-step: line on its output), so they reach the run's
-// log and the journal (Journal) without joining the run's summary. A nil Run records nothing.
-func (r *Run) Append(step string, d time.Duration, result, note string) {
+// stamp sets what every line has: the contract's version, its source, its event from its layer, and the time.
+func stamp(l *Line) {
+	l.SchemaVersion = SchemaVersion
+	l.Source = Source
+	l.Event = events[l.Layer]
+	l.Ts = time.Now().UTC().Format(time.RFC3339)
+}
+
+// keep holds a line the run has written: a step (done, for the summary) and a failure (for the total).
+func (r *Run) keep(line Line, step bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if step {
+		r.done = append(r.done, line)
+	}
+	if line.Verdict != Pass {
+		r.failing = append(r.failing, line)
+	}
+}
+
+// Append writes one step of a run that the run did not start or time itself: its name, how long it took, its verdict
+// and, for a failure, its reason. A check reports its own sub-steps this way (a crate-step: line on its output), so
+// they reach the run's log and the journal (Journal) without joining the run's summary. A nil Run records nothing.
+func (r *Run) Append(step string, d time.Duration, verdict, reason string) {
 	if r == nil {
 		return
 	}
-	appendLine(r.path, r.line(step, d, result, note))
+	line := r.line(step, d, verdict, reason)
+	r.keep(line, false)
+	appendLine(r.path, line)
 }
 
-// Append writes one line of a run that is not timed as it goes: its step, how long it took, its result and note.
-// The queue writes a change's land run this way, at its verdict. Lines of one run share its Run, from ID.
-func Append(path string, run Line, step string, d time.Duration, result, note string) {
-	run.At = time.Now().UTC().Format(time.RFC3339)
-	run.Step, run.Result, run.Note = step, result, firstLine(note)
-	run.Seconds = math.Round(d.Seconds()*10) / 10
+// Append writes one line of a run that is not timed as it goes: its step, how long it took, its verdict and detail.
+// The queue writes a change's land run this way, at its verdict. Lines of one run share its Run, from ID. A failure
+// names its failed_check, reason and log_ref in the detail.
+func Append(path string, run Line, step string, d time.Duration, verdict string, detail Detail) {
+	stamp(&run)
+	run.Step, run.Verdict = step, verdict
+	run.DurationS = math.Round(d.Seconds()*10) / 10
+	run.Landed, run.Changes, run.App, run.Version, run.Ref, run.Branch = detail.Landed, detail.Changes, detail.App, detail.Version, detail.Ref, detail.Branch
+	if verdict != Pass {
+		run.FailedCheck = first(detail.FailedCheck, run.Layer)
+		run.Reason = Clip(first(detail.Reason, "crate did not say why it ended: "+verdict))
+		run.LogRef = detail.LogRef
+	}
 	appendLine(path, run)
 }
 
 // Summary is a run's lines as one line of output, in the order the steps ended:
-// "crate: hold 0s, image 2s (stored), setup 61s (fail); total 63s, fail".
+// "crate: hold 0s, image 2s, setup 61s (fail); total 63s, fail".
 func Summary(lines []Line) string {
 	var steps []string
 	total := ""
 	for _, l := range lines {
-		text := fmt.Sprintf("%s %ds", l.Step, int(math.Round(l.Seconds)))
+		text := fmt.Sprintf("%s %ds", l.Step, int(math.Round(l.DurationS)))
 		if l.Step == Total {
-			total = text + ", " + l.Result
+			total = text + ", " + l.Verdict
 			continue
 		}
-		if l.Result == Fail {
+		if l.Verdict == Fail {
 			text += " (fail)"
-		} else if l.Note != "" {
-			text += " (" + l.Note + ")"
+		} else if l.App != "" {
+			text += " (" + l.App + ")"
 		}
 		steps = append(steps, text)
 	}
@@ -213,6 +402,68 @@ func Summary(lines []Line) string {
 		out += total
 	}
 	return out
+}
+
+// Clip is s on one line, at most ReasonMax characters: its start, then "...", when it is longer.
+func Clip(s string) string {
+	s = strings.Join(strings.Fields(strings.ReplaceAll(strings.TrimSpace(s), "\n", " | ")), " ")
+	runes := []rune(s)
+	if len(runes) <= ReasonMax {
+		return s
+	}
+	return string(runes[:ReasonMax-3]) + "..."
+}
+
+// Ref is the log_ref of a file on this node: "<node>:<absolute path>".
+func Ref(path string) string {
+	host, _ := os.Hostname()
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	return host + ":" + path
+}
+
+// logFile is a run's output file, made when it is first written to.
+type logFile struct {
+	path    string
+	mu      sync.Mutex
+	f       *os.File
+	written bool
+}
+
+func (l *logFile) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		_ = os.MkdirAll(filepath.Dir(l.path), 0o755)
+		f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		if err != nil {
+			return len(p), nil // the record never fails a run
+		}
+		l.f = f
+	}
+	l.written = true
+	return l.f.Write(p)
+}
+
+// close closes the file: a run writes to it no more.
+func (l *logFile) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f != nil {
+		l.f.Close()
+		l.f = nil
+	}
+}
+
+// ensure writes text when nothing was written to the file yet, so the file of a failed run exists and says why.
+func (l *logFile) ensure(text string) {
+	l.mu.Lock()
+	written := l.written
+	l.mu.Unlock()
+	if !written {
+		_, _ = l.Write([]byte(text))
+	}
 }
 
 // Person is a person's record file: $XDG_STATE_HOME/crate/log.jsonl, ~/.local/state when it is unset.
@@ -248,14 +499,6 @@ func appendLine(path string, line Line) {
 	}
 	defer f.Close()
 	_, _ = f.Write(append(data, '\n'))
-}
-
-func firstLine(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		return strings.TrimSpace(s[:i])
-	}
-	return s
 }
 
 // ID is a new run's id: 8 random hex.

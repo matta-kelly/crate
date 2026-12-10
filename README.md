@@ -268,6 +268,12 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 - `crate queue <bare>`: the queue, each change's place and what it is doing. `crate queue <bare> jump <sha>`: the
   change goes first, checked alone, and every run starts again behind it
 - a worker that stopped starts again with the next push, the next wait, or `crate apply`
+- a worker keeps the release it started as only while that release is the current one. crate's install is a folder
+  for each version beside a link named `current` (`/usr/local/lib/crate/<version>`, `/usr/local/lib/crate/current`). A
+  worker looks at that link while it works: once it names another version, the worker takes no more runs, ends those
+  it has, and replaces itself with the current release's binary (the same process and unit, the same arguments). So a
+  queue that is never empty still moves to a new release after one change's runs, and the changes that waited are
+  checked by the new binary. A worker whose install has no such link goes on as it is
 - whose fault: a run ends in pass, fail or error (`internal/fault`). A fail is the change's own: its crate.toml or
   services file, its dev image's build or smoke, its setup, an app's build or health, its check.sh's
   exit, its check past `timeout`, a conflict. Anything else is an error: crate's machine failed (podman, a pull, the
@@ -320,7 +326,7 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   (a major) waits for a person to land it
 - the status: crate's verdict on a change from the intake, as a commit status named `crate` on its head on GitHub,
   which the bot's pull request shows: `pending` as it enters, then `success` (landed), `failure` (refused) or
-  `error` (crate could not check it). The login: crate's GitHub App (the login to GitHub, above). Each post is on the record, kind
+  `error` (crate could not check it). The login: crate's GitHub App (the login to GitHub, above). Each post is on the record, layer
   `status`; one that fails (no token, GitHub down) is recorded, and the change is decided all the same
   - each `crate apply` makes each head on the intake's branches show its state: the change's verdict from its log, or
     `pending` while it waits, or why the door keeps it out (`success`, on main already; `failure`, no history with
@@ -504,45 +510,84 @@ a postsubmit, an `up`, a copy to GitHub (mirror), a release (a version, an app's
 release), a push of dev images (cache), a declared image's publish (image), a declared artifact's publish (artifact)
 or a commit status (status).
 
+A line is the drivetrain's `change_event`, version 1, and nothing else: the record has one vocabulary, with no mapping
+layer between crate's lines and what Loki holds. The contract is a JSON Schema in dazoo,
+`nodes/immutable/zookeeper/loki/change-event.schema.json`; the Go type is `record.Line`, the emitter's side of it.
+`internal/record/testdata/change-event.v1.schema.json` is a copy, and a test checks each kind of line crate writes
+against it. A change to the format is made in dazoo first, then copied there, and the format is a public interface: a
+change to it is a breaking change, a major version of crate.
+
 - the files
   - the queue: `<bare>/crate/log.jsonl`, each check, land, postsubmit, mirror, release, cache, intake and status of that repo
-  - a person: `$XDG_STATE_HOME/crate/log.jsonl` (`~/.local/state` when unset), each `up` of that user
+  - a person: `$XDG_STATE_HOME/crate/log.jsonl` (`~/.local/state` when unset), each `up` of that user. It has the
+    same fields, and its layers (`work`, `attempt`) are not in the contract: a person's record stays on the machine
 - the journal: on the server, each line of the queue's record is also one journal entry, `SYSLOG_IDENTIFIER=crate`,
-  the JSON line its message, so the node's log shipper carries it. A person's record stays in its file.
-  `CRATE_JOURNAL=off` keeps a server verb's record out of it: the shell suites set it, as their repos are not the
-  server's. For the same reason they set `CRATE_EVENTS`, a folder of their own for the events ([Events](#events))
+  the JSON line its message, so the node's log shipper carries it (Loki: `{source="crate"}`). A person's record stays
+  in its file. `CRATE_JOURNAL=off` keeps a server verb's record out of it: the shell suites set it, as their repos are
+  not the server's. For the same reason they set `CRATE_EVENTS`, a folder of their own for the events
+  ([Events](#events))
 - the queue line: `crate apply` prints `crate: queue repo=<repo> depth=<changes> oldest=<seconds> worker=<what>` for
   each repo whose queue holds a change, so a queue that stops moving shows as a wait that grows in the server's log.
   `worker` is what apply did for it: `started`, `running` (one runs), `paused` (the machine is paused) or `error` (it
   could not tell, with the error on its own line); never nothing
-- the line: `at`, `run` (its id), `kind`, `repo`, `system`, `commit`, `step`, `seconds`, `result` (`pass`, `fail`, or `error` for a run crate could not do),
-  `note` (why it failed, or what: the image's `stored`, `pulled` or `built`, a check's changes, a land's main, a
-  version, the revert, a publish's pin line)
+- the line: `schema_version` (1), `ts` (when the step ended, UTC), `source` (`crate`), `event`, `layer`, `run` (its id),
+  `step`, `verdict` and `duration_s` always; `repo`, `system` and `commit` (the full sha the layer judged) when the run
+  has them; and, where they apply, `landed`, `changes`, `app`, `version`, `ref`, `branch`, `failed_check`, `reason` and
+  `log_ref`. There is no free-text note: what a note held is a field of its own
+  - the event, from the layer: `intake` is `proposed`; `check`, `land` and `postsubmit` are `landed`; `release` and
+    `artifact` are `published`; `mirror`, `cache`, `image` and `status` are `operation`, crate's own work and no hop of
+    a change
+  - `verdict`: `pass`, `fail` (the change is wrong) or `error` (crate could not judge it: its machine failed, or it
+    stopped the run itself)
+  - `commit`: for an `intake` and a `land`, the pushed sha; for a `check`, the candidate main's sha, and `changes` the
+    pushed shas it holds; for a `postsubmit`, a `release` and the publishes, main's sha. A land that passed has
+    `landed`, main's sha its commit became
+  - `app`, `version`, `ref` on a release or an artifact: the app, its tag, and the published artifact with its digest
+    (`<publish>-quadlets@sha256:...` for an app, so the pin line `<app> <tag> <artifact> <digest>` is these three).
+    `app` is also on a `build` and an `app` step: the app's name. `branch` is the update bot's branch of an `intake`
+    or a `status`
+- a fail or an error total line says three more things: `failed_check`, `reason` and `log_ref`
+  - `failed_check`: the step that failed. A check's own `test:<script>` step (a `crate-step:` line, below) when one
+    failed, else the crate step (`setup`, `check`, `push`, `attach`, ...); a run with no step that failed names its
+    layer
+  - `reason`: one line, at most 500 characters, of what broke and what to do. For a check or postsubmit, the last
+    meaningful lines of the failing step's output (the error, never a stack trace); a failing `test:` step's reason
+    is the lines it printed before its `crate-step:` line. A postsubmit's also says what became of it: the revert
+  - `log_ref`: `<node>:<absolute path>` of a file that holds that run's output and no other run's: for a check,
+    postsubmit, mirror, release and the rest, `<bare>/crate/output/<layer>-<run id>.log`, made for each run; for a
+    land, the change's own log, `<bare>/crate/queue/<sha>.log`, which is its output from entering the queue to its
+    verdict. A failed run that printed nothing still has its file, holding its reason
+  - the files in `output/` are kept 30 days (`gate.OutputKeep`, as long as Loki keeps the line that names them);
+    `crate apply` removes the older ones
 - the steps, in order; a step that does not run writes no line
   - `wait`: a change's time in the queue before a run took it (a land)
   - `image`: the dev image on this machine
   - `hold`: the wait for a slot on the machine
-  - `services`, `setup` before `tools` in a check and postsubmit, its note `kept`, `primed`, `refused` (setup writes
-    outside its volumes) or `run` (in the tools member); else `tools`, `setup` (a new tools member only)
-  - `build`: an app's built image (a check and postsubmit), one line for each app, its note the app's name
-  - `app`: an app started until healthy, one line for each app, its note the app's name
+  - `services`, `setup` before `tools` in a check and postsubmit; else `tools`, `setup` (a new tools member only)
+  - `build`: an app's built image (a check and postsubmit), one line for each app
+  - `app`: an app started until healthy, one line for each app
   - `check`: `scripts/check.sh`
-  - `pack`: a package packed with its version, in a check of a repo with `ship = "npm"`, its note the tag
+  - `test:<script>`: a step the check reports itself, by printing `crate-step: <name> <seconds> <pass|fail|error>` on
+    its stdout: each such line is a line of the run's record, with that name, so `just validate` shows each script's
+    time and verdict. It is in the record and the journal, and not in the summary
+  - `pack`: a package packed with its version, in a check of a repo with `ship = "npm"`
   - `revert`: postsubmit's revert of a red main
   - `push`, `run files`: an app's image, and its run files beside it (a release of an app with `publish`); a dev
     image the cache pushed by its hash
   - `point`: the cache's push of the green main's dev image as `:main`
   - `attach`: an npm version's tarball put on its tag's GitHub release, which is then published
-  - `total`: the run, its result the run's; a land's runs from entering the queue to its verdict
+  - `total`: the run, its verdict the run's; a land's runs from entering the queue to its verdict
 - the summary: one line at the end of a run, in its output (the push, postsubmit's log, `up`'s stderr):
-  `crate: hold 0s, image 2s (stored), tools 1s, setup 61s, build 140s, app 5s, check 30s; total 242s, pass`
+  `crate: hold 0s, image 2s, tools 1s, setup 61s, build 140s (shop), app 5s (shop), check 30s; total 242s, pass`
 - a run with no total line was stopped. A line crate cannot write is dropped: the record never fails a run
 
 ```sh
 # the median of each step of a repo's checks
-duckdb -c "select step, median(seconds) from '<bare>/crate/log.jsonl' where kind = 'check' group by step"
-# the last ten lands: commit, result, seconds from entering the queue to the verdict
-jq -r 'select(.kind == "land" and .step == "total") | [.commit[:12], .result, .seconds] | @tsv' <bare>/crate/log.jsonl | tail
+duckdb -c "select step, median(duration_s) from '<bare>/crate/log.jsonl' where layer = 'check' group by step"
+# the last ten lands: commit, verdict, seconds from entering the queue to the verdict
+jq -r 'select(.layer == "land" and .step == "total") | [.commit[:12], .verdict, .duration_s] | @tsv' <bare>/crate/log.jsonl | tail
+# in Loki: what failed, and where its output is
+{source="crate"} | json | schema_version="1" | step="total" | verdict!="pass"
 ```
 
 ## Changing crate

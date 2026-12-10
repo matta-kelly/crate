@@ -1,0 +1,209 @@
+package record
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// The contract: every line crate writes to its record validates against the change_event schema, version 1.
+// testdata/change-event.v1.schema.json is a copy of it. The source is dazoo's
+// nodes/immutable/zookeeper/loki/change-event.schema.json: a change to the contract is made there, and copied here
+// whole.
+
+func contract(t *testing.T) *jsonschema.Schema {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "change-event.v1.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := jsonschema.NewCompiler()
+	c.AssertFormat() // ts is a date-time
+	if err := c.AddResource("change-event.json", doc); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := c.Compile("change-event.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return schema
+}
+
+// validate says whether one JSON line, as the record holds it, follows the contract.
+func validate(schema *jsonschema.Schema, line []byte) error {
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(line))
+	if err != nil {
+		return err
+	}
+	return schema.Validate(doc)
+}
+
+// lines are the raw lines of the file at path.
+func lines(t *testing.T, path string) [][]byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+}
+
+// Each layer of the gate's record, with the run that layer writes, passing and failing: its lines and its totals all
+// validate, and a failing total holds the three things the contract asks of it.
+func TestEveryKindOfLineFollowsTheContract(t *testing.T) {
+	schema := contract(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "crate", "log.jsonl")
+
+	passes := map[string]Detail{
+		LayerIntake:     {Branch: "renovate/x"},
+		LayerCheck:      {Changes: []string{sha, strings.Repeat("a", 40)}},
+		LayerPostsubmit: {},
+		LayerRelease:    {App: "crate", Version: "v8.0.0", Ref: "ghcr.io/o/shop-quadlets@sha256:" + strings.Repeat("b", 64)},
+		LayerArtifact:   {App: "tool", Version: "3", Ref: "ghcr.io/o/tool@sha256:" + strings.Repeat("c", 64)},
+		LayerMirror:     {},
+		LayerCache:      {Ref: "ghcr.io/o/dev"},
+		LayerImage:      {Ref: "ghcr.io/o/os:12"},
+		LayerStatus:     {Branch: "renovate/x"},
+	}
+	for layer, detail := range passes {
+		base := Line{Layer: layer, Repo: "dazoo", System: "crate-dazoo-check-1", Commit: sha}
+		// a pass, with steps of its own
+		run := Start(path, nil, base)
+		run.Step(Hold).End(nil)
+		run.Step(Build).For("shop").End(nil)
+		run.Append("test:tests/e2e/seal.sh", 3*time.Second, Pass, "")
+		run.End(Pass, detail)
+		// a fail, from a step and from a check's own step, with the run's output file
+		run = Start(path, nil, base)
+		run.Output(filepath.Join(dir, "output"))
+		run.Step(Setup).End(errors.New("npm ci failed"))
+		run.Append("test:tests/e2e/seal.sh", time.Second, Fail, "seal: expected 3 got 4")
+		run.End(Fail, Detail{})
+		// an error: crate could not judge it
+		run = Start(path, nil, base)
+		run.Output(filepath.Join(dir, "output"))
+		run.End(Error, Detail{Reason: "podman: no space left"})
+	}
+
+	// the land run: written by the queue at its verdict, with no run to time it
+	land := Line{Run: ID(), Layer: LayerLand, Repo: "dazoo", Commit: sha}
+	Append(path, land, Wait, time.Second, Pass, Detail{})
+	Append(path, land, Total, 9*time.Second, Pass, Detail{Landed: strings.Repeat("d", 40)})
+	land.Run = ID()
+	Append(path, land, Total, 9*time.Second, Fail, Detail{FailedCheck: "test:a.sh", Reason: "a.sh: boom", LogRef: Ref(filepath.Join(dir, "queue", sha+".log"))})
+
+	all := lines(t, path)
+	if len(all) < 30 {
+		t.Fatalf("only %d lines were written", len(all))
+	}
+	for _, l := range all {
+		if err := validate(schema, l); err != nil {
+			t.Errorf("a line does not follow the contract: %s\n%v", l, err)
+		}
+	}
+
+	// every layer the record names is one of those: a new layer is a new case here, and a change to the contract
+	for layer := range events {
+		if layer == LayerLand || layer == LayerWork || layer == LayerAttempt {
+			continue
+		}
+		if _, ok := passes[layer]; !ok {
+			t.Errorf("layer %s has no case in this test", layer)
+		}
+	}
+}
+
+// A fail or an error total says what failed, why, and where the run's output is: a file that exists and holds the run.
+func TestAFailedTotalNamesItsFailureAndItsOutput(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log.jsonl")
+	run := Start(path, nil, Line{Layer: LayerCheck, Repo: "dazoo", Commit: sha})
+	out := run.Output(filepath.Join(dir, "output"))
+	out.Write([]byte("validate: seal.sh\nseal: expected 3 got 4\n"))
+	run.Step(Hold).End(nil)
+	run.Append("test:tests/e2e/seal.sh", time.Second, Fail, "seal: expected 3 got 4")
+	run.Step(Check).EndWith(errors.New("exit 1"), "just: recipe validate failed")
+	run.End(Fail, Detail{})
+
+	var total Line
+	for _, l := range read(t, path) {
+		if l.Step == Total {
+			total = l
+		}
+	}
+	if total.FailedCheck != "test:tests/e2e/seal.sh" || total.Reason != "seal: expected 3 got 4" {
+		t.Errorf("the total names %q: %q, want the test step", total.FailedCheck, total.Reason)
+	}
+	host, _ := os.Hostname()
+	file := strings.TrimPrefix(total.LogRef, host+":")
+	if file == total.LogRef || !filepath.IsAbs(file) {
+		t.Fatalf("log_ref = %q, want <node>:<absolute path>", total.LogRef)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(data), "seal: expected 3 got 4") {
+		t.Errorf("the file log_ref names: %q, %v", data, err)
+	}
+	if filepath.Base(file) != "check-"+total.Run+".log" {
+		t.Errorf("the file %s is not this run's alone", file)
+	}
+}
+
+// A run that writes nothing and fails still has its file, and it says why.
+func TestAFailedRunWithNoOutputStillHasItsFile(t *testing.T) {
+	dir := t.TempDir()
+	run := Start(filepath.Join(dir, "log.jsonl"), nil, Line{Layer: LayerMirror, Repo: "dazoo", Commit: sha})
+	run.Output(filepath.Join(dir, "output"))
+	run.End(Fail, Detail{FailedCheck: "push", Reason: "github refused the push"})
+	total := read(t, filepath.Join(dir, "log.jsonl"))[0]
+	data, err := os.ReadFile(strings.TrimPrefix(total.LogRef, mustHost()+":"))
+	if err != nil || !strings.Contains(string(data), "github refused the push") {
+		t.Errorf("file = %q, %v", data, err)
+	}
+}
+
+func mustHost() string { h, _ := os.Hostname(); return h }
+
+// The contract bites: a line that breaks it is refused, so the test above proves something.
+func TestTheContractRefusesWhatItShould(t *testing.T) {
+	schema := contract(t)
+	good := Line{SchemaVersion: 1, Ts: "2026-12-10T22:00:00Z", Source: "crate", Event: "landed", Layer: "land", Run: "r", Repo: "dazoo",
+		Commit: sha, Step: "total", Verdict: "pass", Landed: sha}
+	if err := validate(schema, mustJSON(t, good)); err != nil {
+		t.Fatalf("a good line: %v", err)
+	}
+	for name, bad := range map[string]func(Line) Line{
+		"a land that passed, with no landed": func(l Line) Line { l.Landed = ""; return l },
+		"a failed total with no reason":      func(l Line) Line { l.Verdict = "fail"; l.FailedCheck = "x"; l.LogRef = "n:/a"; return l },
+		"a short sha":                        func(l Line) Line { l.Commit = "5859002"; return l },
+		"a layer the contract does not know": func(l Line) Line { l.Layer = "up"; return l },
+		"a reason over 500 characters": func(l Line) Line {
+			l.Verdict, l.FailedCheck, l.LogRef, l.Reason = "fail", "x", "n:/a", strings.Repeat("x", 501)
+			return l
+		},
+	} {
+		if err := validate(schema, mustJSON(t, bad(good))); err == nil {
+			t.Errorf("%s: the contract took it", name)
+		}
+	}
+}
+
+func mustJSON(t *testing.T, l Line) []byte {
+	t.Helper()
+	data, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}

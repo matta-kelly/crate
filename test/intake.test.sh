@@ -43,17 +43,17 @@ GITHUB_BASE=$tmp/github
 REPOS=a
 INTAKE=\"refs/heads/renovate/* ^refs/heads/renovate/major-*\""
 bare=$tmp/git/a.git
-intakes() { grep -c '"kind":"intake"' "$bare/crate/log.jsonl" 2>/dev/null || echo 0; }
+intakes() { grep -c '"layer":"intake"' "$bare/crate/log.jsonl" 2>/dev/null || echo 0; }
 
 "$root/bin/crate" apply - <<<"$conf" >/dev/null 2>&1  # seeds main
 out=$("$root/bin/crate" apply - <<<"$conf" 2>&1)
 if [ -e "$bare/crate/queue/$bump.log" ] && grep -q "from GitHub's renovate/x entered the queue" <<<"$out" &&
-  jq -e --arg c "$bump" 'select(.kind == "intake" and .commit == $c and .result == "pass" and .note == "renovate/x")' \
+  jq -e --arg c "$bump" 'select(.layer == "intake" and .commit == $c and .verdict == "pass" and .branch == "renovate/x")' \
     "$bare/crate/log.jsonl" >/dev/null; then
   ok "a head under INTAKE enters the queue, and the record says intake"
 else not_ok "a head under INTAKE enters the queue, and the record says intake" "$out"; fi
 
-if jq -e --arg c "$bump" 'select(.kind == "status" and .commit == $c and .result == "error" and (.note | contains("no GitHub App login")))' \
+if jq -e --arg c "$bump" 'select(.layer == "status" and .commit == $c and .verdict == "error" and (.reason | contains("no GitHub App login")))' \
   "$bare/crate/log.jsonl" >/dev/null; then
   ok "with no GitHub App login, the head enters, and the record says its status was not posted"
 else not_ok "with no GitHub App login, the head enters, and the record says its status was not posted" "$(grep status "$bare/crate/log.jsonl")"; fi

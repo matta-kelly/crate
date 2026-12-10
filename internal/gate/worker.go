@@ -32,8 +32,9 @@ type run struct {
 	tip     string
 	cancel  context.CancelFunc
 	done    bool
-	err     error // nil when its check passed
-	holds   bool  // the change after it does not apply on its tip, so it waits for this run to land or leave
+	err     error   // nil when its check passed
+	failure failure // what the check that failed says of itself, when it says
+	holds   bool    // the change after it does not apply on its tip, so it waits for this run to land or leave
 }
 
 func (rn *run) shas() []string { return shasOf(rn.changes) }
@@ -50,20 +51,27 @@ type worker struct {
 	results chan *run
 	out     io.Writer
 	marked  string // the runs' changes as queue.json last showed them
+	newer   upgrader
 }
 
-// Work runs the repo's worker until the queue is empty. When another worker runs, it returns at once.
+// Work runs the repo's worker until the queue is empty. When another worker runs, it returns at once. A worker keeps
+// the binary it started with only while the install it came from is the current one (Upgrade): once a new release is
+// installed, it finishes the runs it has, takes none more, and goes on as the new release.
 func (r *Repo) Work(out io.Writer) error {
-	return r.work(machine.Window(machine.Check), r.checkRun, out)
+	return r.work(machine.Window(machine.Check), r.checkRun, out, upgrade)
 }
 
-func (r *Repo) work(window int, check checker, out io.Writer) error {
+// An upgrader says that a newer install than the worker's own is there, and what to run as: the binary of the install
+// that is current now, or "" when the worker's own is current.
+type upgrader func() (binary string, err error)
+
+func (r *Repo) work(window int, check checker, out io.Writer, newer upgrader) error {
 	unlock, ok, err := r.tryLock("worker.lock")
 	if err != nil || !ok {
 		return err
 	}
 	w := &worker{r: r, window: max(window, 1), check: check, busy: make([]bool, max(window, 1)),
-		results: make(chan *run), out: out}
+		results: make(chan *run), out: out, newer: newer}
 	for {
 		w.loop()
 		unlock()
@@ -71,10 +79,29 @@ func (r *Repo) work(window int, check checker, out io.Writer) error {
 		if q, err := r.readQueue(); err != nil || len(q) == 0 || paused() {
 			return err
 		}
+		// More changes wait, and no run is under way: the one safe moment to become the current release.
+		if binary := w.upgrade(); binary != "" {
+			fmt.Fprintf(out, "crate: a newer release is installed: this worker goes on as %s\n", binary)
+			return reexec(binary)
+		}
 		if unlock, ok, err = r.tryLock("worker.lock"); err != nil || !ok {
 			return err
 		}
 	}
+}
+
+// upgrade is the binary this worker is to go on as, or "" to go on as it is. A link it cannot read is no reason to
+// stop: the worker goes on with the binary it has.
+func (w *worker) upgrade() string {
+	if w.newer == nil {
+		return ""
+	}
+	binary, err := w.newer()
+	if err != nil {
+		fmt.Fprintf(w.out, "crate: the install's current release: %v\n", err)
+		return ""
+	}
+	return binary
 }
 
 // paused says the machine is paused; a health it cannot read is not a pause, so a worker never stops on it.
@@ -95,14 +122,15 @@ func (w *worker) loop() {
 			if w.settle() {
 				continue
 			}
-			// A paused machine starts no run; a run under way ends as it ends, and a pass ends the pause.
-			stop := paused()
+			// A paused machine starts no run; a run under way ends as it ends, and a pass ends the pause. A newer
+			// release stops the worker taking runs the same way: it drains, then work goes on as the new release.
+			stop := paused() || w.upgrade() != ""
 			if !stop {
 				w.fill(q)
 			}
 			w.mark()
 			if len(w.runs) == 0 && (len(q) == 0 || stop) && !slices.Contains(w.busy, true) {
-				if stop && len(q) > 0 {
+				if stop && len(q) > 0 && paused() {
 					fmt.Fprintln(w.out, "crate: the machine is paused; the worker stops, and crate apply starts it when the machine is well")
 				}
 				return
@@ -163,7 +191,7 @@ func (w *worker) settle() bool {
 		w.r.after(head.tip, io.MultiWriter(w.out, logs))
 		closeLogs()
 		for _, e := range landed {
-			w.r.verdict(e, head.tip, "")
+			w.r.verdict(e, head.tip, "", failure{})
 		}
 		changed = true
 	}
@@ -200,7 +228,7 @@ func (r *Repo) land(rn *run) ([]Entry, error) {
 func (w *worker) fail(rn *run) {
 	if len(rn.changes) == 1 {
 		for _, e := range w.take(rn.shas()) {
-			w.r.verdict(e, "", "its check failed (the output above)")
+			w.r.verdict(e, "", "its check failed (the output above)", rn.failure)
 		}
 		return
 	}
@@ -247,7 +275,7 @@ func (w *worker) erred(shas []string, err error) {
 		}
 	}
 	for _, e := range out {
-		w.r.verdictAs(e, "", fmt.Sprintf("error: crate could not check it %d times (%s); land it again", e.Errors, why), record.Error)
+		w.r.verdictAs(e, "", fmt.Sprintf("error: crate could not check it %d times (%s); land it again", e.Errors, why), record.Error, failure{check: "check"})
 	}
 }
 
@@ -298,7 +326,7 @@ func (w *worker) fill(q []Entry) {
 		}
 		for sha, why := range t.out {
 			for _, e := range w.take([]string{sha}) {
-				w.r.verdict(e, "", why)
+				w.r.verdict(e, "", why, failure{})
 			}
 		}
 		if t.wait != "" {

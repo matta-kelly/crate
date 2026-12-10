@@ -54,7 +54,7 @@ func (r *Repo) Postsubmit(out io.Writer) error {
 		a, _ := r.git("rev-parse", main+"^{tree}")
 		b, _ := r.git("rev-parse", green+"^{tree}")
 		if a == b {
-			r.begin("postsubmit", r.postsubmitSystem(), main, nil).End(record.Pass, "the tree of green "+short(green))
+			r.begin(record.LayerPostsubmit, r.postsubmitSystem(), main, nil).End(record.Pass, record.Detail{})
 			r.green(main, out)
 			return nil
 		}
@@ -65,12 +65,10 @@ func (r *Repo) Postsubmit(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	path := r.state("postsubmit", short(main)+".log")
-	logFile, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	rec := r.begin("postsubmit", r.postsubmitSystem(), main, logFile)
+	rec := r.begin(record.LayerPostsubmit, r.postsubmitSystem(), main, nil)
+	// the run's own output, a file of this run alone (a rerun of the same main is a new run, a new file)
+	logFile := rec.Output(r.outputDir())
+	path := rec.OutputPath()
 	// the apps the mains since the last green changed, as a check's are; every app when no main is green yet
 	apps, err := changedApps(dir, green, decl)
 	if err == nil {
@@ -78,41 +76,51 @@ func (r *Repo) Postsubmit(out io.Writer) error {
 			seconds(decl.PostsubmitTimeout, 3600), nil, strings.Fields(decl.Postsubmit), logFile)
 	}
 	if err == nil {
-		rec.End(record.Pass, "")
-		logFile.Close()
+		rec.End(record.Pass, record.Detail{})
 		if err := machine.Passed(); err != nil {
 			fmt.Fprintf(out, "crate: the machine's health: %v\n", err)
 		}
 		r.green(main, out)
 		return nil
 	}
+	reason := why(rec, err)
 	if !fault.IsChange(err) {
 		// crate could not run it: no revert, and main is not green. It runs again (startRetry).
-		why := firstLine(err)
-		rec.End(record.Error, why)
-		logFile.Close()
-		if _, herr := machine.Erred(why); herr != nil {
+		rec.End(record.Error, record.Detail{Reason: reason})
+		if _, herr := machine.Erred(firstLine(err)); herr != nil {
 			fmt.Fprintf(out, "crate: the machine's health: %v\n", herr)
 		}
 		r.retryLater(main, out)
 		return err
 	}
 	if green == "" {
-		rec.End(record.Fail, "not reverted: no green main to go back to")
-		logFile.Close()
+		rec.End(record.Fail, record.Detail{Reason: recovery(reason, "not reverted: no green main to go back to; fix main by hand")})
 		return ErrRefused
 	}
-	logFile.Close()
 	step := rec.Step(record.Revert)
 	revert, err := r.revert(green, main, path)
 	if err != nil {
-		step.End(err, "")
-		rec.End(record.Fail, "not reverted: "+err.Error())
+		step.End(err)
+		rec.End(record.Fail, record.Detail{Reason: recovery(reason, "not reverted: "+err.Error()+"; fix main by hand")})
 		return ErrRefused
 	}
-	step.End(nil, short(revert))
-	rec.End(record.Fail, "reverted through the queue by "+short(revert))
+	step.End(nil)
+	rec.End(record.Fail, record.Detail{Reason: recovery(reason, "reverted through the queue by "+short(revert)+"; fix the change and land it again")})
 	return ErrRefused
+}
+
+// recovery is a failure's cause, then what became of it and what to do: the reason of a run that has both, at most
+// record.ReasonMax characters, the cause cut short first.
+func recovery(cause, next string) string {
+	room := record.ReasonMax - len([]rune(next)) - 3
+	if room < 20 {
+		return record.Clip(next)
+	}
+	runes := []rune(cause)
+	if len(runes) > room {
+		cause = "..." + string(runes[len(runes)-room+3:])
+	}
+	return cause + " | " + next
 }
 
 // green keeps commit as the last green main, then publishes it.

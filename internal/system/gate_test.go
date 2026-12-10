@@ -363,24 +363,24 @@ func warmRun(t *testing.T, w *world, keep string) (count int, leak bool) {
 	return count, leak
 }
 
-// setupNotes is the note of each setup step in the record at path, in order.
-func setupNotes(t *testing.T, path string) []string {
+// setupSteps is how many setup steps the record at path holds.
+func setupSteps(t *testing.T, path string) int {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var notes []string
+	steps := 0
 	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		var line record.Line
 		if err := json.Unmarshal([]byte(l), &line); err != nil {
 			t.Fatalf("not a JSON line: %q", l)
 		}
 		if line.Step == record.Setup {
-			notes = append(notes, line.Note)
+			steps++
 		}
 	}
-	return notes
+	return steps
 }
 
 // A check runs setup once per key: the first primes the kept volume, the next of the same key keeps it and runs no
@@ -391,7 +391,7 @@ func TestACheckRunsSetupOncePerKey(t *testing.T) {
 	keep := name + "-node-modules"
 	path := filepath.Join(t.TempDir(), "log.jsonl")
 	w := newWorld(t, worldOpts{Kind: system.Check, Name: name, Setup: "echo x >> node_modules/count", Keep: []string{keep},
-		Record: record.Start(path, nil, record.Line{Kind: system.Check})})
+		Record: record.Start(path, nil, record.Line{Layer: record.LayerCheck})})
 
 	for i, want := range []struct {
 		count int
@@ -401,8 +401,8 @@ func TestACheckRunsSetupOncePerKey(t *testing.T) {
 			t.Errorf("check %d: expected setup's mark %d time(s) and no leak, got %d and leak %v", i+1, want.count, count, leak)
 		}
 	}
-	if got := strings.Join(setupNotes(t, path), " "); got != "primed kept" {
-		t.Errorf("the setup steps: expected primed, then kept, got %q", got)
+	if got := setupSteps(t, path); got != 2 {
+		t.Errorf("the setup steps: expected one for each of the two checks (primed, then kept), got %d", got)
 	}
 
 	toml := filepath.Join(w.root, "crate.toml")
@@ -416,8 +416,8 @@ func TestACheckRunsSetupOncePerKey(t *testing.T) {
 	if count, leak := warmRun(t, w, keep); count != 2 || leak {
 		t.Errorf("a new key: expected setup's new mark (two x) on a new base, and no leak, got %d and leak %v", count, leak)
 	}
-	if got := strings.Join(setupNotes(t, path), " "); got != "primed kept primed" {
-		t.Errorf("the setup steps: expected a new key to prime again, got %q", got)
+	if got := setupSteps(t, path); got != 3 {
+		t.Errorf("the setup steps: expected a new key to prime again (a third step), got %d", got)
 	}
 }
 
@@ -429,7 +429,7 @@ func TestASetupThatWritesTheCheckoutRunsInEachCheck(t *testing.T) {
 	keep := name + "-node-modules"
 	path := filepath.Join(t.TempDir(), "log.jsonl")
 	w := newWorld(t, worldOpts{Kind: system.Check, Name: name, Setup: "echo x >> node_modules/count && touch built",
-		Keep: []string{keep}, Record: record.Start(path, nil, record.Line{Kind: system.Check})})
+		Keep: []string{keep}, Record: record.Start(path, nil, record.Line{Layer: record.LayerCheck})})
 	warmRun(t, w, keep)
 	if _, err := os.Stat(filepath.Join(w.root, "built")); err != nil {
 		t.Errorf("the checkout: expected setup's file, got %v", err)
@@ -437,7 +437,7 @@ func TestASetupThatWritesTheCheckoutRunsInEachCheck(t *testing.T) {
 	if count, _ := warmRun(t, w, keep); count != 2 {
 		t.Errorf("the second check: expected setup to have run again (two marks), got %d", count)
 	}
-	if got := strings.Join(setupNotes(t, path), " "); got != "refused run run" {
-		t.Errorf("the setup steps: expected a refused prime, then setup in each check, got %q", got)
+	if got := setupSteps(t, path); got != 3 {
+		t.Errorf("the setup steps: expected a refused prime and setup in the tools member, then setup alone, got %d", got)
 	}
 }

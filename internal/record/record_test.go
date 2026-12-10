@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// sha is a full commit sha, as every line of the record holds one.
+const sha = "5859002abcde0123456789abcdef0123456789ab"
+
 func read(t *testing.T, path string) []Line {
 	t.Helper()
 	f, err := os.Open(path)
@@ -35,37 +38,46 @@ func read(t *testing.T, path string) []Line {
 func TestStepsAndTotalInOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "crate", "log.jsonl")
 	var out bytes.Buffer
-	r := Start(path, &out, Line{Kind: "check", Repo: "que-pasa", System: "crate-que-pasa-check"})
-	r.SetCommit("5859002abcde")
-	r.Step(Hold).End(nil, "")
-	r.Step(Image).End(nil, "stored")
-	r.Step(Setup).End(errors.New("npm ci: exit 1\nmore"), "")
-	r.End(Fail, "")
-	r.End(Pass, "") // a second End does nothing
+	r := Start(path, &out, Line{Layer: LayerCheck, Repo: "que-pasa", System: "crate-que-pasa-check"})
+	r.SetCommit(sha)
+	r.Step(Hold).End(nil)
+	r.Step(Image).End(nil)
+	r.Step(Build).For("shop").End(nil)
+	r.Step(Setup).End(errors.New("npm ci: exit 1\nmore"))
+	r.End(Fail, Detail{})
+	r.End(Pass, Detail{}) // a second End does nothing
 
 	lines := read(t, path)
 	var steps []string
 	for _, l := range lines {
-		steps = append(steps, l.Step+":"+l.Result)
-		if l.Run != lines[0].Run || l.Kind != "check" || l.Repo != "que-pasa" || l.Commit != "5859002abcde" || l.At == "" {
+		steps = append(steps, l.Step+":"+l.Verdict)
+		if l.Run != lines[0].Run || l.Layer != "check" || l.Event != "landed" || l.Source != "crate" || l.SchemaVersion != 1 ||
+			l.Repo != "que-pasa" || l.Commit != sha || l.Ts == "" {
 			t.Errorf("a line lost the run's fields: %+v", l)
 		}
 	}
-	if got := strings.Join(steps, " "); got != "hold:pass image:pass setup:fail total:fail" {
+	if got := strings.Join(steps, " "); got != "hold:pass image:pass build:pass setup:fail total:fail" {
 		t.Fatalf("steps = %q", got)
 	}
-	if lines[1].Note != "stored" || lines[2].Note != "npm ci: exit 1" {
-		t.Errorf("notes = %q, %q", lines[1].Note, lines[2].Note)
+	if lines[2].App != "shop" {
+		t.Errorf("a build's app = %q", lines[2].App)
 	}
-	if got := strings.TrimSpace(out.String()); got != "crate: hold 0s, image 0s (stored), setup 0s (fail); total 0s, fail" {
+	if lines[3].Reason != "npm ci: exit 1 | more" {
+		t.Errorf("a failed step's reason = %q", lines[3].Reason)
+	}
+	// the total says what failed from the failing step, with no word from its caller
+	if total := lines[4]; total.FailedCheck != "setup" || total.Reason != "npm ci: exit 1 | more" || total.LogRef != "" {
+		t.Errorf("the total of a run with no output file = %+v", total)
+	}
+	if got := strings.TrimSpace(out.String()); got != "crate: hold 0s, image 0s, build 0s (shop), setup 0s (fail); total 0s, fail" {
 		t.Errorf("summary = %q", got)
 	}
 }
 
 func TestEachRunHasItsOwnID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.jsonl")
-	Start(path, nil, Line{Kind: "mirror"}).End(Pass, "")
-	Start(path, nil, Line{Kind: "mirror"}).End(Pass, "")
+	Start(path, nil, Line{Layer: LayerMirror}).End(Pass, Detail{})
+	Start(path, nil, Line{Layer: LayerMirror}).End(Pass, Detail{})
 	lines := read(t, path)
 	if len(lines) != 2 || lines[0].Run == lines[1].Run {
 		t.Fatalf("lines = %+v", lines)
@@ -75,8 +87,9 @@ func TestEachRunHasItsOwnID(t *testing.T) {
 func TestNilRunRecordsNothing(t *testing.T) {
 	var r *Run
 	r.SetCommit("x")
-	r.Step(Hold).End(errors.New("no"), "")
-	r.End(Pass, "")
+	r.Step(Hold).End(errors.New("no"))
+	r.End(Pass, Detail{})
+	r.Output(t.TempDir()).Write([]byte("x"))
 }
 
 func TestUnwritablePathIsDropped(t *testing.T) {
@@ -86,16 +99,16 @@ func TestUnwritablePathIsDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	r := Start(filepath.Join(blocker, "log.jsonl"), &out, Line{Kind: "work"})
-	r.Step(Tools).End(nil, "")
-	r.End(Pass, "")
+	r := Start(filepath.Join(blocker, "log.jsonl"), &out, Line{Layer: LayerWork})
+	r.Step(Tools).End(nil)
+	r.End(Pass, Detail{})
 	if !strings.Contains(out.String(), "tools 0s; total 0s, pass") {
 		t.Errorf("the summary should print with no file: %q", out.String())
 	}
 }
 
 func TestSummaryWithNoSteps(t *testing.T) {
-	if got := Summary([]Line{{Step: Total, Seconds: 2.6, Result: Fail}}); got != "crate: total 3s, fail" {
+	if got := Summary([]Line{{Step: Total, DurationS: 2.6, Verdict: Fail}}); got != "crate: total 3s, fail" {
 		t.Errorf("summary = %q", got)
 	}
 }
@@ -118,8 +131,8 @@ func TestAServerRecordGoesToTheJournal(t *testing.T) {
 	Journal, journalSocket = true, sock
 	defer func() { Journal, journalSocket = was, wasSock }()
 
-	run := Start(filepath.Join(t.TempDir(), "log.jsonl"), nil, Line{Kind: "land", Repo: "dazoo"})
-	run.End(Pass, "")
+	run := Start(filepath.Join(t.TempDir(), "log.jsonl"), nil, Line{Layer: LayerLand, Repo: "dazoo", Commit: sha})
+	run.End(Pass, Detail{})
 
 	buf := make([]byte, 4096)
 	l.SetDeadline(time.Now().Add(2 * time.Second))
@@ -128,7 +141,7 @@ func TestAServerRecordGoesToTheJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := string(buf[:n])
-	if !strings.HasPrefix(got, "SYSLOG_IDENTIFIER=crate\nPRIORITY=6\nMESSAGE={") || !strings.Contains(got, `"kind":"land"`) || !strings.HasSuffix(got, "}\n") {
+	if !strings.HasPrefix(got, "SYSLOG_IDENTIFIER=crate\nPRIORITY=6\nMESSAGE={") || !strings.Contains(got, `"layer":"land"`) || !strings.HasSuffix(got, "}\n") {
 		t.Fatalf("journal entry %q", got)
 	}
 }
@@ -144,7 +157,7 @@ func TestAPersonsRecordStaysOutOfTheJournal(t *testing.T) {
 	Journal, journalSocket = false, sock
 	defer func() { Journal, journalSocket = was, wasSock }()
 
-	Start(filepath.Join(t.TempDir(), "log.jsonl"), nil, Line{Kind: "up"}).End(Pass, "")
+	Start(filepath.Join(t.TempDir(), "log.jsonl"), nil, Line{Layer: LayerWork}).End(Pass, Detail{})
 
 	l.SetDeadline(time.Now().Add(200 * time.Millisecond))
 	if n, err := l.Read(make([]byte, 64)); err == nil {

@@ -56,19 +56,19 @@ func (r *Repo) buildImages(ctx context.Context, dir, base string, decl declarati
 		step := rec.Step(record.Image)
 		fmt.Fprintf(out, "crate: building %s from its inputs (%s)\n", img.Publish, hash)
 		if err := devimage.BuildAt(ctx, dir, "HEAD", img.Containerfile, kept, "", out); err != nil {
-			step.End(err, img.Publish)
+			step.End(err)
 			fmt.Fprintf(out, "crate: the image %s did not build: %v\n", img.Publish, err)
 			return err
 		}
 		if img.Test != "" {
 			if err := devimage.TestIn(ctx, dir, "HEAD", kept, img.Test, "", out); err != nil {
 				r.dropImage(kept)
-				step.End(err, img.Publish)
+				step.End(err)
 				fmt.Fprintf(out, "crate: the image %s failed its test: %v\n", img.Publish, err)
 				return err
 			}
 		}
-		step.End(nil, img.Publish+" "+hash)
+		step.End(nil)
 	}
 	return nil
 }
@@ -142,11 +142,11 @@ func (r *Repo) Images(out io.Writer) error {
 
 // publishDeclared pushes main's build of img as <publish>:<tag>, and moves its point tag to it.
 func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, out io.Writer) error {
-	rec := r.begin("image", "", main, nil)
+	rec := r.begin(record.LayerImage, "", main, nil)
 	ref := img.Publish + ":" + tag
 	fail := func(step *record.Step, err error) error {
-		step.End(err, "")
-		rec.End(record.Fail, err.Error())
+		step.End(err)
+		rec.End(record.Fail, record.Detail{Ref: ref, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %s: %v; the next start tries again\n", ref, err)
 		return ErrRefused
 	}
@@ -161,7 +161,7 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 		return fail(step, err)
 	}
 	if held {
-		step.End(nil, "stored")
+		step.End(nil)
 	} else {
 		// a main that landed before its image was declared, or a build this machine no longer holds
 		if err := devimage.BuildAt(context.Background(), r.Bare, main, img.Containerfile, kept, "", out); err != nil {
@@ -173,7 +173,7 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 				return fail(step, err)
 			}
 		}
-		step.End(nil, "built")
+		step.End(nil)
 	}
 	step = rec.Step(record.Push)
 	authfile := ship.AuthFile()
@@ -191,8 +191,8 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 	if err := r.appendState("images", "published", ref); err != nil {
 		return fail(step, err)
 	}
-	step.End(nil, ref)
-	rec.End(record.Pass, ref)
+	step.End(nil)
+	rec.End(record.Pass, record.Detail{Ref: ref})
 	r.event(EventPublished, main)
 	fmt.Fprintf(out, "crate: published %s\n", ref)
 	return nil

@@ -12,7 +12,8 @@
 //	post/              postsubmit's checkout, kept the same way
 //	release.lock       one release at a time, so two moves of main are released in order
 //	postsubmit.lock    one postsubmit at a time
-//	postsubmit/        green (the last main that passed), <sha>.log (each run's output), run.log
+//	postsubmit/        green (the last main that passed), run.log
+//	output/            each run's own output, <layer>-<run id>.log: a failed run's record names it (log_ref); kept OutputKeep
 //	ship/              published (the last main whose image was published), run.log, ship.lock
 //	log.jsonl          the record: one JSON line per step of each run: check, land, postsubmit, mirror, release
 package gate
@@ -27,6 +28,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
@@ -117,10 +119,42 @@ func (r *Repo) dropWorktree(dir string) {
 	_, _ = r.git("worktree", "prune")
 }
 
-// begin starts a run of kind on commit, on the repo's record, <bare>/crate/log.jsonl. Its summary goes to out; a nil
-// out prints none.
-func (r *Repo) begin(kind, system, commit string, out io.Writer) *record.Run {
-	return record.Start(r.state("log.jsonl"), out, record.Line{Kind: kind, Repo: r.Name(), System: system, Commit: commit})
+// begin starts a run of layer on commit, on the repo's record, <bare>/crate/log.jsonl. Its summary goes to out; a nil
+// out prints none. The run has an output file of its own (outputDir), which its record names when it fails.
+func (r *Repo) begin(layer, system, commit string, out io.Writer) *record.Run {
+	rec := record.Start(r.state("log.jsonl"), out, record.Line{Layer: layer, Repo: r.Name(), System: system, Commit: commit})
+	rec.Output(r.outputDir())
+	return rec
+}
+
+// outputDir holds the output of each run, one file for each: <layer>-<run id>.log. A failed run's record names its
+// file as its log_ref. Sweep takes a file out once it is OutputKeep old.
+func (r *Repo) outputDir() string { return r.state("output") }
+
+// OutputKeep is how long a run's output file is kept: as long as Loki keeps the record that names it.
+const OutputKeep = 30 * 24 * time.Hour
+
+// Sweep removes the run output older than OutputKeep, and says how many files it removed. crate apply runs it, for
+// each repo, so the state does not grow for ever.
+func (r *Repo) Sweep(now time.Time) (int, error) {
+	entries, err := os.ReadDir(r.outputDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || e.IsDir() || now.Sub(info.ModTime()) < OutputKeep {
+			continue
+		}
+		if os.Remove(filepath.Join(r.outputDir(), e.Name())) == nil {
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 // lock takes the lock file name, waiting for it. The lock is freed when the process ends, or by the func it gives.
@@ -180,12 +214,12 @@ func (r *Repo) CopyMain(commit string) error {
 	if !r.hasGithub() {
 		return nil
 	}
-	rec := r.begin("mirror", "", commit, nil)
+	rec := r.begin(record.LayerMirror, "", commit, nil)
 	if _, err := r.git("push", "-q", "github", commit+":refs/heads/main"); err != nil {
-		rec.End(record.Fail, err.Error())
+		rec.End(record.Fail, record.Detail{FailedCheck: "push", Reason: err.Error()})
 		return err
 	}
-	rec.End(record.Pass, "")
+	rec.End(record.Pass, record.Detail{})
 	r.event(eventMirrored+r.Name(), commit)
 	return nil
 }

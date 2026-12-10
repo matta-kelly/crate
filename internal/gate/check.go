@@ -39,17 +39,22 @@ func (r *Repo) postsubmitSystem() string { return "crate-" + r.Name() + "-postsu
 // CHECK_BASE the run's base, so a check plans its sets from what the run's changes touch. Its output goes to each
 // change's log, and it is a run on the record.
 func (r *Repo) checkRun(ctx context.Context, rn *run) error {
-	out, closeLogs := r.entryLogs(rn.shas())
+	logs, closeLogs := r.entryLogs(rn.shas())
 	defer closeLogs()
+	rec := r.begin(record.LayerCheck, r.slotSystem(rn.slot), rn.tip, logs)
+	// the run's own output, beside each change's log: the file its record names when it fails
+	out := io.MultiWriter(logs, rec.Output(r.outputDir()))
 	fmt.Fprintf(out, "crate: run %d checks %s: %s on main %s\n", rn.slot, short(rn.tip),
 		strings.Join(shorts(rn.shas()), " "), short(rn.base))
 	dir := r.state("runs", strconv.Itoa(rn.slot))
 	decl, err := readDeclaration(dir)
 	if err != nil {
 		fmt.Fprintf(out, "crate: %v\n", err)
-		return fault.Change(err)
+		err = fault.Change(err)
+		rec.End(record.Fail, record.Detail{Changes: rn.shas(), FailedCheck: "crate.toml", Reason: firstLine(err)})
+		rn.failure = failure{check: "crate.toml", reason: firstLine(err)}
+		return err
 	}
-	rec := r.begin("check", r.slotSystem(rn.slot), rn.tip, out)
 	// GitHub builds and checks nothing of a repo crate serves (workflows.go)
 	if err = checkWorkflows(dir, rn.base); err != nil {
 		fmt.Fprintf(out, "crate: %v\n", err)
@@ -70,16 +75,26 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 	if err == nil {
 		err = r.buildArtifacts(ctx, dir, rn.tip, decl, rec, out)
 	}
-	note := strings.Join(shorts(rn.shas()), " ")
+	detail := record.Detail{Changes: rn.shas()}
 	switch {
 	case ctx.Err() != nil:
-		rec.End(record.Fail, "stopped: "+note)
+		// crate stopped it (the queue changed ahead of it): nothing was judged, so it is no fail of the change
+		detail.Reason = "stopped before it ended, because the queue changed ahead of it or crate stopped; its changes are checked again"
+		rec.End(record.Error, detail)
 	case err == nil:
-		rec.End(record.Pass, note)
-	case fault.IsChange(err):
-		rec.End(record.Fail, note)
+		rec.End(record.Pass, detail)
 	default:
-		rec.End(record.Error, note)
+		detail.Reason = why(rec, err)
+		verdict := record.Error
+		if fault.IsChange(err) {
+			verdict = record.Fail
+		}
+		rec.End(verdict, detail)
+		check, _ := rec.Failure()
+		if check == "" {
+			check = "check"
+		}
+		rn.failure = failure{check: check, reason: detail.Reason}
 	}
 	return err
 }
@@ -124,7 +139,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 	image, err := imageOf(decl)
 	if err != nil || image != "" {
 		// A ref is the image as it is; the repo's own dev image is the system's step, in its slice (System.Image).
-		rec.Step(record.Image).End(err, "")
+		rec.Step(record.Image).End(err)
 	}
 	if err != nil {
 		return refuse(fault.Change(err))
@@ -217,26 +232,33 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		return refuse(fault.Change(errors.New("scripts/check.sh is missing, or not executable")))
 	}
 	step := rec.Step(record.Check)
-	steps := &stepWriter{out: out, rec: rec}
-	code, err := s.Run(ctx, append([]string{"scripts/check.sh"}, args...), nil, nil, steps, out)
+	// what the check printed, as its failure's reason: the end of it, and each crate-step: line's own lines
+	said := &lastLines{}
+	steps := &stepWriter{out: out, rec: rec, tail: said}
+	code, err := s.Run(ctx, append([]string{"scripts/check.sh"}, args...), nil, nil, steps, io.MultiWriter(out, said))
 	steps.flush()
+	said.flush()
 	switch {
 	case ctx.Err() != nil:
-		step.End(ctx.Err(), "stopped")
+		step.EndWith(ctx.Err(), "stopped")
 		return stopped()
 	case err != nil:
-		step.End(err, "")
+		step.End(err)
 		return refuse(err)
 	case code >= 125 && code <= 127:
 		// podman exec keeps 125 to 127 for its own failures: check.sh is there and executable (above)
 		err := fmt.Errorf("podman exec exited %d: podman could not run scripts/check.sh", code)
-		step.End(err, "")
+		step.End(err)
 		return refuse(err)
 	case code != 0:
-		step.End(fmt.Errorf("exit %d", code), "")
+		reason := said.whole()
+		if reason == "" {
+			reason = fmt.Sprintf("scripts/check.sh exited %d and printed nothing", code)
+		}
+		step.EndWith(fmt.Errorf("scripts/check.sh exited %d", code), reason)
 		return fault.Change(fmt.Errorf("scripts/check.sh exited %d", code))
 	}
-	step.End(nil, "")
+	step.End(nil)
 	// A passed check keeps the image of each app it built that ships, by the hash of the app's inputs, until a green main
 	// holds them and it is published (ship.go).
 	if kind == system.Check {
@@ -272,9 +294,10 @@ var stepLine = regexp.MustCompile(`^crate-step:\s+(\S+)\s+([0-9]+(?:\.[0-9]+)?)\
 // stepWriter forwards a check's stdout to out as it comes, and puts each crate-step: line on the run's record
 // (record.Run.Append) as a step of its own, so a check's sub-steps reach log.jsonl and the journal.
 type stepWriter struct {
-	out io.Writer
-	rec *record.Run
-	buf []byte
+	out  io.Writer
+	rec  *record.Run
+	tail *lastLines // what the check printed; its lines before a crate-step: line are that step's reason when it fails. Nil for none
+	buf  []byte
 }
 
 func (w *stepWriter) Write(p []byte) (int, error) {
@@ -300,15 +323,30 @@ func (w *stepWriter) flush() {
 
 // step records one line of the check's output when it is a crate-step: line, and ignores it otherwise.
 func (w *stepWriter) step(line string) {
-	m := stepLine.FindStringSubmatch(strings.TrimSuffix(line, "\r"))
+	line = strings.TrimSuffix(line, "\r")
+	m := stepLine.FindStringSubmatch(line)
+	var seconds float64
+	if m != nil {
+		var err error
+		if seconds, err = strconv.ParseFloat(m[2], 64); err != nil {
+			m = nil
+		}
+	}
 	if m == nil {
+		if w.tail != nil {
+			w.tail.addLine(line)
+		}
 		return
 	}
-	seconds, err := strconv.ParseFloat(m[2], 64)
-	if err != nil {
-		return
+	reason := ""
+	if w.tail != nil {
+		reason = w.tail.stepped()
 	}
-	w.rec.Append(m[1], time.Duration(seconds*float64(time.Second)), m[3], m[4])
+	if m[3] != record.Pass {
+		// the end of what the step printed, else its own words
+		reason = first(reason, m[4], "the step printed nothing")
+	}
+	w.rec.Append(m[1], time.Duration(seconds*float64(time.Second)), m[3], reason)
 }
 
 // imageOf is the image the check runs in: an image ref as it is, or "" for "dev", the repo's own dev image, which the

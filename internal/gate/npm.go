@@ -59,11 +59,11 @@ func (r *Repo) packNpm(ctx context.Context, s *system.System, dir string, decl d
 		version := strings.TrimPrefix(tag, tagPrefix(pkg))
 		fmt.Fprintf(out, "crate: packing %s %s\n", pkg, version)
 		if err := r.pack(ctx, s, dir, pkg, version, kept, out); err != nil {
-			step.End(err, tag)
+			step.End(err)
 			fmt.Fprintf(out, "crate: the package %s did not pack: %v\n", pkg, err)
 			return err
 		}
-		step.End(nil, tag)
+		step.End(nil)
 	}
 	return nil
 }
@@ -193,11 +193,11 @@ var errNotOnGitHub = errors.New("the tag is not on GitHub yet")
 // attach puts the kept tarball of job's version on the tag's GitHub release and publishes the release, which starts
 // the repo's workflow that publishes it to npm. A version with no kept tarball is handled with nothing attached.
 func (r *Repo) attach(job npmJob, out io.Writer) error {
-	rec := r.begin("release", "", job.commit, nil)
+	rec := r.begin(record.LayerRelease, "", job.commit, nil)
 	step := rec.Step(record.Attach)
 	fail := func(err error) error {
-		step.End(err, job.tag)
-		rec.End(record.Fail, job.tag+": "+err.Error())
+		step.End(err)
+		rec.End(record.Fail, record.Detail{Version: job.tag, FailedCheck: record.Attach, Reason: job.tag + ": " + err.Error() + "; the next start tries again"})
 		fmt.Fprintf(out, "crate: %s: %v; the next start tries again\n", job.tag, err)
 		return ErrRefused
 	}
@@ -208,8 +208,8 @@ func (r *Repo) attach(job npmJob, out io.Writer) error {
 		if err := r.appendState("npm", "released", job.tag); err != nil {
 			return fail(err)
 		}
-		step.End(errors.New(why), job.tag)
-		rec.End(record.Fail, job.tag+": "+why)
+		step.End(errors.New(why))
+		rec.End(record.Fail, record.Detail{Version: job.tag, FailedCheck: record.Attach, Reason: job.tag + " has " + why})
 		fmt.Fprintf(out, "crate: %s has %s\n", job.tag, why)
 		return nil
 	}
@@ -240,8 +240,8 @@ func (r *Repo) attach(job npmJob, out io.Writer) error {
 	if err := r.appendState("npm", "released", job.tag); err != nil {
 		return fail(err)
 	}
-	step.End(nil, job.tag+" "+name)
-	rec.End(record.Pass, page)
+	step.End(nil)
+	rec.End(record.Pass, record.Detail{Version: job.tag, Ref: page})
 	fmt.Fprintf(out, "crate: %s is on the release of %s (%s); its workflow publishes it to npm\n", name, job.tag, page)
 	// this version's tarballs: the one attached, and any of a run the queue split or refused
 	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(kept), "*-"+job.tag))

@@ -391,17 +391,17 @@ func TestUpRecordsItsRun(t *testing.T) {
 	runs := map[string][]string{}
 	var order []string
 	for _, l := range lines(string(data)) {
-		var line struct{ Run, Kind, Repo, System, Commit, Step, Result, Note string }
+		var line struct{ Run, Layer, Event, Source, Repo, System, Commit, Step, Verdict string }
 		if err := json.Unmarshal([]byte(l), &line); err != nil {
 			t.Fatalf("not a JSON line: %q", l)
 		}
-		if line.Kind != "work" || line.System != w.name || line.Repo == "" || len(line.Commit) != 40 {
+		if line.Layer != "work" || line.Source != "crate" || line.System != w.name || line.Repo == "" || len(line.Commit) != 40 {
 			t.Errorf("a line lost the run's fields: %q", l)
 		}
 		if _, seen := runs[line.Run]; !seen {
 			order = append(order, line.Run)
 		}
-		runs[line.Run] = append(runs[line.Run], line.Step+":"+line.Result)
+		runs[line.Run] = append(runs[line.Run], line.Step+":"+line.Verdict)
 	}
 	if len(order) != 2 {
 		t.Fatalf("expected two runs, got %d:\n%s", len(order), data)

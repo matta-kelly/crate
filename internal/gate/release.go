@@ -114,7 +114,9 @@ func (r *Repo) Release(commit string, out io.Writer) {
 		if err != nil {
 			fmt.Fprintf(out, "crate: %s has no %s<version> tag to count from; set its first version on the server: %s\n",
 				pkg, tagPrefix(pkg), r.FirstVersionCommand(tagPrefix(pkg)+"<version>"))
-			r.begin("release", "", main, nil).End(record.Fail, pkg+": no tag to count from")
+			r.begin(record.LayerRelease, "", main, nil).End(record.Fail, record.Detail{App: r.packageApp(pkg), FailedCheck: "tag",
+				Reason: fmt.Sprintf("%s has no %s<version> tag to count from; set its first version on the server: %s",
+					pkg, tagPrefix(pkg), r.FirstVersionCommand(tagPrefix(pkg)+"<version>"))})
 			continue
 		}
 		if version == "" {
@@ -125,7 +127,7 @@ func (r *Repo) Release(commit string, out io.Writer) {
 			continue
 		}
 		fmt.Fprintf(out, "crate: %s is %s, after %s\n", pkg, version, last)
-		r.begin("release", "", main, nil).End(record.Pass, version)
+		r.begin(record.LayerRelease, "", main, nil).End(record.Pass, record.Detail{App: r.packageApp(pkg), Version: version})
 	}
 	if len(decl.Artifacts) > 0 {
 		if err := r.StartArtifacts(); err != nil {
@@ -138,7 +140,8 @@ func (r *Repo) Release(commit string, out io.Writer) {
 	for _, pkg := range packages {
 		prefix := tagPrefix(pkg)
 		if err := r.copyTags(prefix); err != nil {
-			r.begin("release", "", main, nil).End(record.Fail, "the copy of the "+prefix+" tags to github: "+err.Error())
+			r.begin(record.LayerRelease, "", main, nil).End(record.Fail, record.Detail{App: r.packageApp(pkg), FailedCheck: "copy tags",
+				Reason: "the copy of the " + prefix + " tags to github failed: " + err.Error() + "; the next green main copies again"})
 			fmt.Fprintln(out, "crate: the copy of the version tags to github failed; the next green main copies again")
 		}
 	}
@@ -177,6 +180,14 @@ func (r *Repo) copyTags(prefix string) error {
 		}
 	}
 	return nil
+}
+
+// packageApp is the name a package's versions carry on the record: the repo's for the package at ".", else its folder.
+func (r *Repo) packageApp(pkg string) string {
+	if pkg == "." {
+		return r.Name()
+	}
+	return pkg
 }
 
 // tagPrefix is what a package's version tags start with: v for the package at ".", <folder>-v for one in a folder.

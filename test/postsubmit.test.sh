@@ -37,6 +37,12 @@ CHECK
 
 # has: some line of the repo's record holds to the jq condition.
 has() { jq -s -e "any(.[]; $1)" "$tmp/repo.git/crate/log.jsonl" >/dev/null 2>&1; }
+# log_of <commit>: the output file of the postsubmit run on the commit
+log_of() {
+  local id
+  id=$(jq -r --arg c "$1" 'select(.layer == "postsubmit" and .commit == $c and .step == "total") | .run' "$tmp/repo.git/crate/log.jsonl" | tail -1)
+  echo "$tmp/repo.git/crate/output/postsubmit-$id.log"
+}
 record() { cat "$tmp/repo.git/crate/log.jsonl" 2>/dev/null; }
 
 # a green land: postsubmit passes, main stays, and only then is it copied to github and released
@@ -61,12 +67,12 @@ if [ "$github_during" = "$github_before" ] && [ "$(main_of "$tmp/github.git")" =
   ok "github gets main only once postsubmit passes"
 else not_ok "github gets main only once postsubmit passes" "before=$github_before during=$github_during after=$(main_of "$tmp/github.git") head=$head"; fi
 if [ "$(main_of "$tmp/repo.git")" = "$head" ] &&
-  has ".kind == \"postsubmit\" and .commit == \"$head\" and .step == \"total\" and .result == \"pass\""; then
+  has ".layer == \"postsubmit\" and .commit == \"$head\" and .step == \"total\" and .verdict == \"pass\""; then
   ok "a green postsubmit leaves main as it is"
 else not_ok "a green postsubmit leaves main as it is" "$(record)"; fi
-if has ".kind == \"postsubmit\" and .commit == \"$head\" and .step == \"check\" and .seconds >= 0" &&
-  has ".kind == \"release\" and .commit == \"$head\" and .note == \"v0.1.1\"" &&
-  grep -q "^crate: .*; total [0-9]*s, pass$" "$tmp/repo.git/crate/postsubmit/${head:0:12}.log"; then
+if has ".layer == \"postsubmit\" and .commit == \"$head\" and .step == \"check\" and .duration_s >= 0" &&
+  has ".layer == \"release\" and .commit == \"$head\" and .version == \"v0.1.1\"" &&
+  grep -q "^crate: .*; total [0-9]*s, pass$" "$(log_of "$head")"; then
   ok "postsubmit and its release are runs on the record, with the summary in its log"
 else not_ok "postsubmit and its release are runs on the record, with the summary in its log" "$(record)"; fi
 if [ "$(git -C "$tmp/repo.git" rev-parse -q --verify 'v0.1.1^{commit}')" = "$(git rev-parse HEAD)" ] &&
@@ -86,13 +92,18 @@ if [ "$now" != "$red" ] && [ "$(git -C "$tmp/repo.git" rev-parse "$now^")" = "$r
   [ "$(git -C "$tmp/repo.git" rev-parse "$now^{tree}")" = "$(git rev-parse "$good^{tree}")" ]; then
   ok "a red postsubmit reverts the land on main, as a new commit"
 else not_ok "a red postsubmit reverts the land on main, as a new commit" "$(record)"; fi
-if has ".kind == \"postsubmit\" and .commit == \"$red\" and .step == \"revert\" and .result == \"pass\"" &&
-  has ".kind == \"postsubmit\" and .commit == \"$red\" and .step == \"total\" and .result == \"fail\" and (.note | startswith(\"reverted through the queue by \"))"; then
+if has ".layer == \"postsubmit\" and .commit == \"$red\" and .step == \"revert\" and .verdict == \"pass\"" &&
+  has ".layer == \"postsubmit\" and .commit == \"$red\" and .step == \"total\" and .verdict == \"fail\" and (.reason | contains(\"reverted through the queue by \"))"; then
   ok "a red postsubmit's record holds its revert"
 else not_ok "a red postsubmit's record holds its revert" "$(record)"; fi
+logref=$(jq -r --arg c "$red" 'select(.layer == "postsubmit" and .commit == $c and .step == "total") | .log_ref' "$tmp/repo.git/crate/log.jsonl")
+if has ".layer == \"postsubmit\" and .commit == \"$red\" and .step == \"total\" and .failed_check == \"check\" and (.reason | contains(\"slow failed at: slow\")) and (.log_ref | test(\"^[^:]+:/\"))" &&
+  grep -q "slow failed at: slow" "${logref#*:}"; then
+  ok "a red postsubmit's total says what failed, why from the output, and where the whole output is"
+else not_ok "a red postsubmit's total says what failed, why from the output, and where the whole output is" "$(record)"; fi
 msg=$(git -C "$tmp/repo.git" log -1 --format=%B "$now")
 if grep -q "^revert: 1 commits, red in postsubmit" <<<"$msg" && grep -q "slow failed at: slow" <<<"$msg" &&
-  grep -q "slow failed at: slow" "$tmp/repo.git/crate/postsubmit/${red:0:12}.log"; then
+  grep -q "slow failed at: slow" "$(log_of "$red")"; then
   ok "the failure is kept, in the revert's message and in its log"
 else not_ok "the failure is kept, in the revert's message and in its log" "$msg"; fi
 if [ "$(git -C "$tmp/repo.git" tag --sort=v:refname | tr '\n' ' ')" = "v0.1.0 v0.1.1 " ]; then
@@ -102,7 +113,7 @@ if [ "$github_during" = "$good" ] && [ "$(main_of "$tmp/github.git")" = "$now" ]
   ok "github keeps the last green main while a red one is on the server, and gets the revert's"
 else not_ok "github keeps the last green main while a red one is on the server, and gets the revert's" "during=$github_during after=$(main_of "$tmp/github.git") good=$good revert=$now"; fi
 if [ "$(cat "$tmp/repo.git/crate/postsubmit/green")" = "$now" ] &&
-  has ".kind == \"postsubmit\" and .commit == \"$now\" and .step == \"total\" and (.note | startswith(\"the tree of green\"))"; then
+  has ".layer == \"postsubmit\" and .commit == \"$now\" and .step == \"total\""; then
   ok "the revert itself passes postsubmit with no run: its tree is green's"
 else not_ok "the revert itself passes postsubmit with no run: its tree is green's" "$(record)"; fi
 

@@ -189,9 +189,9 @@ func (s *System) app(ctx context.Context, folders []string, sh shaped, routerEnv
 	if s.built() && len(r.Ports) == 0 {
 		return Render{}, fault.Change(fmt.Errorf("app: [[apps]] %s: the app's container in %s has no ports: a built app must say the port it serves", a.Name, DefinitionFile))
 	}
-	step := s.spec.Record.Step(record.App)
+	step := s.spec.Record.Step(record.App).For(a.Name)
 	err = s.playApp(ctx, a.Name, r, dev != nil)
-	step.End(err, a.Name)
+	step.End(err)
 	return r, err
 }
 
@@ -231,8 +231,8 @@ func (s *System) playApp(ctx context.Context, app string, r Render, dev bool) er
 
 // build makes the app's image from its Containerfile, in placement, within limit.Build.
 func (s *System) build(ctx context.Context, a declaration.App, placement machine.Placement) (err error) {
-	step := s.spec.Record.Step(record.Build)
-	defer func() { step.End(err, a.Name) }()
+	step := s.spec.Record.Step(record.Build).For(a.Name)
+	defer func() { step.End(err) }()
 	build := []string{"build", "-f", filepath.Join(s.spec.Checkout, a.Containerfile()), "-t", s.appPod(a.Name)}
 	// podman build keeps the base image's annotations and labels (podman 5.4 has no flag to drop them), so ours are set
 	// by name and take their place: the three annotations on the manifest, and the source label beside them.

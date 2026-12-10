@@ -45,12 +45,12 @@ func up(args []string) error {
 	if *attempt {
 		kind = system.Attempt
 	}
-	rec := record.Start(record.Person(), os.Stderr, record.Line{Kind: kind, Repo: w.repo, System: w.name, Commit: w.head()})
+	rec := record.Start(record.Person(), os.Stderr, record.Line{Layer: kind, Repo: w.repo, System: w.name, Commit: w.head()})
 	err = upRecorded(w.system(kind, os.Stderr, rec, pass))
 	if err != nil {
-		rec.End(record.Fail, err.Error())
+		rec.End(record.Fail, record.Detail{Reason: err.Error()})
 	} else {
-		rec.End(record.Pass, "")
+		rec.End(record.Pass, record.Detail{})
 	}
 	return err
 }

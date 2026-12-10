@@ -4,19 +4,22 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/matta-kelly/crate/internal/record"
 )
 
 // A check reports its own sub-steps as crate-step: lines on its output: each becomes a line of the run's record,
-// with its name, seconds, result and note, and any other line is left alone.
+// with its name, seconds, verdict and, for a failure, its reason, and any other line is left alone.
 func TestAChecksCrateStepLinesAreRecorded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "crate", "log.jsonl")
 	var out bytes.Buffer
-	rec := record.Start(path, nil, record.Line{Kind: "check", Repo: "que-pasa", System: "crate-que-pasa-check"})
+	rec := record.Start(path, nil, record.Line{Layer: record.LayerCheck, Repo: "que-pasa", System: "crate-que-pasa-check"})
 	w := &stepWriter{out: &out, rec: rec}
 
 	// the lines arrive split across writes, as a command's output does
@@ -43,15 +46,15 @@ func TestAChecksCrateStepLinesAreRecorded(t *testing.T) {
 		t.Fatalf("recorded %d lines, want 3: %+v", len(lines), lines)
 	}
 	wantSteps := []record.Line{
-		{Step: "build", Seconds: 12.5, Result: record.Pass, Note: "compiled in 12s"},
-		{Step: "test", Seconds: 3.2, Result: record.Fail, Note: "one test failed"},
-		{Step: "setup", Seconds: 0, Result: record.Error},
+		{Step: "build", DurationS: 12.5, Verdict: record.Pass},
+		{Step: "test", DurationS: 3.2, Verdict: record.Fail, Reason: "one test failed"},
+		{Step: "setup", DurationS: 0, Verdict: record.Error, Reason: "the step printed nothing"},
 	}
 	for i, l := range lines {
-		if l.Step != wantSteps[i].Step || l.Seconds != wantSteps[i].Seconds || l.Result != wantSteps[i].Result || l.Note != wantSteps[i].Note {
+		if l.Step != wantSteps[i].Step || l.DurationS != wantSteps[i].DurationS || l.Verdict != wantSteps[i].Verdict || l.Reason != wantSteps[i].Reason {
 			t.Errorf("line %d = %+v, want %+v", i, l, wantSteps[i])
 		}
-		if l.Run == "" || l.Kind != "check" || l.Repo != "que-pasa" || l.System != "crate-que-pasa-check" || l.At == "" {
+		if l.Run == "" || l.Layer != "check" || l.Repo != "que-pasa" || l.System != "crate-que-pasa-check" || l.Ts == "" {
 			t.Errorf("line %d lost the run's fields: %+v", i, l)
 		}
 	}
@@ -61,13 +64,13 @@ func TestAChecksCrateStepLinesAreRecorded(t *testing.T) {
 func TestAChecksLastCrateStepLineWithoutANewlineIsRecorded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "crate", "log.jsonl")
 	var out bytes.Buffer
-	w := &stepWriter{out: &out, rec: record.Start(path, nil, record.Line{Kind: "check"})}
+	w := &stepWriter{out: &out, rec: record.Start(path, nil, record.Line{Layer: record.LayerCheck})}
 	if _, err := w.Write([]byte("crate-step: lint 1 fail")); err != nil {
 		t.Fatal(err)
 	}
 	w.flush()
 	lines := recordedSteps(t, path)
-	if len(lines) != 1 || lines[0].Step != "lint" || lines[0].Result != record.Fail {
+	if len(lines) != 1 || lines[0].Step != "lint" || lines[0].Verdict != record.Fail {
 		t.Fatalf("lines = %+v", lines)
 	}
 }
@@ -93,4 +96,51 @@ func recordedSteps(t *testing.T, path string) []record.Line {
 		t.Fatal(err)
 	}
 	return lines
+}
+
+// A check that prints what broke, then a crate-step: line that says the step failed: the step's reason is its own
+// output, never a stack trace, and the run's total names the test step, not the crate step that ran it.
+func TestAFailedTestStepsReasonIsItsOwnOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.jsonl")
+	rec := record.Start(path, nil, record.Line{Layer: record.LayerCheck, Repo: "dazoo"})
+	said := &lastLines{}
+	w := &stepWriter{out: io.Discard, rec: rec, tail: said}
+	script := "validate: seal\n" +
+		"crate-step: test:tests/a.sh 1.0 pass\n" +
+		"seal: the key did not seal\n" +
+		"  at seal (/app/seal.js:12:3)\n" +
+		"    at main (/app/main.js:4:1)\n" +
+		"expected 3, got 4\n" +
+		"crate-step: test:tests/e2e/seal.sh 2.5 fail\n" +
+		"error: Recipe `validate` failed on line 9 with exit code 1\n"
+	_, _ = w.Write([]byte(script))
+	w.flush()
+	said.flush()
+	rec.Step(record.Check).EndWith(errors.New("exit 1"), said.whole())
+	rec.End(record.Fail, record.Detail{})
+
+	lines := recordedSteps(t, path)
+	total := lines[len(lines)-1]
+	if total.FailedCheck != "test:tests/e2e/seal.sh" || total.Reason != "seal: the key did not seal | expected 3, got 4" {
+		t.Errorf("total = %q: %q", total.FailedCheck, total.Reason)
+	}
+	if got := lines[2].Reason; !strings.HasSuffix(got, "error: Recipe `validate` failed on line 9 with exit code 1") || strings.Contains(got, "at seal") {
+		t.Errorf("the check step's reason = %q, want the end of what it printed", got)
+	}
+}
+
+// A reason is the last meaningful lines, in order, at most 500 characters, and a stack trace is not one.
+func TestAReasonIsTheLastMeaningfulLines(t *testing.T) {
+	trace := []string{"goroutine 7 [running]:", "main.run()", "\t/src/main.go:40 +0x1d", "Traceback (most recent call last):", `  File "x.py", line 3`}
+	got := reasonOf(append([]string{"boom: it broke", "", "FAIL"}, trace...))
+	if got != "boom: it broke | FAIL | main.run()" {
+		t.Errorf("reason = %q", got)
+	}
+	long := strings.Repeat("x", 800)
+	if got := reasonOf([]string{"first", long}); len([]rune(got)) > record.ReasonMax {
+		t.Errorf("a reason of %d characters", len([]rune(got)))
+	}
+	if got := reasonOf([]string{"", "  "}); got != "" {
+		t.Errorf("reason of nothing = %q", got)
+	}
 }
