@@ -1,12 +1,14 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -215,7 +217,9 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		return refuse(fault.Change(errors.New("scripts/check.sh is missing, or not executable")))
 	}
 	step := rec.Step(record.Check)
-	code, err := s.Run(ctx, append([]string{"scripts/check.sh"}, args...), nil, nil, out, out)
+	steps := &stepWriter{out: out, rec: rec}
+	code, err := s.Run(ctx, append([]string{"scripts/check.sh"}, args...), nil, nil, steps, out)
+	steps.flush()
 	switch {
 	case ctx.Err() != nil:
 		step.End(ctx.Err(), "stopped")
@@ -259,6 +263,52 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		}
 	}
 	return nil
+}
+
+// stepLine is a line a check prints to report one of its own sub-steps:
+// "crate-step: <name> <seconds> <pass|fail|error>[ <note>]".
+var stepLine = regexp.MustCompile(`^crate-step:\s+(\S+)\s+([0-9]+(?:\.[0-9]+)?)\s+(pass|fail|error)(?:\s+(.*))?$`)
+
+// stepWriter forwards a check's stdout to out as it comes, and puts each crate-step: line on the run's record
+// (record.Run.Append) as a step of its own, so a check's sub-steps reach log.jsonl and the journal.
+type stepWriter struct {
+	out io.Writer
+	rec *record.Run
+	buf []byte
+}
+
+func (w *stepWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			break
+		}
+		w.step(string(w.buf[:i]))
+		w.buf = w.buf[i+1:]
+	}
+	return w.out.Write(p)
+}
+
+// flush reports a last line the check printed with no newline.
+func (w *stepWriter) flush() {
+	if len(w.buf) > 0 {
+		w.step(string(w.buf))
+		w.buf = nil
+	}
+}
+
+// step records one line of the check's output when it is a crate-step: line, and ignores it otherwise.
+func (w *stepWriter) step(line string) {
+	m := stepLine.FindStringSubmatch(strings.TrimSuffix(line, "\r"))
+	if m == nil {
+		return
+	}
+	seconds, err := strconv.ParseFloat(m[2], 64)
+	if err != nil {
+		return
+	}
+	w.rec.Append(m[1], time.Duration(seconds*float64(time.Second)), m[3], m[4])
 }
 
 // imageOf is the image the check runs in: an image ref as it is, or "" for "dev", the repo's own dev image, which the

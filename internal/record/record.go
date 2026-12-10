@@ -144,7 +144,8 @@ func (r *Run) steps() []Line {
 	return append([]Line(nil), r.done...)
 }
 
-func (r *Run) write(step string, d time.Duration, result, note string) Line {
+// line is one line of the run: its base, with the step's name, its duration, result and note.
+func (r *Run) line(step string, d time.Duration, result, note string) Line {
 	r.mu.Lock()
 	line := r.base
 	r.mu.Unlock()
@@ -153,6 +154,11 @@ func (r *Run) write(step string, d time.Duration, result, note string) Line {
 	line.Seconds = math.Round(d.Seconds()*10) / 10
 	line.Result = result
 	line.Note = firstLine(note)
+	return line
+}
+
+func (r *Run) write(step string, d time.Duration, result, note string) Line {
+	line := r.line(step, d, result, note)
 	if step != Total {
 		r.mu.Lock()
 		r.done = append(r.done, line)
@@ -160,6 +166,16 @@ func (r *Run) write(step string, d time.Duration, result, note string) Line {
 	}
 	appendLine(r.path, line)
 	return line
+}
+
+// Append writes one step of a run that the run did not start or time itself: its name, how long it took, its result
+// and note. A check reports its own sub-steps this way (a crate-step: line on its output), so they reach the run's
+// log and the journal (Journal) without joining the run's summary. A nil Run records nothing.
+func (r *Run) Append(step string, d time.Duration, result, note string) {
+	if r == nil {
+		return
+	}
+	appendLine(r.path, r.line(step, d, result, note))
 }
 
 // Append writes one line of a run that is not timed as it goes: its step, how long it took, its result and note.
