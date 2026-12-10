@@ -299,6 +299,7 @@ func TestUsageExits2(t *testing.T) {
 		{"no sub-verb", []string{"dev-image"}},
 		{"an unknown sub-verb", []string{"dev-image", "no-such-command"}},
 		{"an unknown flag", []string{"dev-image", "hash", "--no-such-flag"}},
+		{"an unknown flag for a path", []string{"images", "--no-such-flag"}},
 		{"-C after the sub-verb", []string{"dev-image", "hash", "-C", f.repo}},
 	}
 	for _, row := range rows {
@@ -314,6 +315,41 @@ func TestUsageExits2(t *testing.T) {
 				t.Errorf("stdout: expected nothing, got %q", r.out)
 			}
 		})
+	}
+}
+
+func TestHelpPrintsTheUsageAndExits0(t *testing.T) {
+	// A verb that takes a path once took -h or --help for one, and made a folder of that name.
+	f := newFx(t, "que-pasa")
+	usage := f.run(t.TempDir(), nil, "--help").out
+	listed := regexp.MustCompile(`<([a-z-]+(?:\|[a-z-]+)+)>`).FindStringSubmatch(usage)
+	if listed == nil {
+		t.Fatalf("crate --help: expected the verbs, got %q", usage)
+	}
+	names := append([]string{""}, strings.Split(listed[1], "|")...)
+	for _, name := range names {
+		for _, help := range []string{"-h", "-help", "--help"} {
+			args := []string{help}
+			if name != "" {
+				args = []string{name, help}
+			}
+			t.Run(strings.Join(args, " "), func(t *testing.T) {
+				cwd := t.TempDir()
+				r := f.run(cwd, nil, args...)
+				if r.code != 0 {
+					t.Errorf("the exit: expected 0, got %s", r)
+				}
+				if !strings.HasPrefix(r.out, "usage: crate") || !strings.Contains(r.out, name) {
+					t.Errorf("stdout: expected the usage of %q, got %q", name, r.out)
+				}
+				if r.err != "" {
+					t.Errorf("stderr: expected nothing, got %q", r.err)
+				}
+				if made, _ := os.ReadDir(cwd); len(made) > 0 {
+					t.Errorf("the folder: expected nothing made, got %v", made)
+				}
+			})
+		}
 	}
 }
 

@@ -11,6 +11,10 @@ func init() { register("logs", logsVerb) }
 const logsUsage = "crate [-C <path>] logs [<member>]"
 
 func logsVerb(args []string) error {
+	args, err := operands("logs", logsUsage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) > 1 {
 		return usagef("%s", logsUsage)
 	}

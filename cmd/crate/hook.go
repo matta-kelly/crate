@@ -30,6 +30,10 @@ const (
 // pre-receive is the queue's door; post-receive puts what came in on the queue and, unless the push asks with
 // -o crate.wait=no, prints each change's output until its verdict.
 func hookVerb(args []string) error {
+	args, err := operands("hook", hookUsage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
 		return usagef("%s", hookUsage)
 	}
@@ -75,6 +79,10 @@ func pushOption(option string) bool {
 
 // queueVerb shows a repo's queue, puts a change first, or runs the repo's worker.
 func queueVerb(args []string) error {
+	args, err := operands("queue", queueUsage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) < 1 {
 		return usagef("%s", queueUsage)
 	}
@@ -106,8 +114,13 @@ func queueVerb(args []string) error {
 // postsubmitVerb runs the repo's postsubmit on main as it stands. Green releases main; red reverts the commits since
 // the last green main, through the queue.
 func postsubmitVerb(args []string) error {
+	usage := "crate postsubmit <bare repo>"
+	args, err := operands("postsubmit", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
-		return usagef("crate postsubmit <bare repo>")
+		return usagef("%s", usage)
 	}
 	r, err := gate.Open(args[0])
 	if err != nil {
@@ -121,8 +134,13 @@ func postsubmitVerb(args []string) error {
 
 // shipVerb publishes the green main's apps: each image a check kept, and its run files beside it, then its pin line.
 func shipVerb(args []string) error {
+	usage := "crate ship <bare repo>"
+	args, err := operands("ship", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
-		return usagef("crate ship <bare repo>")
+		return usagef("%s", usage)
 	}
 	r, err := gate.Open(args[0])
 	if err != nil {
@@ -137,8 +155,13 @@ func shipVerb(args []string) error {
 // cacheVerb pushes each dev image this machine holds that is not pushed yet, and the green main's as :main
 // (gate.Cache). Its output is the run's; detached, it goes to <bare>/crate/cache/run.log.
 func cacheVerb(args []string) error {
+	usage := "crate cache <bare repo>"
+	args, err := operands("cache", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
-		return usagef("crate cache <bare repo>")
+		return usagef("%s", usage)
 	}
 	r, err := gate.Open(args[0])
 	if err != nil {
@@ -153,8 +176,13 @@ func cacheVerb(args []string) error {
 // imagesVerb publishes each declared image of the green main not yet published (gate.Images). Its output is the run's;
 // detached, it goes to <bare>/crate/images/run.log.
 func imagesVerb(args []string) error {
+	usage := "crate images <bare repo>"
+	args, err := operands("images", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
-		return usagef("crate images <bare repo>")
+		return usagef("%s", usage)
 	}
 	r, err := gate.Open(args[0])
 	if err != nil {
@@ -169,8 +197,13 @@ func imagesVerb(args []string) error {
 // artifactsVerb publishes each declared artifact of the green main not yet published (gate.Artifacts). Its output is
 // the run's; detached, it goes to <bare>/crate/artifacts/run.log.
 func artifactsVerb(args []string) error {
+	usage := "crate artifacts <bare repo>"
+	args, err := operands("artifacts", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
-		return usagef("crate artifacts <bare repo>")
+		return usagef("%s", usage)
 	}
 	r, err := gate.Open(args[0])
 	if err != nil {
@@ -185,8 +218,13 @@ func artifactsVerb(args []string) error {
 // npmVerb puts each npm version of the green main not attached yet on its GitHub release, which the repo's workflow
 // publishes (gate.Npm). Its output is the run's; detached, it goes to <bare>/crate/npm/run.log.
 func npmVerb(args []string) error {
+	usage := "crate npm <bare repo>"
+	args, err := operands("npm", usage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
-		return usagef("crate npm <bare repo>")
+		return usagef("%s", usage)
 	}
 	r, err := gate.Open(args[0])
 	if err != nil {

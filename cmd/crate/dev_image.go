@@ -4,9 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/machine"
@@ -17,14 +17,16 @@ func init() { register("dev-image", devImage) }
 const devImageUsage = "crate [-C <path>] dev-image <hash|ref|local> [--rev <commit>]"
 
 func devImage(args []string) error {
-	if len(args) == 0 {
-		return usagef("%s", devImageUsage)
+	sub := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub, args = args[0], args[1:]
 	}
-	sub := args[0]
 	flags := flag.NewFlagSet("dev-image", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
 	rev := flags.String("rev", "", "")
-	if err := flags.Parse(args[1:]); err != nil || flags.NArg() > 0 {
+	if err := parseFlags(flags, devImageUsage, args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
 		return usagef("%s", devImageUsage)
 	}
 	if !slices.Contains([]string{"hash", "ref", "local"}, sub) {

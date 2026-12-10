@@ -11,6 +11,10 @@ func init() { register("services", servicesVerb) }
 const servicesUsage = "crate [-C <path>] services"
 
 func servicesVerb(args []string) error {
+	args, err := operands("services", servicesUsage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) > 0 {
 		return usagef("%s", servicesUsage)
 	}

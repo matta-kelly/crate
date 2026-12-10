@@ -462,3 +462,14 @@ func TestAChangeThatErrsAloneLeavesWithTheVerdictError(t *testing.T) {
 	}
 	f.empty()
 }
+
+func TestOpenRefusesAPathThatIsNotABareRepo(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "core@localhost:git", "repo.git")
+	if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "is not a bare repo") {
+		t.Fatalf("Open: expected it to refuse, got %v", err)
+	}
+	if made, _ := os.ReadDir(dir); len(made) > 0 {
+		t.Errorf("the folder: expected nothing made, got %v", made)
+	}
+}

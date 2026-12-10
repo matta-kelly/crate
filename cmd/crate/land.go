@@ -22,9 +22,11 @@ const landUsage = "crate [-C <path>] land [--no-wait]"
 // and its branch. --no-wait returns once HEAD is queued. Not landed exits 1, crate's verdict line above it.
 func landVerb(args []string) error {
 	flags := flag.NewFlagSet("land", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
 	noWait := flags.Bool("no-wait", false, "")
-	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+	if err := parseFlags(flags, landUsage, args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
 		return usagef("%s", landUsage)
 	}
 	if _, err := gitOut("remote", "get-url", "server"); err != nil {

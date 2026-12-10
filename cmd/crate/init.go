@@ -28,6 +28,10 @@ const (
 
 // initVerb makes or takes a bare repo and puts crate's hooks and rules on it.
 func initVerb(args []string) error {
+	args, err := operands("init", initUsage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) < 1 || len(args) > 2 {
 		return usagef("%s", initUsage)
 	}
@@ -155,6 +159,10 @@ func initRepo(bare, github string, out io.Writer, say bool) error {
 // oldest=<seconds the oldest has waited>, so a queue that stops moving shows in the server's log. The binary's own
 // version is its install's.
 func applyVerb(args []string) error {
+	args, err := operands("apply", applyUsage, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
 		return usagef("%s", applyUsage)
 	}

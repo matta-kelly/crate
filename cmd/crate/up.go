@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/matta-kelly/crate/internal/limit"
@@ -21,11 +20,13 @@ const upUsage = "crate [-C <path>] up [--attempt] [-e <NAME>]..."
 // made again to take it. A NAME the host has not set is refused, named.
 func up(args []string) error {
 	flags := flag.NewFlagSet("up", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
 	attempt := flags.Bool("attempt", false, "")
 	var pass []string
 	flags.Func("e", "", func(name string) error { pass = append(pass, name); return nil })
-	if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
+	if err := parseFlags(flags, upUsage, args); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
 		return usagef("%s", upUsage)
 	}
 	for _, name := range pass {

@@ -19,7 +19,7 @@ through a merge queue.
                          https://<port name>--<name>-<folder>.<domain>
 ```
 
-`crate [-C <checkout>] <verb>`:
+`crate [-C <checkout>] <verb>` (`-h` or `--help`, before or after a verb, prints its usage and exits 0):
 
 - `up [--attempt] [-e NAME]...`: make it, or start what stopped. A second `up` changes nothing. An attempt runs in a
   worktree of its own, with no route. Each `-e NAME` passes this shell's `NAME` to each dev server by name, as `run -e`

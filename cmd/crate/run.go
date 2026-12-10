@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"regexp"
@@ -19,20 +20,21 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 // runVerb runs argv in the tools member, after [tools] fetch. Each -e NAME passes the host's NAME by its name alone, so a secret's value is
 // never in argv, where ps shows it. A NAME the host has not set is refused, named.
 func runVerb(args []string) error {
+	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	var env []string
-	for len(args) > 0 && args[0] == "-e" {
-		if len(args) < 2 || !envName.MatchString(args[1]) {
+	flags.Func("e", "", func(name string) error { env = append(env, name); return nil })
+	if err := parseFlags(flags, runUsage, args); err != nil {
+		return err
+	}
+	for _, name := range env {
+		if !envName.MatchString(name) {
 			return usagef("%s", runUsage)
 		}
-		if _, ok := os.LookupEnv(args[1]); !ok {
-			return fmt.Errorf("run -e %s: %s is not set here, so there is nothing to pass", args[1], args[1])
+		if _, ok := os.LookupEnv(name); !ok {
+			return fmt.Errorf("run -e %s: %s is not set here, so there is nothing to pass", name, name)
 		}
-		env = append(env, args[1])
-		args = args[2:]
 	}
-	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
-	}
+	args = flags.Args()
 	if len(args) == 0 {
 		return usagef("%s", runUsage)
 	}

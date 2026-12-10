@@ -46,6 +46,10 @@ func Open(bare string) (*Repo, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A bare repo holds HEAD at its top. Any other path is refused, so a wrong path never gets crate's state folders.
+	if _, err := os.Stat(filepath.Join(abs, "HEAD")); err != nil {
+		return nil, fmt.Errorf("%s is not a bare repo", bare)
+	}
 	r := &Repo{Bare: abs, bareEnv: os.Environ()}
 	for _, key := range []string{"GIT_DIR", "GIT_QUARANTINE_PATH", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} {
 		os.Unsetenv(key)
