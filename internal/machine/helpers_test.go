@@ -165,12 +165,6 @@ func (f *fixture) start(kind, system string, opts, command []string) (string, ma
 	return name, leaf
 }
 
-// burn is a container command with more threads than the machine has CPUs.
-func burn(threads int) []string {
-	return []string{"sh", "-c", fmt.Sprintf(
-		"i=0; while [ $i -lt %d ]; do (while :; do :; done) & i=$((i+1)); done; wait", threads)}
-}
-
 func (f *fixture) pid(name string) int {
 	f.t.Helper()
 	n, err := strconv.Atoi(f.run("podman", "inspect", "-f", "{{.State.Pid}}", name))
@@ -208,28 +202,6 @@ func readFile(t *testing.T, path string) string {
 		t.Fatalf("reading %s: %v", path, err)
 	}
 	return string(data)
-}
-
-// cpu is a container's CPU time used, in microseconds, from cpu.stat.
-func (f *fixture) cpu(name string) int64 {
-	f.t.Helper()
-	return cpuAt(f.t, f.cgroup(name))
-}
-
-func cpuAt(t *testing.T, dir string) int64 {
-	t.Helper()
-	for _, line := range strings.Split(readFile(t, filepath.Join(dir, "cpu.stat")), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == "usage_usec" {
-			n, err := strconv.ParseInt(fields[1], 10, 64)
-			if err != nil {
-				t.Fatalf("cpu.stat usage_usec %q: %v", fields[1], err)
-			}
-			return n
-		}
-	}
-	t.Fatalf("cpu.stat has no usage_usec")
-	return 0
 }
 
 func (f *fixture) running(name string) bool {

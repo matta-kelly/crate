@@ -5,7 +5,8 @@ package machine_test
 // one, on its slice (bound_test.go).
 
 import (
-	"runtime"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,21 +89,18 @@ func noLimit(value string) bool {
 	return false
 }
 
-// Four containers, one of each kind, each burning more threads than the machine has CPUs: each runs in its
-// kind's slice, and the CPU time used is work's above the check's, and the check's above the other two.
+// Four containers, one of each kind: each runs in its kind's slice, and the kernel holds that slice's cpu.weight, which
+// is what divides the CPUs among the kinds when they all want them, in the order work, check, then postsubmit and attempt.
+// The kernel's weights and the chain of cgroups to each container are read, not the CPU time the kinds got in a window:
+// that time depends on the load of the whole host, and the weights are what the kernel shares by. Each level from the
+// kind's slice down to the container has no quota (cpu.max), so a weight is the only thing that holds a kind back.
 func TestTheKindsShareTheCPUsInOrder(t *testing.T) {
 	f := newFixture(t, 4, 4, 4)
-	threads := runtime.NumCPU()*2 + 1
 	names := map[string]string{}
 	leaves := map[string]machine.Placement{}
 	for _, kind := range theFour {
-		name, leaf := f.start(kind, f.plainSystem(kind), nil, burn(threads))
+		name, leaf := f.start(kind, f.plainSystem(kind), nil, []string{"sleep", "infinity"})
 		names[kind], leaves[kind] = name, leaf
-	}
-	for _, kind := range theFour {
-		if cg := f.cgroup(names[kind]); !strings.Contains(cg, "/"+string(leaves[kind])+"/") {
-			t.Errorf("the %s container's cgroup: expected it under %q, got %q", kind, leaves[kind], cg)
-		}
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for _, kind := range theFour {
@@ -113,24 +111,40 @@ func TestTheKindsShareTheCPUsInOrder(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	}
-
-	time.Sleep(time.Second)
-	before := map[string]int64{}
-	for kind, name := range names {
-		before[kind] = f.cpu(name)
+	weights := map[string]int{}
+	for _, kind := range theFour {
+		container := f.cgroup(names[kind])
+		if !strings.Contains(container, "/"+string(leaves[kind])+"/") {
+			t.Errorf("the %s container's cgroup: expected it under %q, got %q", kind, leaves[kind], container)
+		}
+		kindSlice := f.slice + "-" + kind + ".slice"
+		at := strings.Index(container, "/"+kindSlice+"/")
+		if at < 0 {
+			t.Fatalf("the %s container's cgroup %q: expected it under its kind's slice %q", kind, container, kindSlice)
+		}
+		dir := container[:at+len("/"+kindSlice)]
+		weight, err := strconv.Atoi(strings.TrimSpace(readFile(t, dir+"/cpu.weight")))
+		if err != nil {
+			t.Fatalf("the kernel's cpu.weight of %s: %v", dir, err)
+		}
+		weights[kind] = weight
+		if want := machine.CPUWeight(kind); weight != want {
+			t.Errorf("the %s kind's slice: expected the kernel to hold crate's weight %d, got %d", kind, want, weight)
+		}
+		// no quota from the kind's slice down to the container
+		for path := container; strings.HasPrefix(path, dir); path = filepath.Dir(path) {
+			if quota, err := os.ReadFile(filepath.Join(path, "cpu.max")); err == nil && !strings.HasPrefix(strings.TrimSpace(string(quota)), "max") {
+				t.Errorf("%s: expected no CPU quota, got %q", path, quota)
+			}
+		}
 	}
-	time.Sleep(5 * time.Second)
-	used := map[string]int64{}
-	for kind, name := range names {
-		used[kind] = f.cpu(name) - before[kind]
+	if !(weights[machine.Work] > weights[machine.Check]) {
+		t.Errorf("work and check: expected work's kernel weight greater, got work %d, check %d", weights[machine.Work], weights[machine.Check])
 	}
-	if !(used[machine.Work] > used[machine.Check]) {
-		t.Errorf("work and check: expected work's CPU time greater, got work %d us, check %d us", used[machine.Work], used[machine.Check])
+	if !(weights[machine.Check] > weights[machine.Postsubmit]) {
+		t.Errorf("check and postsubmit: expected check's kernel weight greater, got check %d, postsubmit %d", weights[machine.Check], weights[machine.Postsubmit])
 	}
-	if !(used[machine.Check] > used[machine.Postsubmit]) {
-		t.Errorf("check and postsubmit: expected check's CPU time greater, got check %d us, postsubmit %d us", used[machine.Check], used[machine.Postsubmit])
-	}
-	if !(used[machine.Check] > used[machine.Attempt]) {
-		t.Errorf("check and attempt: expected check's CPU time greater, got check %d us, attempt %d us", used[machine.Check], used[machine.Attempt])
+	if !(weights[machine.Check] > weights[machine.Attempt]) {
+		t.Errorf("check and attempt: expected check's kernel weight greater, got check %d, attempt %d", weights[machine.Check], weights[machine.Attempt])
 	}
 }

@@ -48,7 +48,7 @@ func (m *ceiling) Place(kind, system string) (Placement, error) {
 	}
 	kindSlice := m.slice + "-" + kind + ".slice"
 	if err := systemd("systemctl --user set-property", "systemctl", "--user", "set-property", "--runtime",
-		kindSlice, "CPUWeight="+strconv.Itoa(cpuWeight(kind))); err != nil {
+		kindSlice, "CPUWeight="+strconv.Itoa(CPUWeight(kind))); err != nil {
 		return "", fmt.Errorf("the %s kind's slice %s: CPUWeight: %w", kind, kindSlice, err)
 	}
 	return Placement(leaf), nil
@@ -137,8 +137,8 @@ func (m *ceiling) leaf(kind, system string) string {
 	return m.slice + "-" + kind + "-" + escapeSystem(system) + ".slice"
 }
 
-// cpuWeight orders the kinds: a person's work first, a check next, postsubmit and attempts last.
-func cpuWeight(kind string) int {
+// CPUWeight orders the kinds: a person's work first, a check next, postsubmit and attempts last.
+func CPUWeight(kind string) int {
 	switch kind {
 	case Work:
 		return 400
