@@ -197,7 +197,7 @@ func (r *Repo) attach(job npmJob, out io.Writer) error {
 	step := rec.Step(record.Attach)
 	fail := func(err error) error {
 		step.End(err)
-		rec.End(record.Fail, record.Detail{Version: job.tag, FailedCheck: record.Attach, Reason: job.tag + ": " + err.Error() + "; the next start tries again"})
+		rec.End(record.VerdictOf(err), record.Detail{Version: job.tag, FailedCheck: record.Attach, Reason: job.tag + ": " + err.Error() + "; the next start tries again"})
 		fmt.Fprintf(out, "crate: %s: %v; the next start tries again\n", job.tag, err)
 		return ErrRefused
 	}
@@ -209,7 +209,7 @@ func (r *Repo) attach(job npmJob, out io.Writer) error {
 			return fail(err)
 		}
 		step.End(errors.New(why))
-		rec.End(record.Fail, record.Detail{Version: job.tag, FailedCheck: record.Attach, Reason: job.tag + " has " + why})
+		rec.End(record.Error, record.Detail{Version: job.tag, FailedCheck: record.Attach, Reason: job.tag + " has " + why})
 		fmt.Fprintf(out, "crate: %s has %s\n", job.tag, why)
 		return nil
 	}

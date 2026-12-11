@@ -3,14 +3,18 @@ package record
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/matta-kelly/crate/internal/fault"
 )
 
 // sha is a full commit sha, as every line of the record holds one.
@@ -43,7 +47,7 @@ func TestStepsAndTotalInOrder(t *testing.T) {
 	r.Step(Hold).End(nil)
 	r.Step(Image).End(nil)
 	r.Step(Build).For("shop").End(nil)
-	r.Step(Setup).End(errors.New("npm ci: exit 1\nmore"))
+	r.Step(Setup).End(fault.Change(errors.New("npm ci: exit 1\nmore")))
 	r.End(Fail, Detail{})
 	r.End(Pass, Detail{}) // a second End does nothing
 
@@ -162,5 +166,44 @@ func TestAPersonsRecordStaysOutOfTheJournal(t *testing.T) {
 	l.SetDeadline(time.Now().Add(200 * time.Millisecond))
 	if n, err := l.Read(make([]byte, 64)); err == nil {
 		t.Fatalf("a person's run sent %d bytes to the journal", n)
+	}
+}
+
+// A step that fails is a fail when the failure is the change's own, and an error for any other: crate's own machinery
+// (a podman call that timed out, a registry that did not answer) is never a verdict on the change.
+func TestAStepsVerdictSaysWhoseFaultItIs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crate", "log.jsonl")
+	var out bytes.Buffer
+	r := Start(path, &out, Line{Layer: LayerCheck, Repo: "que-pasa"})
+	r.SetCommit(sha)
+	r.Step(Image).End(errors.New("podman image exists did not finish within 30s"))
+	r.Step(Setup).End(fault.Change(errors.New("npm ci: exit 1")))
+	r.Step(Check).EndWith(fmt.Errorf("wrapped: %w", fault.Change(errors.New("scripts/check.sh exited 1"))), "the tests are red")
+	r.End(VerdictOf(errors.New("podman did not answer")), Detail{})
+
+	var got []string
+	for _, l := range read(t, path) {
+		got = append(got, l.Step+":"+l.Verdict)
+	}
+	if want := "image:error setup:fail check:fail total:error"; strings.Join(got, " ") != want {
+		t.Errorf("expected %q, got %q", want, strings.Join(got, " "))
+	}
+	if want := "crate: image 0s (error), setup 0s (fail), check 0s (fail); total 0s, error"; !strings.Contains(out.String(), want) {
+		t.Errorf("expected the summary %q, got %q", want, out.String())
+	}
+	lines := read(t, path)
+	if total := lines[len(lines)-1]; total.FailedCheck != "image" || !strings.Contains(total.Reason, "podman image exists") {
+		t.Errorf("expected the total to name the step image and the machinery, got %+v", total)
+	}
+}
+
+func TestVerdictOfIsFailOnlyForTheChangesOwn(t *testing.T) {
+	if got := VerdictOf(fault.Change(errors.New("red"))); got != Fail {
+		t.Errorf("a marked failure: expected fail, got %s", got)
+	}
+	for _, err := range []error{errors.New("registry: i/o timeout"), context.DeadlineExceeded, fmt.Errorf("wrap: %w", errors.New("x"))} {
+		if got := VerdictOf(err); got != Error {
+			t.Errorf("%v: expected error, got %s", err, got)
+		}
 	}
 }

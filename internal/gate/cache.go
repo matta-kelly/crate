@@ -46,6 +46,10 @@ func (r *Repo) cacheWork() (image string, push []string, point string, err error
 	}
 	held, err := devimage.Held(image)
 	if err != nil {
+		// crate's own machinery failed to say what this machine holds: an error of the cache, never a verdict on a change
+		rec := r.begin(record.LayerCache, "", r.greenMain(), nil)
+		rec.Step(record.Held).End(err)
+		rec.End(record.VerdictOf(err), record.Detail{Ref: image, FailedCheck: record.Held, Reason: err.Error()})
 		return image, nil, "", err
 	}
 	pushed := r.cacheState("pushed")
@@ -109,7 +113,7 @@ func (r *Repo) cacheOnce(image string, push []string, point string, out io.Write
 	authfile := ship.AuthFile()
 	fail := func(step *record.Step, err error) error {
 		step.End(err)
-		rec.End(record.Fail, record.Detail{Ref: image, Reason: err.Error()})
+		rec.End(record.VerdictOf(err), record.Detail{Ref: image, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %v; the next start tries again\n", err)
 		return ErrRefused
 	}

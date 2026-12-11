@@ -77,13 +77,13 @@ func (r *Repo) Intake(patterns []string, out io.Writer) error {
 		}
 		rec := r.begin(record.LayerIntake, "", sha, nil)
 		if _, err := r.git("update-ref", queueRef(sha), sha); err != nil {
-			rec.End(record.Fail, record.Detail{Branch: branch, FailedCheck: "queue ref", Reason: err.Error()})
+			rec.End(record.VerdictOf(err), record.Detail{Branch: branch, FailedCheck: "queue ref", Reason: err.Error()})
 			return err
 		}
 		r.report(head, status.Pending, "in crate's queue")
 		place, err := r.enter(sha, false, branch)
 		if err != nil {
-			rec.End(record.Fail, record.Detail{Branch: branch, FailedCheck: "enter", Reason: err.Error()})
+			rec.End(record.VerdictOf(err), record.Detail{Branch: branch, FailedCheck: "enter", Reason: err.Error()})
 			return err
 		}
 		rec.End(record.Pass, record.Detail{Branch: branch})

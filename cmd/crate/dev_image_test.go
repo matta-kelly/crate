@@ -188,14 +188,16 @@ func TestLocalPullsFromGhcr(t *testing.T) {
 	}
 }
 
-// Once a new dev image is on the machine, the repo's images of other hashes go, so the store keeps one per repo.
-// One a container still uses stays, and so does any other tag or another repo's image.
+// Once a new dev image is on the machine, the repo's images of other hashes that crate put there (its ledger) go, so
+// the store keeps one per repo. One a container still uses stays, and so does any other tag or another repo's image.
+// None of it is a listing of the store: the stand-in podman has none.
 func TestLocalDropsTheReposOlderImages(t *testing.T) {
 	f := newFx(t, "que-pasa")
 	older, inUse := image+":aaaaaaaaaaaaaaaa", image+":bbbbbbbbbbbbbbbb"
 	for _, tag := range []string{older, inUse, image + ":main", "ghcr.io/matta-kelly/basis-dev:cccccccccccccccc"} {
 		f.onMachine(tag)
 	}
+	f.ledger(older, inUse)
 	tag := image + ":" + goldenHash
 	f.inRegistry(tag, 4)
 	r := f.dev([]string{"IN_USE=" + inUse}, "local")
@@ -210,6 +212,9 @@ func TestLocalDropsTheReposOlderImages(t *testing.T) {
 	}
 	if strings.Contains(store, older) {
 		t.Errorf("the store: expected %s gone, got\n%s", older, store)
+	}
+	if strings.Contains(f.calls(), "podman images") {
+		t.Errorf("the calls: expected no listing of the store, got\n%s", f.calls())
 	}
 	// the image already here: nothing is fetched, and nothing is dropped
 	f.onMachine(older)

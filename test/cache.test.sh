@@ -116,7 +116,7 @@ settle
 main=$(main_of "$tmp/repo.git")
 hash=$(hash_of "$main")
 if grep -q "crate: landed" <<<"$out" && [ -z "$(digest_of "$hash")" ] &&
-  jq -e 'select(.layer == "cache" and .step == "push" and .verdict == "fail")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
+  jq -e 'select(.layer == "cache" and .step == "push" and .verdict == "error")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
   ok "with no push login, main lands, and the failed push is recorded"
 else not_ok "with no push login, main lands, and the failed push is recorded" "$out
 $(cache_log)"; fi

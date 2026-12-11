@@ -213,6 +213,18 @@ the cache: the registry holds each dev image by the hash of its inputs, so its c
 
 The cache's state lives in `<bare>/crate/cache`: `pushed` (each hash pushed), `main` (the hash `:main` is), `run.log`.
 
+The ledger: crate's own list of the dev images it made or pulled on a machine, never a copy of the store. Each dev
+image `local` puts in the store is one line of `$XDG_STATE_HOME/crate/dev-images` (`<image>:<hash>`). Each read asks
+the store about an entry and drops it when the store lost it. A missing file is an empty ledger, and a corrupt one is
+made again empty, with a `held` error line on the person's record: it never needs a hand fix, and nothing on a verdict
+depends on it (a check looks its image up by name, and pulls or builds it by hash). crate asks the store about those tags by name (`podman image exists`), and never lists it: the cache
+pushes what the ledger holds and the store has, and `local` removes the repo's other hashes by the ledger. A listing
+(`podman images`) reads every image of the store with its size, so it waits for any write to the store (a prune, an
+`image rm`, a build's commit), and a call of crate that only wanted a name waited with it, past its limit
+(`podman images did not finish within 30s`, on a machine that runs many builds). A lookup by name does not wait. A
+tag the store lost leaves the ledger when the cache next asks for it. An image of a version before the ledger is not in
+it: the nightly prune takes it.
+
 ## The merge queue
 
 A repo's main lives in a bare repo on the server, and moves only to a tree that passed its check. Only the queue moves
@@ -279,12 +291,21 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   exit, its check past `timeout`, a conflict. Anything else is an error: crate's machine failed (podman, a pull, the
   network, a slot, a tree, the cache). Only the change's own failures are marked, so a failure nobody marked is never
   blamed on a change
+  - how crate decides: `record.VerdictOf(err)`, for each step and each run, in every layer. An error is a fail only
+    when it is marked as the change's own (`fault.Change`, `fault.Own`); any other is an error, so a podman or git call
+    that times out or fails, a registry that does not answer, the cache, a slot and the machine are errors by default,
+    and a new failure of crate's own can never read as a verdict on a change. The failed step is the line's
+    `failed_check` and its reason names the machinery (`podman image exists did not finish within 30s`). A check
+    script that exits non-zero, a check past its `timeout` and a land that does not apply stay fails
+  - what crate land says: a change that is not landed because of an error says `crate land: <sha> was not checked:
+    crate could not check it, and the change is not at fault ... Land it again`; one the check rejected says `did not
+    land ... Fix it, commit, and land again`
   - an error rejects nothing and splits nothing: the run's changes stay at the front and are checked again, and each
     change's log says why it waits. A change with 3 errors of its own, on a machine that is not paused, leaves with
     `crate: not landed: error: crate could not check it 3 times (<why>); land it again`
   - the pause: the machine counts errors in a row, for all its repos (`$XDG_STATE_HOME/crate/health.json`). The 3rd
     pauses it: no run starts, the workers stop, `crate land` and `crate queue` say why. A pass sets the count back.
-    Each `crate apply` probes a paused machine (`podman info`, `podman images`, a network made and removed); when the
+    Each `crate apply` probes a paused machine (`podman info`, `podman image exists` of a name that is not there, a network made and removed); when the
     probe passes, the machine is well again and the workers start
   - postsubmit that errs neither reverts nor goes green: `crate apply` runs it again, up to 3 times
 - postsubmit: the slow sets, in a workspace of kind postsubmit, after main moves, one run at a time. Red puts a revert
@@ -548,7 +569,7 @@ format is a public interface: a change to it is a breaking change, a major versi
     `artifact` and `image` (a declared image's publish) are `published`; `mirror`, `cache` and `status` are
     `operation`, crate's own work and no hop of a change
   - `verdict`: `pass`, `fail` (the change is wrong) or `error` (crate could not judge it: its machine failed, or it
-    stopped the run itself)
+    stopped the run itself); see "whose fault" for how crate decides
   - `commit`: for an `intake` and a `land`, the pushed sha; for a `check`, the candidate main's sha, and `changes` the
     pushed shas it holds; for a `postsubmit`, a `release` and the publishes, main's sha. A land that passed has
     `landed`, main's sha its commit became
@@ -585,6 +606,8 @@ format is a public interface: a change to it is a breaking change, a major versi
   - `push`, `run files`: an app's image, and its run files beside it (a release of an app with `publish`); a dev
     image the cache pushed by its hash
   - `point`: the cache's push of the green main's dev image as `:main`
+  - `held`: the cache's ask of this machine's store for the dev images it holds (by the ledger); a line only when it
+    errs
   - `attach`: an npm version's tarball put on its tag's GitHub release, which is then published
   - `total`: the run, its verdict the run's; a land's runs from entering the queue to its verdict
 - the summary: one line at the end of a run, in its output (the push, postsubmit's log, `up`'s stderr):

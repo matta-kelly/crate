@@ -192,7 +192,7 @@ func (r *Repo) publishArtifact(job artifactJob, out io.Writer) error {
 	rec := r.begin(record.LayerArtifact, "", job.commit, nil)
 	fail := func(step *record.Step, err error) error {
 		step.End(err)
-		rec.End(record.Fail, record.Detail{App: path.Base(job.a.Publish), Version: job.version, Reason: err.Error()})
+		rec.End(record.VerdictOf(err), record.Detail{App: path.Base(job.a.Publish), Version: job.version, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %s: %v; the next start tries again\n", ref, err)
 		return ErrRefused
 	}

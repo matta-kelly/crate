@@ -2,7 +2,13 @@ package machine
 
 // The machine's health: errors in a row pause it at PauseAfter, and a pass sets it back.
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestErrorsInARowPauseTheMachineAndAPassResumesIt(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -35,5 +41,24 @@ func TestAPassBetweenErrorsStartsTheCountAgain(t *testing.T) {
 	_ = Passed()
 	if h, _ := Erred("x"); h.Errors != 1 || h.Paused != "" {
 		t.Errorf("expected a count of 1 after a pass, got %+v", h)
+	}
+}
+
+// The probe looks a name up in the image store and never lists it: `image exists` answers 1 for an image that is not
+// there, and that is a store that answers. A listing waits for a prune or a build, so it would call a busy machine sick.
+func TestProbeLooksUpAnImageAndNeverListsTheStore(t *testing.T) {
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	stub := "#!/bin/sh\necho \"$*\" >>" + calls + "\n[ \"$1 $2\" = \"image exists\" ] && exit 1\n[ \"$1\" = images ] && exit 99\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := Probe(context.Background()); err != nil {
+		t.Fatalf("expected a machine that answers, got %v", err)
+	}
+	data, _ := os.ReadFile(calls)
+	if !strings.Contains(string(data), "image exists") || strings.Contains(string(data), "images") {
+		t.Errorf("expected image exists and no listing, got\n%s", data)
 	}
 }

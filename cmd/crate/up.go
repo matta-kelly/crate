@@ -48,7 +48,7 @@ func up(args []string) error {
 	rec := record.Start(record.Person(), os.Stderr, record.Line{Layer: kind, Repo: w.repo, System: w.name, Commit: w.head()})
 	err = upRecorded(w.system(kind, os.Stderr, rec, pass))
 	if err != nil {
-		rec.End(record.Fail, record.Detail{Reason: err.Error()})
+		rec.End(record.VerdictOf(err), record.Detail{Reason: err.Error()})
 	} else {
 		rec.End(record.Pass, record.Detail{})
 	}

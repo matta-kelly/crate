@@ -149,12 +149,19 @@ func buildTree(ctx context.Context, root, rev string, args []string, placement m
 	return nil
 }
 
-// InStore says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no".
+// InStore says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no"; any other failure is
+// podman's, with its own message.
 func InStore(tag string) (bool, error) {
+	var errb bytes.Buffer
 	err := run(context.Background(), call{name: "podman image exists", limit: limit.Podman(), prog: "podman",
-		args: []string{"image", "exists", tag}}, io.Discard, io.Discard)
+		args: []string{"image", "exists", tag}}, io.Discard, &errb)
 	if process.ExitCode(err) == 1 {
 		return false, nil
+	}
+	if err != nil {
+		if msg := strings.TrimSpace(errb.String()); msg != "" {
+			return false, fmt.Errorf("%w: %s", err, msg)
+		}
 	}
 	return err == nil, err
 }

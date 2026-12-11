@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/matta-kelly/crate/internal/fault"
 )
 
 // Schema is the change_event contract, version 1: a JSON Schema, 2020-12.
@@ -94,16 +96,27 @@ const (
 	Push     = "push"      // an image sent to the registry: an app's, where its [[apps]] publish names, or a dev image
 	RunFiles = "run files" // its run files, stamped and pushed beside it
 	Point    = "point"     // the dev image's :main moved to the green main's
+	Held     = "held"      // the dev images this machine holds, asked of its store by name, for the cache to push
 	Total    = "total"     // the whole run; its verdict is the run's
 )
 
-// The verdicts of a step, and of a run. A run that crate could not do (its machine failed, not the change) is an
-// error, never a fail.
+// The verdicts of a step, and of a run. A fail is the change's own: it is wrong. A run that crate could not do (its
+// machine failed, not the change) is an error, never a fail.
 const (
 	Pass  = "pass"
 	Fail  = "fail"
 	Error = "error"
 )
+
+// VerdictOf is the verdict of a failure: a fail when err is marked as the change's own (internal/fault), an error for
+// any other, so crate's own machinery (a podman or git call that fails or times out, a registry that does not answer,
+// the cache, a slot, the machine) never reads as a verdict on a change.
+func VerdictOf(err error) string {
+	if fault.IsChange(err) {
+		return Fail
+	}
+	return Error
+}
 
 // ReasonMax is the most characters of a reason (the contract's maxLength).
 const ReasonMax = 500
@@ -229,7 +242,8 @@ func (s *Step) For(app string) *Step {
 	return s
 }
 
-// End writes the step's line: pass when err is nil, else fail with err as its reason.
+// End writes the step's line: pass when err is nil, else fail (the change's own failure) or error (any other) with err
+// as its reason.
 func (s *Step) End(err error) { s.EndWith(err, "") }
 
 // EndWith is End with reason as a failed step's reason, in place of err's text, when it is not "".
@@ -239,7 +253,7 @@ func (s *Step) EndWith(err error, reason string) {
 	}
 	verdict := Pass
 	if err != nil {
-		verdict = Fail
+		verdict = VerdictOf(err)
 		if reason == "" {
 			reason = err.Error()
 		}
@@ -402,8 +416,8 @@ func Summary(lines []Line) string {
 			total = text + ", " + l.Verdict
 			continue
 		}
-		if l.Verdict == Fail {
-			text += " (fail)"
+		if l.Verdict != Pass {
+			text += " (" + l.Verdict + ")"
 		} else if l.App != "" {
 			text += " (" + l.App + ")"
 		}

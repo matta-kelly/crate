@@ -216,7 +216,7 @@ func (r *Repo) CopyMain(commit string) error {
 	}
 	rec := r.begin(record.LayerMirror, "", commit, nil)
 	if _, err := r.git("push", "-q", "github", commit+":refs/heads/main"); err != nil {
-		rec.End(record.Fail, record.Detail{FailedCheck: "push", Reason: err.Error()})
+		rec.End(record.VerdictOf(err), record.Detail{FailedCheck: "push", Reason: err.Error()})
 		return err
 	}
 	rec.End(record.Pass, record.Detail{})

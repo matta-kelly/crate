@@ -43,6 +43,7 @@ func landVerb(args []string) error {
 		return errors.New("HEAD has nothing that server/main lacks")
 	}
 	ref := "refs/queue/" + sha
+	var said strings.Builder // what the server printed: its verdict line says whose fault a change that did not land is
 	switch {
 	case queued(ref):
 		fmt.Printf("crate land: %s is in the queue already\n", sha[:7])
@@ -60,13 +61,13 @@ func landVerb(args []string) error {
 		fmt.Printf("crate land: %s is queued; it lands when its check passes\n", sha[:7])
 		return nil
 	default:
-		if err := gitRun(os.Stderr, "push", "--no-verify", "server", "HEAD:"+ref); err != nil {
+		if err := gitRun(io.MultiWriter(os.Stderr, &said), "push", "--no-verify", "server", "HEAD:"+ref); err != nil {
 			return fmt.Errorf("the server refused %s; its reason is above", sha[:7])
 		}
 	}
 	// The verdict is the server's: refs/landed/<sha>, at the main commit the change landed as.
 	if gitRun(io.Discard, "ls-remote", "--exit-code", "server", "refs/landed/"+sha) != nil {
-		fmt.Fprintf(os.Stderr, "crate land: %s did not land; crate's verdict is above. Fix it, commit, and land again\n", sha[:7])
+		fmt.Fprintln(os.Stderr, notLandedText(sha, said.String()))
 		return commandExit(1)
 	}
 	if err := gitRun(io.Discard, "fetch", "-q", "server", "main"); err != nil {
@@ -80,6 +81,16 @@ func landVerb(args []string) error {
 	fastForwardMain()
 	removeLandedWorktree()
 	return nil
+}
+
+// notLandedText is what crate land says when the server kept no refs/landed/<sha>, by the server's output said: its
+// verdict line is "not landed: error: ..." when crate could not check the change (its machine failed, the change is
+// not at fault), and any other when the change is wrong.
+func notLandedText(sha, said string) string {
+	if strings.Contains(said, "crate: not landed: error: ") {
+		return fmt.Sprintf("crate land: %s was not checked: crate could not check it, and the change is not at fault (crate's verdict is above). Land it again", sha[:7])
+	}
+	return fmt.Sprintf("crate land: %s did not land; crate's verdict is above. Fix it, commit, and land again", sha[:7])
 }
 
 // removeLandedWorktree ends a linked worktree whose branch has landed: its workspace comes down, the worktree is

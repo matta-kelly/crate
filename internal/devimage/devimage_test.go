@@ -14,16 +14,20 @@ import (
 )
 
 // A stand-in podman and skopeo first on PATH. Each appends its arguments as one line to $T/calls. The registry
-// ($T/registry) and the store ($T/local) start empty, so a build is needed. A pull fails unless $PULLS is set.
+// ($T/registry) and the store ($T/local) start empty, so a build is needed. A pull fails unless $PULLS is set. A
+// listing of the store (images) fails, as crate never makes one; image exists fails with $EXISTS_ERR when it is set.
 const podmanStub = `#!/usr/bin/env bash
 echo "podman $*" >>"$T/calls"
 case $1 in
 build) tag=; while [ $# -gt 0 ]; do [ "$1" = -t ] && tag=$2; shift; done; echo "$tag" >>"$T/local" ;;
 tag) echo "$3" >>"$T/local" ;;
 push) ref=${!#}; echo "$ref sha256:$(echo "$ref" | sha256sum | cut -c1-64)" >>"$T/registry" ;;
-images) [ -z "$IMAGES_ERR" ] || { echo "$IMAGES_ERR" >&2; exit 125; }; cat "$T/local" ;;
+images) echo "crate must never list the store" >&2; exit 99 ;;
 pull) [ -n "$PULLS" ] || exit 1; echo "$2" >>"$T/local" ;;
-image) case $2 in exists) grep -qxF -- "$3" "$T/local" ;; esac ;;
+image) case $2 in
+  exists) [ -z "$EXISTS_ERR" ] || { echo "$EXISTS_ERR" >&2; exit 125; }; grep -qxF -- "$3" "$T/local" ;;
+  rm) grep -vxF -- "$3" "$T/local" >"$T/local.new"; mv "$T/local.new" "$T/local" ;;
+  esac ;;
 esac
 `
 
@@ -76,6 +80,7 @@ func given(t *testing.T) (root, calls string) {
 		must(t, os.WriteFile(filepath.Join(dir, n), nil, 0o644))
 	}
 	t.Setenv("T", dir)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state")) // the ledger of dev images is the test's own
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CRATE_MACHINE", filepath.Join(dir, "none.toml"))
 	return root, filepath.Join(dir, "calls")

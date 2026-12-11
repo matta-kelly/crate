@@ -1,9 +1,7 @@
 package devimage
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"strings"
 
@@ -26,22 +24,24 @@ func Of(o Options) (image, hash string, err error) {
 	return p.image, hash, nil
 }
 
-// Held is the hash of each of image's tags this machine's store holds.
+// Held is the hash of each of image's tags that this machine's store holds and Local put there (the ledger). It asks
+// the store about each one by name (podman image exists) and never lists it: a listing waits for any write to the
+// store, a prune or a build's commit, past its limit (ledger.go). A tag the store no longer holds leaves the ledger.
 func Held(image string) ([]string, error) {
-	var out, errb bytes.Buffer
-	if err := run(context.Background(), call{name: "podman images", limit: limit.Podman(), prog: "podman",
-		args: []string{"images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=" + image}}, &out, &errb); err != nil {
-		if msg := strings.TrimSpace(errb.String()); msg != "" {
-			return nil, fmt.Errorf("%w: %s", err, msg)
-		}
-		return nil, err
-	}
 	var hashes []string
-	for _, ref := range strings.Fields(out.String()) {
-		repo, tag, ok := cutTag(ref)
-		if ok && repo == image && hashTag.MatchString(tag) {
-			hashes = append(hashes, tag)
+	for _, hash := range noted(image) {
+		tag := image + ":" + hash
+		held, err := InStore(tag)
+		if err != nil {
+			return nil, err
 		}
+		if !held {
+			if err := forget(tag); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		hashes = append(hashes, hash)
 	}
 	return hashes, nil
 }

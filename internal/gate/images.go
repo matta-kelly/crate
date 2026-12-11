@@ -147,7 +147,7 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 	ref := img.Publish + ":" + tag
 	fail := func(step *record.Step, err error) error {
 		step.End(err)
-		rec.End(record.Fail, record.Detail{Ref: ref, Reason: err.Error()})
+		rec.End(record.VerdictOf(err), record.Detail{Ref: ref, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %s: %v; the next start tries again\n", ref, err)
 		return ErrRefused
 	}

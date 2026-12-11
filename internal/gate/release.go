@@ -114,7 +114,7 @@ func (r *Repo) Release(commit string, out io.Writer) {
 		if err != nil {
 			fmt.Fprintf(out, "crate: %s has no %s<version> tag to count from; set its first version on the server: %s\n",
 				pkg, tagPrefix(pkg), r.FirstVersionCommand(tagPrefix(pkg)+"<version>"))
-			r.begin(record.LayerRelease, "", main, nil).End(record.Fail, record.Detail{App: r.packageApp(pkg), FailedCheck: "tag",
+			r.begin(record.LayerRelease, "", main, nil).End(record.Error, record.Detail{App: r.packageApp(pkg), FailedCheck: "tag",
 				Reason: fmt.Sprintf("%s has no %s<version> tag to count from; set its first version on the server: %s",
 					pkg, tagPrefix(pkg), r.FirstVersionCommand(tagPrefix(pkg)+"<version>"))})
 			continue
@@ -140,7 +140,7 @@ func (r *Repo) Release(commit string, out io.Writer) {
 	for _, pkg := range packages {
 		prefix := tagPrefix(pkg)
 		if err := r.copyTags(prefix); err != nil {
-			r.begin(record.LayerRelease, "", main, nil).End(record.Fail, record.Detail{App: r.packageApp(pkg), FailedCheck: "copy tags",
+			r.begin(record.LayerRelease, "", main, nil).End(record.Error, record.Detail{App: r.packageApp(pkg), FailedCheck: "copy tags",
 				Reason: "the copy of the " + prefix + " tags to github failed: " + err.Error() + "; the next green main copies again"})
 			fmt.Fprintln(out, "crate: the copy of the version tags to github failed; the next green main copies again")
 		}

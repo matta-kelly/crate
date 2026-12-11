@@ -204,7 +204,7 @@ func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
 	authfile := ship.AuthFile()
 	fail := func(step *record.Step, err error) error {
 		step.End(err)
-		rec.End(record.Fail, record.Detail{App: a.Name, Version: w.tag, Reason: err.Error()})
+		rec.End(record.VerdictOf(err), record.Detail{App: a.Name, Version: w.tag, Reason: err.Error()})
 		fmt.Fprintf(out, "crate: %s is not published: %v; the next start tries again\n", image, err)
 		return err
 	}

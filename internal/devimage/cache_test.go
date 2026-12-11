@@ -33,20 +33,133 @@ func TestOfNamesTheTagLocalMakes(t *testing.T) {
 	}
 }
 
-// Held lists the hashes of the image in the store, and nothing else: no candidate, no other tag, no other image.
-func TestHeldListsTheImagesHashesAlone(t *testing.T) {
+// holds puts tags in the stand-in store, as a build or a pull does.
+func holds(t *testing.T, tags ...string) {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(os.Getenv("T"), "local"), []byte(strings.Join(tags, "\n")+"\n"), 0o644))
+}
+
+// Local notes the image it makes in the ledger, and Held gives those the store holds: by name, and never from a listing
+// of the store (the stand-in podman fails a listing). No candidate, no other tag, no other image.
+func TestHeldGivesTheImagesHashesLocalNotedAlone(t *testing.T) {
+	root, calls := given(t)
+	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
+	image, hash, err := devimage.Of(o)
+	must(t, err)
+	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, image+":"+hash, image+":0123456789abcdef", image+":"+hash+"-candidate", image+":main",
+		"ghcr.io/matta-kelly/other-dev:fedcba9876543210")
+	got, err := devimage.Held(image)
+	if err != nil || !slices.Equal(got, []string{hash}) {
+		t.Errorf("expected [%s], got %v, %v", hash, got, err)
+	}
+	if strings.Contains(read(t, calls), "podman images") {
+		t.Errorf("expected no listing of the store, got\n%s", read(t, calls))
+	}
+}
+
+// An image the store no longer holds leaves the ledger, so Held does not ask for it again.
+func TestHeldForgetsWhatTheStoreLost(t *testing.T) {
+	root, calls := given(t)
+	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
+	image, hash, err := devimage.Of(o)
+	must(t, err)
+	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
+		t.Fatal(err)
+	}
+	holds(t) // a prune took it
+	if got, err := devimage.Held(image); err != nil || len(got) != 0 {
+		t.Fatalf("expected none, got %v, %v", got, err)
+	}
+	asked := "podman image exists " + image + ":" + hash
+	before := strings.Count(read(t, calls), asked)
+	if _, err := devimage.Held(image); err != nil || strings.Count(read(t, calls), asked) != before {
+		t.Errorf("expected the forgotten hash not to be asked for again, got\n%s", read(t, calls))
+	}
+}
+
+// A ledger that is missing is an empty one, and one that is corrupt is made again empty with a line on the record: no
+// call fails, and nothing needs a hand fix.
+func TestACorruptLedgerIsMadeAgainEmptyAndSaidOnTheRecord(t *testing.T) {
+	root, _ := given(t)
+	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
+	image, _, err := devimage.Of(o)
+	must(t, err)
+	if got, err := devimage.Held(image); err != nil || len(got) != 0 {
+		t.Fatalf("a missing ledger: expected none, got %v, %v", got, err)
+	}
+	dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "dev-images"), []byte(image+":0123456789abcdef\n\x00garbage\n"), 0o644))
+	if got, err := devimage.Held(image); err != nil || len(got) != 0 {
+		t.Fatalf("a corrupt ledger: expected none and no error, got %v, %v", got, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "dev-images")); len(b) != 0 {
+		t.Errorf("expected the ledger empty, got %q", b)
+	}
+	log := read(t, filepath.Join(dir, "log.jsonl"))
+	if !strings.Contains(log, `"step":"held"`) || !strings.Contains(log, `"verdict":"error"`) || !strings.Contains(log, "made again empty") {
+		t.Errorf("expected a held error line on the record, got\n%s", log)
+	}
+	// and it works again
+	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := devimage.Held(image); err != nil || len(got) != 1 {
+		t.Errorf("expected the new image held, got %v, %v", got, err)
+	}
+}
+
+// A registry with a port keeps it: the tag is what follows the last colon.
+func TestHeldKeepsARegistrysPort(t *testing.T) {
 	_, _ = given(t)
-	image := "ghcr.io/matta-kelly/que-pasa-dev"
-	local := strings.Join([]string{
-		image + ":0123456789abcdef",
-		image + ":0123456789abcdef-candidate",
-		image + ":main",
-		"ghcr.io/matta-kelly/other-dev:fedcba9876543210",
-	}, "\n") + "\n"
-	must(t, os.WriteFile(filepath.Join(os.Getenv("T"), "local"), []byte(local), 0o644))
+	image := "localhost:5000/o/que-pasa-dev"
+	must(t, os.MkdirAll(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate"), 0o755))
+	must(t, os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images"), []byte(image+":0123456789abcdef\n"), 0o644))
+	holds(t, image+":0123456789abcdef")
 	got, err := devimage.Held(image)
 	if err != nil || !slices.Equal(got, []string{"0123456789abcdef"}) {
 		t.Errorf("expected [0123456789abcdef], got %v, %v", got, err)
+	}
+}
+
+// A store that cannot answer is an error that carries podman's own message and the call's name, so its cause is read,
+// not guessed.
+func TestHeldFailsWithPodmansMessage(t *testing.T) {
+	root, _ := given(t)
+	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
+	image, _, err := devimage.Of(o)
+	must(t, err)
+	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EXISTS_ERR", "Error: cannot open the store")
+	if _, err := devimage.Held(image); err == nil || !strings.Contains(err.Error(), "podman image exists") {
+		t.Errorf("expected an error that names podman image exists, got %v", err)
+	}
+}
+
+// A new image takes the place of the repo's older ones in the store: Local removes them by the ledger, never from a
+// listing, and the ledger then holds the new one alone.
+func TestLocalDropsTheOlderImagesByTheLedger(t *testing.T) {
+	root, calls := given(t)
+	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
+	image, hash, err := devimage.Of(o)
+	must(t, err)
+	old := image + ":0123456789abcdef"
+	must(t, os.MkdirAll(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate"), 0o755))
+	must(t, os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images"), []byte(old+"\n"), 0o644))
+	holds(t, old)
+	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read(t, calls), "podman image rm "+old+"\n") {
+		t.Errorf("expected the older image removed, got\n%s", read(t, calls))
+	}
+	if got, err := devimage.Held(image); err != nil || !slices.Equal(got, []string{hash}) {
+		t.Errorf("expected only [%s] held, got %v, %v", hash, got, err)
 	}
 }
 
@@ -74,25 +187,5 @@ func TestALocalRegistryIsPlainHTTP(t *testing.T) {
 		if strings.Contains(l, "localhost:5000") != plain {
 			t.Errorf("expected --tls-verify=false only for localhost: %q", l)
 		}
-	}
-}
-
-// A registry with a port keeps it: the tag is what follows the last colon.
-func TestHeldKeepsARegistrysPort(t *testing.T) {
-	_, _ = given(t)
-	image := "localhost:5000/o/x-dev"
-	must(t, os.WriteFile(filepath.Join(os.Getenv("T"), "local"), []byte(image+":0123456789abcdef\n"), 0o644))
-	got, err := devimage.Held(image)
-	if err != nil || !slices.Equal(got, []string{"0123456789abcdef"}) {
-		t.Errorf("expected [0123456789abcdef], got %v, %v", got, err)
-	}
-}
-
-// A store that cannot be listed is an error that carries podman's own message, so its cause is read, not guessed.
-func TestHeldFailsWithPodmansMessage(t *testing.T) {
-	_, _ = given(t)
-	t.Setenv("IMAGES_ERR", "Error: cannot open the store")
-	if _, err := devimage.Held("ghcr.io/o/x-dev"); err == nil || !strings.Contains(err.Error(), "cannot open the store") {
-		t.Errorf("expected an error with podman's message, got %v", err)
 	}
 }

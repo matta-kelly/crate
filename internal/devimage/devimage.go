@@ -100,7 +100,7 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 		return tag, "", err
 	}
 	if present {
-		return tag, Stored, nil
+		return tag, Stored, note(tag)
 	}
 	source := Pulled
 	pull := append(append([]string{"pull"}, registryFlags(tag, "")...), tag)
@@ -111,6 +111,9 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 		}
 		source = Built
 	}
+	if err = note(tag); err != nil {
+		return tag, "", err
+	}
 	p.dropOlder(hash)
 	return tag, source, nil
 }
@@ -119,20 +122,19 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 var hashTag = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // dropOlder removes from this machine's store the repo's dev images of every other hash, once a new one is here, so
-// the store keeps one per repo. An image a container still uses, a workspace's made from an older commit, stays:
-// podman refuses to remove it, and that refusal is no error.
+// the store keeps one per repo. It takes them from the ledger, never from a listing of the store (ledger.go). An image
+// a container still uses, a workspace's made from an older commit, stays: podman refuses to remove it, and that
+// refusal is no error. What the store no longer holds leaves the ledger.
 func (p *plan) dropOlder(hash string) {
-	var out bytes.Buffer
-	if err := run(p.ctx, call{name: "podman images", limit: limit.Podman(), dir: p.root, prog: "podman",
-		args: []string{"images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=" + p.image}}, &out, io.Discard); err != nil {
-		return
-	}
-	for _, ref := range strings.Fields(out.String()) {
-		repo, tag, ok := cutTag(ref)
-		if !ok || repo != p.image || tag == hash || !hashTag.MatchString(tag) {
+	for _, other := range noted(p.image) {
+		if other == hash {
 			continue
 		}
+		ref := p.image + ":" + other
 		_ = p.podman("podman image rm", limit.Podman(), io.Discard, "image", "rm", ref)
+		if held, err := p.stored(ref); err == nil && !held {
+			_ = forget(ref)
+		}
 	}
 }
 

@@ -240,8 +240,14 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 	said.flush()
 	switch {
 	case ctx.Err() != nil:
-		step.EndWith(ctx.Err(), "stopped")
-		return stopped()
+		// past its limit is the change's own, and any other stop is crate's: the step says which, as the run does
+		err := stopped()
+		reason := "stopped"
+		if fault.IsChange(err) {
+			reason = firstLine(err)
+		}
+		step.EndWith(err, reason)
+		return err
 	case err != nil:
 		step.End(err)
 		return refuse(err)
@@ -255,8 +261,9 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		if reason == "" {
 			reason = fmt.Sprintf("scripts/check.sh exited %d and printed nothing", code)
 		}
-		step.EndWith(fmt.Errorf("scripts/check.sh exited %d", code), reason)
-		return fault.Change(fmt.Errorf("scripts/check.sh exited %d", code))
+		err := fault.Change(fmt.Errorf("scripts/check.sh exited %d", code))
+		step.EndWith(err, reason)
+		return err
 	}
 	step.End(nil)
 	// A passed check keeps the image of each app it built that ships, by the hash of the app's inputs, until a green main

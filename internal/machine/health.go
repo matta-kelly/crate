@@ -30,7 +30,7 @@ type Health struct {
 	Since  time.Time `json:"since,omitzero"` // when it paused
 }
 
-func healthPath() string { return filepath.Join(stateHome(), "crate", "health.json") }
+func healthPath() string { return filepath.Join(StateHome(), "crate", "health.json") }
 
 // ReadHealth is the machine's health; none is a machine that runs.
 func ReadHealth() (Health, error) {
@@ -94,18 +94,20 @@ func changeHealth(change func(*Health)) (Health, error) {
 	return h, os.Rename(tmp, healthPath())
 }
 
-// Probe asks podman what a check needs of it, each within limit.Podman: its info, its image store, and a network
-// made and removed. nil is a machine that answers.
+// Probe asks podman what a check needs of it, each within limit.Podman: its info, its image store (a name looked up,
+// never a listing: a listing waits for a prune or a build that writes the store, and is no sign that the machine is
+// sick), and a network made and removed. nil is a machine that answers.
 func Probe(ctx context.Context) error {
 	network := "crate-probe-" + strconv.Itoa(os.Getpid())
 	calls := [][]string{
 		{"info", "--format", "{{.Host.Arch}}"},
-		{"images", "--quiet"},
+		{"image", "exists", "crate-probe"}, // exit 1 is "no such image": the store opened and answered
 		{"network", "create", network},
 		{"network", "rm", "--force", network},
 	}
 	for _, args := range calls {
-		if _, err := process.Output(ctx, process.Call{Prog: "podman", Args: args, Limit: limit.Podman()}); err != nil {
+		if _, err := process.Output(ctx, process.Call{Prog: "podman", Args: args, Limit: limit.Podman()}); err != nil &&
+			!(args[0] == "image" && process.ExitCode(err) == 1) {
 			if args[0] == "network" {
 				_, _ = process.Output(context.Background(), process.Call{Prog: "podman", Args: []string{"network", "rm", "--force", network},
 					Limit: limit.Podman()})

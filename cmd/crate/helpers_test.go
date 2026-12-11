@@ -249,6 +249,14 @@ func newFx(t *testing.T, folder string) *fx {
 	return f
 }
 
+// ledger notes tags in the machine's ledger of dev images, as an earlier `dev-image local` of each did.
+func (f *fx) ledger(tags ...string) {
+	f.t.Helper()
+	dir := filepath.Join(f.dir, "home", ".local", "state", "crate")
+	must(f.t, os.MkdirAll(dir, 0o755))
+	must(f.t, os.WriteFile(filepath.Join(dir, "dev-images"), []byte(strings.Join(tags, "\n")+"\n"), 0o644))
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -354,7 +362,7 @@ func (f *fx) run(cwd string, env []string, args ...string) result {
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
 	}
-	cmd.Env = append(filterEnv(os.Environ(), "PATH", "CRATE_MACHINE", "CRATE_SLICE", "CONTAINER_HOST", "FAIL", "HANG", "SKOPEO_ERR",
+	cmd.Env = append(filterEnv(os.Environ(), "PATH", "XDG_STATE_HOME", "CRATE_MACHINE", "CRATE_SLICE", "CONTAINER_HOST", "FAIL", "HANG", "SKOPEO_ERR",
 		"REMOTE_GUARD", "EXISTS_EXIT", "SMOKE_EXIT", "CRATE_LIMIT_SCALE", "ENGINE", "DEV_IMAGE", "DEV_IMAGE_SMOKE"), base...)
 	cmd.Env = append(cmd.Env, env...)
 	var out, errb bytes.Buffer

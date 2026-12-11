@@ -29,7 +29,7 @@ func (m *ceiling) Hold(kind, system string) (Slot, error) {
 	case Attempt:
 		count = m.cfg.Count.Attempt
 	}
-	root := filepath.Join(stateHome(), "crate", "slots")
+	root := filepath.Join(StateHome(), "crate", "slots")
 	dir := filepath.Join(root, kind)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -241,7 +241,8 @@ func lockFolder(path string, wait time.Duration) (func(), error) {
 	}
 }
 
-func stateHome() string {
+// StateHome is $XDG_STATE_HOME, or ~/.local/state when it is unset: the folder crate keeps its machine state in, under crate/.
+func StateHome() string {
 	if state := os.Getenv("XDG_STATE_HOME"); state != "" {
 		return state
 	}

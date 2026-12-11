@@ -188,7 +188,7 @@ settle
 second=$(main_of "$tmp/repo.git")
 if grep -q "crate: landed" <<<"$out" && ! grep -q ":$(tag_of "$second")\$" "$tmp/repo.git/crate/ship/published" &&
   grep -q "no push login at $XDG_CONFIG_HOME/crate/push-auth.json" "$tmp/repo.git/crate/ship/run.log" &&
-  jq -e 'select(.layer == "release" and .step == "push" and .verdict == "fail")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
+  jq -e 'select(.layer == "release" and .step == "push" and .verdict == "error")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
   ok "with no push login, main still lands, and the failed publish is recorded"
 else not_ok "with no push login, main still lands, and the failed publish is recorded" "$out
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
