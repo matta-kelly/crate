@@ -88,7 +88,7 @@ func TestEveryKindOfLineFollowsTheContract(t *testing.T) {
 		LayerArtifact:   {App: "tool", Version: "3", Ref: "ghcr.io/o/tool@sha256:" + strings.Repeat("c", 64)},
 		LayerMirror:     {},
 		LayerCache:      {Ref: "ghcr.io/o/dev"},
-		LayerImage:      {Ref: "ghcr.io/o/os:12"},
+		LayerImage:      {App: "os", Version: "12", Ref: "ghcr.io/o/os:12"},
 		LayerStatus:     {Branch: "renovate/x"},
 	}
 	for layer, detail := range passes {
@@ -265,5 +265,25 @@ func TestEachLayerHasItsEvent(t *testing.T) {
 		if events[layer] != event {
 			t.Errorf("layer %s: event %q, want %q", layer, events[layer], event)
 		}
+	}
+}
+
+// A declared image's published line names the image and its tag as app and version, as an artifact's and a release's do:
+// a deploy of it is joined to its publish by that version.
+func TestADeclaredImagesPublishNamesItsAppAndVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "crate", "log.jsonl")
+	run := Start(path, nil, Line{Layer: LayerImage, Repo: "dazoo", Commit: sha})
+	run.Step(Push).End(nil)
+	run.End(Pass, Detail{App: "zookeeper", Version: "1092", Ref: "ghcr.io/o/zookeeper:1092"})
+	got := lines(t, path)
+	var total Line
+	if err := json.Unmarshal(got[len(got)-1], &total); err != nil {
+		t.Fatal(err)
+	}
+	if total.Step != Total || total.Event != "published" || total.App != "zookeeper" || total.Version != "1092" || total.Ref != "ghcr.io/o/zookeeper:1092" {
+		t.Errorf("expected the total to name app zookeeper and version 1092, got %+v", total)
+	}
+	if err := validate(contract(t), got[len(got)-1]); err != nil {
+		t.Error(err)
 	}
 }

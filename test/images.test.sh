@@ -90,6 +90,11 @@ if [ "$facts" = $'644\ntwo\nthing' ]; then ok "the image is the commit's: modes 
 else not_ok "the image is the commit's: modes 0644 under a umask of 0002, and its own /etc/hostname" "$facts"; fi
 "$engine" image rm -f "$reg/o/thing:$first" >/dev/null 2>&1
 
+# its published line names the image and its tag, as an artifact's does, so a deploy is joined to its publish by version
+if jq -e --arg v "$first" 'select(.layer == "image" and .step == "total" and .verdict == "pass" and .app == "thing" and .version == $v)' \
+  "$tmp/repo.git/crate/log.jsonl" >/dev/null; then ok "the image's published line names its app and version"
+else not_ok "the image's published line names its app and version" "$(grep '"layer":"image"' "$tmp/repo.git/crate/log.jsonl" | tail -2)"; fi
+
 # a change elsewhere: no build, and nothing new published
 before=$(tags)
 echo b >other && git add -A && git commit -qm "fix: other" && out=$(land)

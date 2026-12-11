@@ -145,9 +145,12 @@ func (r *Repo) Images(out io.Writer) error {
 func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, out io.Writer) error {
 	rec := r.begin(record.LayerImage, "", main, nil)
 	ref := img.Publish + ":" + tag
+	detail := record.Detail{App: path.Base(img.Publish), Version: tag, Ref: ref} // as an artifact's line has them
 	fail := func(step *record.Step, err error) error {
 		step.End(err)
-		rec.End(record.VerdictOf(err), record.Detail{Ref: ref, Reason: err.Error()})
+		d := detail
+		d.Reason = err.Error()
+		rec.End(record.VerdictOf(err), d)
 		fmt.Fprintf(out, "crate: %s: %v; the next start tries again\n", ref, err)
 		return ErrRefused
 	}
@@ -211,7 +214,7 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 		return fail(step, err)
 	}
 	step.End(nil)
-	rec.End(record.Pass, record.Detail{Ref: ref})
+	rec.End(record.Pass, detail)
 	r.event(EventPublished, main)
 	fmt.Fprintf(out, "crate: published %s\n", ref)
 	return nil
