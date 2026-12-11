@@ -19,7 +19,8 @@ import (
 const assetName = "crate-linux-amd64.tar.gz"
 
 // assetFiles are the release's files: bin/crate (a static binary that says its version and commit), hooks/ (the git
-// hooks, which run that binary), VERSION and COMMIT, with no folder before them. The asset and the artifact hold the
+// hooks, which run that binary), share/change-event.schema.json (the record's contract, the file the binary embeds),
+// VERSION and COMMIT, with no folder before them. The asset and the artifact hold the
 // same files.
 func assetFiles(root string, v version, commit string) ([]ship.File, error) {
 	scratch, err := os.MkdirTemp("", "crate-build-")
@@ -47,9 +48,13 @@ func assetFiles(root string, v version, commit string) ([]ship.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	schema, err := os.ReadFile(filepath.Join(root, "internal", "record", "change-event.schema.json"))
+	if err != nil {
+		return nil, err
+	}
 	return []ship.File{{Name: "bin/crate", Data: body, Exec: true}, {Name: "hooks/pre-receive", Data: pre, Exec: true},
-		{Name: "hooks/post-receive", Data: post, Exec: true}, {Name: "VERSION", Data: []byte(v.number + "\n")},
-		{Name: "COMMIT", Data: []byte(commit + "\n")}}, nil
+		{Name: "hooks/post-receive", Data: post, Exec: true}, {Name: "share/change-event.schema.json", Data: schema},
+		{Name: "VERSION", Data: []byte(v.number + "\n")}, {Name: "COMMIT", Data: []byte(commit + "\n")}}, nil
 }
 
 // buildAsset puts the asset, the files as a tar.gz, in dist/ at the root of the repo, and gives its path.

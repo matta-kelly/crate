@@ -352,10 +352,13 @@ func TestADryRunLeavesTheAssetAndTouchesNothingOutside(t *testing.T) {
 			t.Errorf("expected every entry at the root with no folder before it, got %q", n)
 		}
 	}
-	for _, want := range []string{"bin/crate", "VERSION", "COMMIT"} {
+	for _, want := range []string{"bin/crate", "VERSION", "COMMIT", "share/change-event.schema.json"} {
 		if _, ok := files[want]; !ok {
 			t.Errorf("expected the entry %q, got %v", want, names)
 		}
+	}
+	if schema, err := os.ReadFile(filepath.Join("internal", "record", "change-event.schema.json")); err != nil || files["share/change-event.schema.json"] != string(schema) {
+		t.Errorf("share/change-event.schema.json: expected the file the binary embeds, got %q (%v)", files["share/change-event.schema.json"], err)
 	}
 	if files["VERSION"] != "2.0.0\n" {
 		t.Errorf("VERSION: expected %q, got %q", "2.0.0\n", files["VERSION"])

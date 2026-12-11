@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,18 +14,12 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// The contract: every line crate writes to its record validates against the change_event schema, version 1.
-// testdata/change-event.v1.schema.json is a copy of it. The source is dazoo's
-// nodes/immutable/zookeeper/loki/change-event.schema.json: a change to the contract is made there, and copied here
-// whole.
+// The contract: every line crate writes to its record validates against the change_event schema, version 1, which is
+// change-event.schema.json beside record.go, embedded in the binary: crate is its one source.
 
 func contract(t *testing.T) *jsonschema.Schema {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "change-event.v1.schema.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(Schema))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +33,25 @@ func contract(t *testing.T) *jsonschema.Schema {
 		t.Fatal(err)
 	}
 	return schema
+}
+
+// The embedded contract is a schema that compiles, of version 1, and takes the emitters it names.
+func TestTheEmbeddedContractNamesItsEmitters(t *testing.T) {
+	var doc struct {
+		ID         string                             `json:"$id"`
+		Properties map[string]struct{ Enum []string } `json:"properties"`
+	}
+	if err := json.Unmarshal(Schema, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.ID != "change-event/1" {
+		t.Errorf("$id = %q", doc.ID)
+	}
+	for _, want := range []string{"crate", "monkeydo", "renovate", "bootc"} {
+		if !slices.Contains(doc.Properties["source"].Enum, want) {
+			t.Errorf("source does not allow %q", want)
+		}
+	}
 }
 
 // validate says whether one JSON line, as the record holds it, follows the contract.
@@ -206,4 +220,32 @@ func mustJSON(t *testing.T, l Line) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// A member mounts a file of the embedded contract: written whole, left alone when it is the same, replaced when not.
+func TestWriteSchemaPutsTheEmbeddedContractOnTheMachine(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := WriteSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, Schema) {
+		t.Fatalf("the file: %v", err)
+	}
+	before, _ := os.Stat(path)
+	if again, err := WriteSchema(); err != nil || again != path {
+		t.Fatalf("again: %q, %v", again, err)
+	}
+	if after, _ := os.Stat(path); !os.SameFile(before, after) {
+		t.Error("the same bytes were written again")
+	}
+	if err := os.WriteFile(path, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteSchema(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, Schema) {
+		t.Error("a stale file stays")
+	}
 }

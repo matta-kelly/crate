@@ -11,6 +11,7 @@ build:
     rm -rf dist/crate && mkdir -p dist/crate/bin
     CGO_ENABLED=0 go build -o dist/crate/bin/crate ./cmd/crate
     cp -r hooks dist/crate/hooks
+    mkdir -p dist/crate/share && cp internal/record/change-event.schema.json dist/crate/share/
 
 # go vet and go test, shellcheck, then the gate's tests on real git and podman, against the built install
 check: build

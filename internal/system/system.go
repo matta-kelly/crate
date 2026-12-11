@@ -444,7 +444,8 @@ func (s *System) play(ctx context.Context, services []Service, remake bool) erro
 }
 
 // toolsSpec is the tools member's spec: the preset, the caller's mounts read-only, and its env. With [tools] fetch,
-// the system's fetched layout too, read-only at fetch.Path, which CRATE_FETCHED names.
+// the system's fetched layout too, read-only at fetch.Path, which CRATE_FETCHED names. Every tools member also reads
+// the change_event contract at record.SchemaPath, which CRATE_CHANGE_EVENT_SCHEMA names.
 func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (member.Spec, error) {
 	spec := member.Tools(member.ToolsOptions{
 		System:  s.spec.Name,
@@ -464,6 +465,13 @@ func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (memb
 		spec.Mounts = append(spec.Mounts, member.Mount{Source: dir, Target: fetch.Path, ReadOnly: true})
 		spec.Env = append(spec.Env, "CRATE_FETCHED="+fetch.Path)
 	}
+	// the change_event contract, read-only at record.SchemaPath, which CRATE_CHANGE_EVENT_SCHEMA names
+	schema, err := record.WriteSchema()
+	if err != nil {
+		return member.Spec{}, err
+	}
+	spec.Mounts = append(spec.Mounts, member.Mount{Source: schema, Target: record.SchemaPath, ReadOnly: true})
+	spec.Env = append(spec.Env, record.SchemaEnv+"="+record.SchemaPath)
 	spec.Env = append(spec.Env, s.spec.Env...)
 	return spec, nil
 }

@@ -26,6 +26,8 @@ setup() {
   cat >scripts/check.sh <<'SH'
 #!/bin/sh
 echo "base=${CHECK_BASE:-none}"
+echo "schema=$(sha256sum "$CRATE_CHANGE_EVENT_SCHEMA" | cut -d' ' -f1) at $CRATE_CHANGE_EVENT_SCHEMA"
+if (: >>"$CRATE_CHANGE_EVENT_SCHEMA") 2>/dev/null; then echo "schema=writable"; fi
 [ ! -f slow ] || sleep 3
 [ "$(cat verdict)" = pass ] || { echo "check failed at: verdict"; exit 1; }
 echo "check passed"
@@ -53,6 +55,13 @@ if [ "$(main_of "$tmp/repo.git")" = "$(git rev-parse HEAD)" ] && grep -q "base=$
 else not_ok "a green land moves main, and its verdict comes back to the push" "$out"; fi
 if [ "$(main_of "$tmp/github.git")" = "$(git rev-parse HEAD)" ]; then ok "main is copied to github"
 else not_ok "main is copied to github"; fi
+
+# the change_event contract: every check reads it, read-only, at the path CRATE_CHANGE_EVENT_SCHEMA names, and its bytes
+# are the install's share copy, which are the ones the binary embeds
+want=$(sha256sum "$root/share/change-event.schema.json" | cut -d' ' -f1)
+if grep -q "schema=$want at /run/crate/change-event.schema.json" <<<"$out" && ! grep -q "schema=writable" <<<"$out"; then
+  ok "a check reads the change_event contract, read-only, at the path its variable names, the install's own bytes"
+else not_ok "a check reads the change_event contract, read-only, at the path its variable names, the install's own bytes" "want $want: $(grep schema <<<"$out")"; fi
 
 # the record: the check is a run with each step timed, the change's land a run with its wait, and the copy a run
 if [ "$(steps check)" = "image:pass hold:pass tools:pass check:pass total:pass" ] &&

@@ -4,13 +4,16 @@
 // <bare>/crate/log.jsonl, each line also in the system journal (Journal); a person's is
 // $XDG_STATE_HOME/crate/log.jsonl. The record never fails a run: a line it cannot write is dropped.
 //
-// A line is the drivetrain's change_event, version 1. The contract is a JSON Schema that lives in dazoo, at
-// nodes/immutable/zookeeper/loki/change-event.schema.json. Line is the emitter's side of it: one vocabulary, no
-// mapping layer. testdata/change-event.v1.schema.json is the copy the tests check every kind of line against.
+// A line is the drivetrain's change_event, version 1. crate is the one source of its contract: change-event.schema.json,
+// a JSON Schema, beside this file and embedded in the binary (Schema). Line is the emitter's side of it: one vocabulary,
+// no mapping layer. The tests check every kind of line crate writes against it; a release ships it in its install
+// (share/change-event.schema.json), and crate gives it to every check and workspace it runs (SchemaPath, SchemaEnv), so
+// the other emitters' tests and the readers of the record read it from crate, and no repo keeps a copy.
 package record
 
 import (
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -21,6 +24,18 @@ import (
 	"strings"
 	"sync"
 	"time"
+)
+
+// Schema is the change_event contract, version 1: a JSON Schema, 2020-12.
+//
+//go:embed change-event.schema.json
+var Schema []byte
+
+// SchemaPath is where a check's or a workspace's tools member reads the contract, read-only, and SchemaEnv the
+// variable that names that path.
+const (
+	SchemaPath = "/run/crate/change-event.schema.json"
+	SchemaEnv  = "CRATE_CHANGE_EVENT_SCHEMA"
 )
 
 // SchemaVersion is the version of the change_event contract a line follows, and Source is the emitter's name in it.

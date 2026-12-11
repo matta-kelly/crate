@@ -511,12 +511,20 @@ release), a push of dev images (cache), a declared image's publish (image), a de
 or a commit status (status).
 
 A line is the drivetrain's `change_event`, version 1, and nothing else: the record has one vocabulary, with no mapping
-layer between crate's lines and what Loki holds. The contract is a JSON Schema in dazoo,
-`nodes/immutable/zookeeper/loki/change-event.schema.json`; the Go type is `record.Line`, the emitter's side of it.
-`internal/record/testdata/change-event.v1.schema.json` is a copy, and a test checks each kind of line crate writes
-against it. A change to the format is made in dazoo first, then copied there, and the format is a public interface: a
-change to it is a breaking change, a major version of crate.
+layer between crate's lines and what Loki holds. crate is the one source of the contract: a JSON Schema,
+`internal/record/change-event.schema.json`, embedded in the binary (`record.Schema`), and no other repo keeps a copy.
+Its `source` names every emitter of the drivetrain (`crate`, `monkeydo`, `renovate`, `bootc`); crate emits `crate`. The
+Go type is `record.Line`, the emitter's side of it, and a test checks each kind of line crate writes against it. The
+format is a public interface: a change to it is a breaking change, a major version of crate.
 
+- the contract, for everyone else
+  - the install: a release holds it at `share/change-event.schema.json`, so
+    `/usr/local/lib/crate/current/share/change-event.schema.json` is the current release's
+  - a check and a workspace: crate mounts it read-only into every tools member at `/run/crate/change-event.schema.json`,
+    and `CRATE_CHANGE_EVENT_SCHEMA` names that path. A repo's tests that emit or read the record validate against it
+    there. The file is the binary's own bytes (`$XDG_STATE_HOME/crate/change-event.schema.json`, written when they
+    differ), so a check always reads the contract of the crate that runs it. A tools member made before this was
+    mounted gets it when it is made again (`crate down`, `crate up`)
 - the files
   - the queue: `<bare>/crate/log.jsonl`, each check, land, postsubmit, mirror, release, cache, intake and status of that repo
   - a person: `$XDG_STATE_HOME/crate/log.jsonl` (`~/.local/state` when unset), each `up` of that user. It has the
