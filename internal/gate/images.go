@@ -8,6 +8,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
@@ -180,11 +181,29 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 	if err := ship.Login(authfile); err != nil {
 		return fail(step, err)
 	}
-	if err := devimage.Copy(kept, ref, authfile, out); err != nil {
+	// the image carries the commit it is published from and its tag, as the apps' images carry theirs (ship.ImageFlags)
+	created, err := r.git("log", "-1", "--format=%cI", main)
+	if err != nil {
+		return fail(step, err)
+	}
+	when, err := time.Parse(time.RFC3339, created)
+	if err != nil {
+		return fail(step, err)
+	}
+	source := ""
+	if url, err := r.git("remote", "get-url", "github"); err == nil {
+		source = ship.Source(url)
+	}
+	stamped := kept + "-stamped"
+	defer devimage.RemoveImage(stamped)
+	if err := devimage.Stamp(context.Background(), kept, stamped, ship.ImageFlags(ship.Annotations(source, main, when), tag), out); err != nil {
+		return fail(step, err)
+	}
+	if err := devimage.Copy(stamped, ref, authfile, out); err != nil {
 		return fail(step, err)
 	}
 	if img.Point != "" {
-		if err := devimage.Copy(kept, img.Publish+":"+img.Point, authfile, out); err != nil {
+		if err := devimage.Copy(stamped, img.Publish+":"+img.Point, authfile, out); err != nil {
 			return fail(step, err)
 		}
 	}

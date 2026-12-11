@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -234,18 +233,9 @@ func (s *System) build(ctx context.Context, a declaration.App, placement machine
 	step := s.spec.Record.Step(record.Build).For(a.Name)
 	defer func() { step.End(err) }()
 	build := []string{"build", "-f", filepath.Join(s.spec.Checkout, a.Containerfile()), "-t", s.appPod(a.Name)}
-	// podman build keeps the base image's annotations and labels (podman 5.4 has no flag to drop them), so ours are set
-	// by name and take their place: the three annotations on the manifest, and the source label beside them.
-	keys := make([]string, 0, len(s.spec.Annotations))
-	for key := range s.spec.Annotations {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		build = append(build, "--annotation", key+"="+s.spec.Annotations[key])
-	}
-	if source := s.spec.Annotations[ship.SourceKey]; source != "" {
-		build = append(build, "--label", ship.SourceKey+"="+source)
+	// the three annotations on the manifest, and the source label beside them (ship.ImageFlags)
+	if len(s.spec.Annotations) > 0 {
+		build = append(build, ship.ImageFlags(s.spec.Annotations, "")...)
 	}
 	if placement != "" {
 		build = append(build, "--cgroup-parent="+string(placement))

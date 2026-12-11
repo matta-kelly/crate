@@ -36,6 +36,7 @@ const (
 	LayerMediaType = ocispec.MediaTypeImageLayerGzip
 	SourceKey      = "org.opencontainers.image.source"
 	RevisionKey    = "org.opencontainers.image.revision"
+	VersionKey     = "org.opencontainers.image.version"
 	CreatedKey     = ocispec.AnnotationCreated
 )
 
@@ -48,6 +49,30 @@ func Annotations(source, revision string, created time.Time) map[string]string {
 		annotations[SourceKey] = source
 	}
 	return annotations
+}
+
+// ImageFlags are the podman build flags that stamp an image with annotations (Annotations): each on its manifest, in the
+// OCI format, and the source also as a label; and with version, when it is not "", as the label
+// org.opencontainers.image.version, which bootc shows as image.version. podman build keeps the base image's annotations
+// and labels (podman 5.4 has no flag to drop them), so ours are set by name and take their place. An app's build and a
+// declared image's publish both stamp by this.
+func ImageFlags(annotations map[string]string, version string) []string {
+	keys := make([]string, 0, len(annotations))
+	for key := range annotations {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	flags := []string{"--format", "oci"}
+	for _, key := range keys {
+		flags = append(flags, "--annotation", key+"="+annotations[key])
+	}
+	if source := annotations[SourceKey]; source != "" {
+		flags = append(flags, "--label", SourceKey+"="+source)
+	}
+	if version != "" {
+		flags = append(flags, "--label", VersionKey+"="+version)
+	}
+	return flags
 }
 
 // Tag is the tag of a main's image and run files: its build number, the count of main's first-parent commits up to

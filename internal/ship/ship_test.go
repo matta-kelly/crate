@@ -330,3 +330,19 @@ func TestAnnotationsLeaveOutAnEmptySource(t *testing.T) {
 		}
 	}
 }
+
+// An app's build and a declared image's publish stamp by one function: the OCI format, each annotation by name in order,
+// the source as a label, and a version label when there is one.
+func TestImageFlagsStampAnnotationsAndLabels(t *testing.T) {
+	created := time.Date(2026, 12, 10, 22, 0, 0, 0, time.UTC)
+	got := strings.Join(ImageFlags(Annotations("https://github.com/o/r", "abc", created), "412"), " ")
+	want := "--format oci --annotation org.opencontainers.image.created=2026-12-10T22:00:00Z " +
+		"--annotation org.opencontainers.image.revision=abc --annotation org.opencontainers.image.source=https://github.com/o/r " +
+		"--label org.opencontainers.image.source=https://github.com/o/r --label org.opencontainers.image.version=412"
+	if got != want {
+		t.Errorf("flags:\n got %s\nwant %s", got, want)
+	}
+	if got := strings.Join(ImageFlags(Annotations("", "abc", created), ""), " "); strings.Contains(got, "--label") {
+		t.Errorf("an image with no source and no version has no label: %s", got)
+	}
+}

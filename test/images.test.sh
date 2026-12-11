@@ -68,6 +68,21 @@ if grep -q "crate: landed" <<<"$out" && grep -q "building $reg/o/thing" <<<"$out
 else not_ok "a change to an image's inputs builds it in the check, and the green main publishes it as its build number and latest" \
   "tags: $(tags); want $first, and latest at it; $(cat "$tmp/repo.git/crate/images/run.log" 2>&1)"; fi
 
+# the image says which commit it is and which version, as an app's does: the full main sha as an OCI annotation on its
+# manifest (OCI format, not docker), and its tag as the label org.opencontainers.image.version in its config
+manifest=$(curl -fs -H 'Accept: application/vnd.oci.image.manifest.v1+json' -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' "http://$reg/v2/o/thing/manifests/$first")
+config=$(curl -fsL "http://$reg/v2/o/thing/blobs/$(jq -r '.config.digest' <<<"$manifest")")
+if [ "$(jq -r '.mediaType' <<<"$manifest")" = "application/vnd.oci.image.manifest.v1+json" ] &&
+  [ "$(jq -r '.annotations["org.opencontainers.image.revision"]' <<<"$manifest")" = "$(main_of "$tmp/repo.git")" ] &&
+  [ "$(jq -r '.annotations["org.opencontainers.image.created"]' <<<"$manifest")" != null ] &&
+  [ "$(jq -r '.config.Labels["org.opencontainers.image.version"]' <<<"$config")" = "$first" ]; then
+  ok "the published image carries the main's full sha as its revision annotation (OCI), and its tag as its version label"
+else not_ok "the published image carries the main's full sha as its revision annotation (OCI), and its tag as its version label" "$manifest
+$config"; fi
+# the point tag is the same image
+if [ "$(digest latest)" = "$(digest "$first")" ]; then ok "the point tag holds the stamped image too"
+else not_ok "the point tag holds the stamped image too"; fi
+
 # the image is the commit's: its files have git's modes, not the umask's, and a RUN step's /etc/hostname is kept
 "$engine" pull -q --tls-verify=false "$reg/o/thing:$first" >/dev/null
 facts=$("$engine" run --rm --no-hostname "$reg/o/thing:$first" sh -c 'stat -c %a /note; cat /note /etc/hostname')

@@ -76,6 +76,31 @@ func BuildAt(ctx context.Context, root, rev, containerfile, tag string, placemen
 	return buildTree(ctx, root, rev, []string{"-f", containerfile, "-t", tag}, placement, out)
 }
 
+// Stamp makes stamped from the image kept, in this machine's store: the same layers, with flags (ship.ImageFlags) set on
+// its manifest and config. It is what puts a commit and a version on an image that was built before either was known, as
+// a check builds it by the hash of its inputs and the green main publishes it under its tag. The Containerfile is one
+// FROM line and reaches no registry.
+func Stamp(ctx context.Context, kept, stamped string, flags []string, out io.Writer) error {
+	dir, err := os.MkdirTemp("", "crate-stamp-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	args := append([]string{"build", "--no-hostname", "--pull=never", "-t", stamped}, flags...)
+	args = append(args, "-f", "-", dir)
+	if err := run(ctx, call{name: "podman build", limit: limit.Build(), dir: dir, prog: "podman", args: args,
+		stdin: strings.NewReader("FROM " + kept + "\n")}, out, out); err != nil {
+		return fault.Own(err)
+	}
+	return nil
+}
+
+// RemoveImage takes tag out of this machine's store.
+func RemoveImage(tag string) {
+	_ = run(context.Background(), call{name: "podman image rm", limit: limit.Podman(), prog: "podman",
+		args: []string{"image", "rm", "-f", tag}}, io.Discard, io.Discard)
+}
+
 // ExportAt builds rev's tree from containerfile, a path in it, with VERSION=version as its build argument, and writes
 // the files of its last stage to dest, a folder that must not exist (podman build --output). The build's image is not
 // kept. The end of ctx stops it; a build that fails is the change's (fault.Own).
