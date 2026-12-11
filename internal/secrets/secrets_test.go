@@ -95,3 +95,24 @@ func TestAHeldValueIsMaskedUntilItsLastHolderLetsGo(t *testing.T) {
 		t.Errorf("expected it let go with the last holder, got %q", got)
 	}
 }
+
+// Only the end of a write that begins a secret waits: any other text is in the file at once, so a log that is read as it
+// is written (a failed run's last lines go into a revert's message) is whole.
+func TestAWriterHoldsNothingBackThatIsNotTheStartOfASecret(t *testing.T) {
+	given(t)
+	var out bytes.Buffer
+	w := secrets.Mask(&out)
+	_, _ = w.Write([]byte("the last lines of the failure\n"))
+	if got := out.String(); got != "the last lines of the failure\n" {
+		t.Errorf("expected all of it written at once, got %q", got)
+	}
+	_, _ = w.Write([]byte("then " + token[:6]))
+	if got := out.String(); got != "the last lines of the failure\nthen " {
+		t.Errorf("expected only the start of the token to wait, got %q", got)
+	}
+	_, _ = w.Write([]byte("zzz"))
+	must(t, w.Close())
+	if got := out.String(); got != "the last lines of the failure\nthen "+token[:6]+"zzz" {
+		t.Errorf("expected what only began a secret written once it was not one, got %q", got)
+	}
+}

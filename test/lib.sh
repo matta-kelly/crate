@@ -5,6 +5,8 @@
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own; setup's rm of $tmp/* keeps it
 export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
 export CRATE_EVENTS="$tmp/.events" # nor their events: a watcher of the real ones would start on a test's publish
+export CRATE_LOGS="$tmp.logs" # the logs' root is the suite's own too (dazoo makes /var/log/crate on a node); beside tmp, so a setup that clears tmp keeps it
+mkdir -p "$CRATE_LOGS"
 
 failed=0
 n=0
@@ -55,6 +57,6 @@ settle() {
 # sweep: what the suite's runs leave on the engine: the workers, and the kept volumes of its systems.
 sweep() {
   pkill -f "crate (queue|postsubmit|ship|cache|images|artifacts|npm) $tmp" 2>/dev/null
-  rm -rf "$tmp"
+  rm -rf "$tmp" "$tmp.logs"
   "$engine" volume ls -q | grep -E '^crate-repo-(check-[0-9]+|postsubmit)-' | xargs -r "$engine" volume rm -f >/dev/null 2>&1
 }

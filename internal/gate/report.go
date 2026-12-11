@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/matta-kelly/crate/internal/github"
-	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/status"
 )
@@ -32,7 +31,7 @@ func (r *Repo) report(e Entry, state, description string) {
 		rec.End(record.Error, record.Detail{Branch: e.Branch, FailedCheck: "post", Reason: err.Error()})
 		return
 	}
-	if logs.MkdirAll(r.state("queue")) == nil {
+	if os.MkdirAll(r.state("queue"), 0o755) == nil {
 		_ = os.WriteFile(r.shownFile(e.Sha), []byte(state+"\n"), 0o644)
 	}
 	rec.End(record.Pass, record.Detail{Branch: e.Branch})

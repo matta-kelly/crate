@@ -147,7 +147,8 @@ func MaskString(text string) string {
 }
 
 // Writer masks what is written to it before it goes on to w. A secret that falls across two writes is still found: the
-// last bytes of a write, as many as the longest secret less one, wait for the next write, and Close sends them.
+// end of a write that begins a secret waits for the next write, and Close sends it. Nothing else waits, so a log that is
+// read while it is written is whole.
 type Writer struct {
 	w    io.Writer
 	mu   sync.Mutex
@@ -166,9 +167,14 @@ func (m *Writer) Write(p []byte) (int, error) {
 	for _, v := range values {
 		data = bytes.ReplaceAll(data, []byte(v), []byte(Replacement))
 	}
-	hold := 0
-	if len(values) > 0 {
-		hold = min(len(values[0])-1, len(data))
+	hold := 0 // only the end of data that begins a secret waits for the rest of it: a log read as it is written is whole
+	for _, v := range values {
+		for k := min(len(v)-1, len(data)); k > hold; k-- {
+			if bytes.HasSuffix(data, []byte(v[:k])) {
+				hold = k
+				break
+			}
+		}
 	}
 	m.tail = append([]byte(nil), data[len(data)-hold:]...)
 	if _, err := m.w.Write(data[:len(data)-hold]); err != nil {

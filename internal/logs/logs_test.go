@@ -2,67 +2,73 @@ package logs_test
 
 import (
 	"os"
-	"os/user"
 	"path/filepath"
-	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/matta-kelly/crate/internal/logs"
 )
 
-// ownGroup is a group this account may give: its own primary group, since a test may not make a group.
-func ownGroup(t *testing.T) (name string, gid int) {
-	t.Helper()
-	u, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
-	}
-	g, err := user.LookupGroupId(u.Gid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n, _ := strconv.Atoi(g.Gid)
-	return g.Name, n
-}
-
-func modeAndGroup(t *testing.T, path string) (os.FileMode, int) {
+func mode(t *testing.T, path string) os.FileMode {
 	t.Helper()
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.Mode() & (os.ModePerm | os.ModeSetgid), int(info.Sys().(*syscall.Stat_t).Gid)
+	return info.Mode() & (os.ModePerm | os.ModeSetgid)
 }
 
-// A log folder is made 2750 and a log 0640, with the group, whatever the umask.
-func TestAFolderAndALogAreMadeWithTheLogsModeAndGroup(t *testing.T) {
-	name, gid := ownGroup(t)
-	logs.Group = name
+// A repo's folder is made 2750 and a log 0640 under the root, whatever the umask, and the root is left as it is.
+func TestARepoFolderAndALogAreMadeWithTheLogsModes(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv(logs.RootEnv, root)
 	syscall.Umask(0) // the widest umask: the modes are crate's, not the umask's
-	dir := filepath.Join(t.TempDir(), "crate", "output")
-	f, err := logs.Open(filepath.Join(dir, "check-1.log"))
+	if err := logs.Ready("dazoo"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := logs.Open(filepath.Join(logs.Dir("dazoo"), "check-1.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
-	for path, want := range map[string]os.FileMode{dir: logs.DirMode, filepath.Join(dir, "check-1.log"): logs.FileMode} {
-		if mode, g := modeAndGroup(t, path); mode != want || g != gid {
-			t.Errorf("%s: expected mode %v and group %d, got %v and %d", path, want, gid, mode, g)
-		}
+	if got := mode(t, logs.Dir("dazoo")); got != logs.DirMode {
+		t.Errorf("the repo's folder: expected %v, got %v", logs.DirMode, got)
 	}
-	if mode, _ := modeAndGroup(t, filepath.Dir(dir)); mode != logs.DirMode {
-		t.Errorf("expected the folder above made as a log folder too, got %v", mode)
+	if got := mode(t, filepath.Join(logs.Dir("dazoo"), "check-1.log")); got != logs.FileMode {
+		t.Errorf("the log: expected %v, got %v", logs.FileMode, got)
+	}
+	if got := mode(t, root); got == logs.DirMode {
+		t.Errorf("the root is dazoo's, not crate's: expected it untouched, got %v", got)
 	}
 }
 
-// A folder and its logs made before, with other modes, are taken to the logs' by Fix, and nothing else in the folder is
-// touched.
-func TestFixTakesAFolderAndItsLogsToTheLogsModeAndGroup(t *testing.T) {
-	name, gid := ownGroup(t)
-	logs.Group = name
+// A machine with no root has no logs: Ready says which folder is missing and that dazoo declares it, Open fails, and both make
+// nothing, not the root and not a folder beside it, never one in the account's home.
+func TestAMachineWithoutTheRootHasNoLogsAndSaysWhy(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	root := filepath.Join(t.TempDir(), "var-log-crate")
+	t.Setenv(logs.RootEnv, root)
+	if err := logs.Ready("dazoo"); err == nil || !strings.Contains(err.Error(), root) || !strings.Contains(err.Error(), "dazoo declares it") {
+		t.Errorf("Ready: expected an error that names %s and dazoo's declaration, got %v", root, err)
+	}
+	if f, err := logs.Open(filepath.Join(logs.Dir("dazoo"), "check-1.log")); err == nil {
+		f.Close()
+		t.Error("Open: expected an error: its folder's parent, the root, is not there")
+	}
+	if _, err := os.Stat(root); err == nil {
+		t.Error("expected the root not made")
+	}
+	if entries, _ := os.ReadDir(home); len(entries) > 0 {
+		t.Errorf("expected nothing made in the account's home, got %v", entries)
+	}
+}
+
+// Fix takes a repo's folder and its logs made before, with other modes, to the logs', and leaves other files.
+func TestFixTakesAFolderAndItsLogsToTheLogsModes(t *testing.T) {
 	dir := t.TempDir()
-	log, other := filepath.Join(dir, "a.log"), filepath.Join(dir, "queue.json")
+	log, other := filepath.Join(dir, "a.log"), filepath.Join(dir, "x.json")
 	for _, p := range []string{log, other} {
 		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
@@ -74,32 +80,16 @@ func TestFixTakesAFolderAndItsLogsToTheLogsModeAndGroup(t *testing.T) {
 	if err := logs.Fix(dir, ".log"); err != nil {
 		t.Fatal(err)
 	}
-	if mode, g := modeAndGroup(t, dir); mode != logs.DirMode || g != gid {
-		t.Errorf("the folder: expected %v and %d, got %v and %d", logs.DirMode, gid, mode, g)
+	if got := mode(t, dir); got != logs.DirMode {
+		t.Errorf("the folder: expected %v, got %v", logs.DirMode, got)
 	}
-	if mode, g := modeAndGroup(t, log); mode != logs.FileMode || g != gid {
-		t.Errorf("the log: expected %v and %d, got %v and %d", logs.FileMode, gid, mode, g)
+	if got := mode(t, log); got != logs.FileMode {
+		t.Errorf("the log: expected %v, got %v", logs.FileMode, got)
 	}
-	if mode, _ := modeAndGroup(t, other); mode != 0o644 {
-		t.Errorf("a file that is no log: expected it left at 0644, got %v", mode)
+	if got := mode(t, other); got != 0o644 {
+		t.Errorf("a file that is no log: expected it left at 0644, got %v", got)
 	}
 	if err := logs.Fix(filepath.Join(dir, "none"), ".log"); err != nil {
 		t.Errorf("a folder that is not there is nothing to mend, got %v", err)
-	}
-}
-
-// A machine with no such group yet has the modes, and no error: the group comes when it exists.
-func TestAMachineWithoutTheGroupHasTheModesAlone(t *testing.T) {
-	logs.Group = "crate-logs-that-does-not-exist"
-	dir := t.TempDir()
-	path := filepath.Join(dir, "a.log")
-	if err := os.WriteFile(path, nil, 0o666); err != nil {
-		t.Fatal(err)
-	}
-	if err := logs.Fix(dir, ".log"); err != nil {
-		t.Fatal(err)
-	}
-	if mode, _ := modeAndGroup(t, path); mode != logs.FileMode {
-		t.Errorf("expected 0640, got %v", mode)
 	}
 }

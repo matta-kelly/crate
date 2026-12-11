@@ -588,12 +588,26 @@ format is a public interface: a change to it is a breaking change, a major versi
   - `reason`: one line, at most 500 characters, of what broke and what to do. For a check or postsubmit, the last
     meaningful lines of the failing step's output (the error, never a stack trace); a failing `test:` step's reason
     is the lines it printed before its `crate-step:` line. A postsubmit's also says what became of it: the revert
-  - `log_ref`: `<node>:<absolute path>` of a file that holds that run's output and no other run's: for a check,
-    postsubmit, mirror, release and the rest, `<bare>/crate/output/<layer>-<run id>.log`, made for each run; for a
-    land, the change's own log, `<bare>/crate/queue/<sha>.log`, which is its output from entering the queue to its
-    verdict. A failed run that printed nothing still has its file, holding its reason
-  - the files in `output/` are kept 30 days (`gate.OutputKeep`, as long as Loki keeps the line that names them);
-    `crate apply` removes the older ones
+  - `log_ref`: `<node>:<absolute path>` of a file that holds that run's output and no other run's, under the logs' root,
+    `/var/log/crate/<repo>/`: for a check, postsubmit, mirror, release and the rest, `<layer>-<run id>.log`, made for
+    each run; for a land, the change's own log, `land-<sha>.log`, which is its output from entering the queue to its
+    verdict. A failed run that printed nothing still has its file, holding its reason. On a machine with no logs' root
+    (below) the path names a file that was never made
+  - the logs' folder: dazoo makes `/var/log/crate` (crate's account, group `crate-logs`, mode 2750, setgid), so each
+    folder and file crate makes under it has that group, and the agents on the node's other account read a failed run's
+    log. crate makes `<repo>/` (2750) and each log (0640), and `crate apply` mends them; it never makes the root, and
+    never writes a log into its account's home. A machine without the root is not as dazoo declares: a check or
+    postsubmit there records an `error` (`failed_check` `logs`, the reason names the folder and dazoo's declaration), its
+    changes wait and are checked again, and a push that would enter the queue is refused with the same reason.
+    `CRATE_LOGS` moves the root, for a test
+  - no run's output holds a value crate holds as a secret (the GitHub App's key, its installation tokens, the push
+    login) or a Secret it mounts into a check, a postsubmit or a workspace (an app's `dev.yaml`): the file is written
+    through a mask (`internal/secrets`) that replaces each with `***`. What a repo's own check prints is the repo's:
+    crate masks only the values it knows
+  - the files are kept 30 days (`gate.OutputKeep`, as long as Loki keeps the line that names them); `crate apply`
+    removes the older ones. The old place, `<bare>/crate/output/`, holds what was made before the logs had their own
+    root: it is not written now, and the sweep takes its files out as they age, until it is empty. A change that
+    entered the queue before keeps its log, `<bare>/crate/queue/<sha>.log`, where it began
 - the steps, in order; a step that does not run writes no line
   - `wait`: a change's time in the queue before a run took it (a land)
   - `image`: the dev image on this machine

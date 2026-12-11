@@ -124,13 +124,20 @@ func (r *Repo) dropWorktree(dir string) {
 // out prints none. The run has an output file of its own (outputDir), which its record names when it fails.
 func (r *Repo) begin(layer, system, commit string, out io.Writer) *record.Run {
 	rec := record.Start(r.state("log.jsonl"), out, record.Line{Layer: layer, Repo: r.Name(), System: system, Commit: commit})
+	_ = logs.Ready(r.Name()) // the run's file is made when its folder is; a machine without the root has none (Ready says why)
 	rec.Output(r.outputDir())
 	return rec
 }
 
-// outputDir holds the output of each run, one file for each: <layer>-<run id>.log. A failed run's record names its
-// file as its log_ref. Sweep takes a file out once it is OutputKeep old.
-func (r *Repo) outputDir() string { return r.state("output") }
+// outputDir holds the output of each run, one file for each: <layer>-<run id>.log, and each change's log,
+// land-<sha>.log. It is the repo's folder under the logs' root (/var/log/crate, internal/logs), never the bare repo's
+// own folder in the account's home. A failed run's record names its file as its log_ref. Sweep takes a file out once it
+// is OutputKeep old.
+func (r *Repo) outputDir() string { return logs.Dir(r.Name()) }
+
+// oldOutputDir is where the output was kept before the logs had a root of their own: <bare>/crate/output. Nothing is
+// written there now; Sweep takes what is in it out as it ages, until it is empty.
+func (r *Repo) oldOutputDir() string { return r.state("output") }
 
 // OutputKeep is how long a run's output file is kept: as long as Loki keeps the record that names it.
 const OutputKeep = 30 * 24 * time.Hour
@@ -138,37 +145,40 @@ const OutputKeep = 30 * 24 * time.Hour
 // Sweep removes the run output older than OutputKeep, and says how many files it removed. crate apply runs it, for
 // each repo, so the state does not grow for ever.
 func (r *Repo) Sweep(now time.Time) (int, error) {
-	entries, err := os.ReadDir(r.outputDir())
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
 	removed := 0
-	for _, e := range entries {
-		info, err := e.Info()
-		if err != nil || e.IsDir() || now.Sub(info.ModTime()) < OutputKeep {
+	var first error
+	for _, dir := range []string{r.outputDir(), r.oldOutputDir()} {
+		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if os.Remove(filepath.Join(r.outputDir(), e.Name())) == nil {
-			removed++
+		if err != nil {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		for _, e := range entries {
+			info, err := e.Info()
+			if err != nil || e.IsDir() || now.Sub(info.ModTime()) < OutputKeep {
+				continue
+			}
+			if os.Remove(filepath.Join(dir, e.Name())) == nil {
+				removed++
+			}
 		}
 	}
-	return removed, nil
+	return removed, first
 }
 
-// FixLogs takes the folders of the repo's logs, and the logs in them, to the mode and group the logs have
-// (internal/logs): a run's output files, and each change's log. crate apply runs it, so a log made before the group
-// existed, or with another mode, is mended with no hand.
+// FixLogs makes the repo's folder of logs and takes it and its logs to the logs' modes (internal/logs). crate apply
+// runs it, so a log made with another mode is mended with no hand. A machine without the logs' root is the error that
+// says dazoo has not declared it.
 func (r *Repo) FixLogs() error {
-	var first error
-	for _, dir := range []struct{ path, suffix string }{{r.outputDir(), ".log"}, {r.state("queue"), ".log"}} {
-		if err := logs.Fix(dir.path, dir.suffix); err != nil && first == nil {
-			first = err
-		}
+	if err := logs.Ready(r.Name()); err != nil {
+		return err
 	}
-	return first
+	return logs.Fix(r.outputDir(), ".log")
 }
 
 // lock takes the lock file name, waiting for it. The lock is freed when the process ends, or by the func it gives.

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/secrets"
@@ -67,6 +68,10 @@ func (r *Repo) Postsubmit(out io.Writer) error {
 		return err
 	}
 	rec := r.begin(record.LayerPostsubmit, r.postsubmitSystem(), main, nil)
+	if err := logs.Ready(r.Name()); err != nil { // as a check's: no place for the output is an error of the machine
+		rec.End(record.Error, record.Detail{FailedCheck: "logs", Reason: err.Error()})
+		return err
+	}
 	// the run's own output, a file of this run alone (a rerun of the same main is a new run, a new file)
 	logFile := rec.Output(r.outputDir())
 	path := rec.OutputPath()

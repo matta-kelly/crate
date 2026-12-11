@@ -307,7 +307,7 @@ func (r *Run) End(verdict string, d Detail) {
 		if line.LogRef == "" && log != nil {
 			// a run that wrote nothing still has its file, with its reason in it
 			log.ensure("crate: " + line.Reason + "\n")
-			line.LogRef = Ref(log.path)
+			line.LogRef = Ref(log.path) // the contract asks for it: on a machine with no logs' folder it names a file never made
 		}
 	}
 	r.mu.Lock()

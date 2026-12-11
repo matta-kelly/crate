@@ -1,24 +1,20 @@
-// Package logs makes the files of a run's output and a change's log, and keeps their owner, group and mode as one
-// reader needs them. The people who read a failed run's log_ref are not the account that runs crate: its folders are
-// readable by the group crate-logs and by none else (files 0640, folders 2750, setgid so a file made later has the
-// group too), and no one else gains a read. The same code that makes a file mends one: Fix, run by crate apply, takes
-// a folder and the logs in it that were made before, with another mode or another group, to these, so nothing is
-// set by hand.
-//
-// The group is Group. A machine with no such group yet has the modes alone, which only crate's own account may read;
-// Fix gives the group as soon as it exists.
+// Package logs is where a run's output and a change's log are kept: /var/log/crate/<repo>/, a folder of its own, never
+// core's home. dazoo makes /var/log/crate (owned by crate's account, in the group crate-logs, mode 2750, setgid), so a
+// folder crate makes under it and each file in it has that group, and the people in the group (the agents on assembly)
+// read what a failed run's log_ref names. crate makes each <repo>/ (2750) and each log (0640) and keeps those modes
+// (Fix, run by crate apply), but never the root: a machine without it is one dazoo has not declared, and a run that
+// needs a log there is an error that says so (Ready), never a log written into core's home.
 package logs
 
 import (
+	"fmt"
 	"os"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
-// Group is the group of the logs. A variable, for the tests, which have no right to make a group.
-var Group = "crate-logs"
+// RootEnv names the variable that moves the root, for a test; unset, it is /var/log/crate.
+const RootEnv = "CRATE_LOGS"
 
 const (
 	// FileMode is a log's mode: its owner writes, the group reads.
@@ -27,88 +23,68 @@ const (
 	DirMode os.FileMode = 0o750 | os.ModeSetgid
 )
 
-// gid is the group's id; ok is false when the machine has no such group.
-func gid() (int, bool) {
-	g, err := user.LookupGroup(Group)
-	if err != nil {
-		return 0, false
+// Root is the folder of all the logs.
+func Root() string {
+	if dir := os.Getenv(RootEnv); dir != "" {
+		return dir
 	}
-	n, err := strconv.Atoi(g.Gid)
-	return n, err == nil
+	return "/var/log/crate"
 }
 
-// MkdirAll makes dir, and each folder above it that is missing, as log folders.
-func MkdirAll(dir string) error {
-	var missing []string
-	for d := dir; ; d = filepath.Dir(d) {
-		if _, err := os.Stat(d); err == nil || d == filepath.Dir(d) {
-			break
-		}
-		missing = append(missing, d)
+// Dir is one repo's logs.
+func Dir(repo string) string { return filepath.Join(Root(), repo) }
+
+// Missing is the error of a machine with no root: it names the folder and where dazoo declares it.
+func missing() error {
+	return fmt.Errorf("the logs' folder %s is not on this machine: dazoo declares it (the folder /var/log/crate, group crate-logs, 2750), and crate never writes a log into the account's home", Root())
+}
+
+// Ready makes the repo's folder under the root, and is an error when the root is not there: the machine's own
+// declaration is missing, and crate does not make up a place for the logs.
+func Ready(repo string) error {
+	if info, err := os.Stat(Root()); err != nil || !info.IsDir() {
+		return missing()
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	return mkdir(Dir(repo))
+}
+
+// mkdir makes dir, one folder under the root, with the logs' folder mode.
+func mkdir(dir string) error {
+	if err := os.Mkdir(dir, 0o750); err != nil && !os.IsExist(err) {
 		return err
 	}
-	for _, d := range missing {
-		if err := Dir(d); err != nil {
-			return err
-		}
-	}
-	return nil
+	return os.Chmod(dir, DirMode) // after the folder is made: setgid is the parent's, and umask cannot take it away here
 }
 
-// Dir takes a folder to DirMode and the group.
-func Dir(dir string) error { return mend(dir, DirMode) }
-
-// File takes a file to FileMode and the group.
-func File(path string) error { return mend(path, FileMode) }
-
-// mend sets the mode and, when the group exists, the group. A group the account may not give (it is not a member) is
-// the error that says the machine is not as crate's accounts declare.
-func mend(path string, mode os.FileMode) error {
-	if g, ok := gid(); ok {
-		info, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if st := groupOf(info); st != g {
-			if err := os.Lchown(path, -1, g); err != nil {
-				return err
-			}
-		}
-	}
-	return os.Chmod(path, mode) // after the group: a chown clears setgid on some systems
-}
-
-// Open opens a log for appending, made if it is missing, with its mode and group.
+// Open opens a log, for appending, made if it is missing, with the logs' mode. Its folder is made when it is the last
+// one missing, so a folder whose parent is missing (a root dazoo has not made) is made no more than the root.
 func Open(path string) (*os.File, error) {
-	if err := MkdirAll(filepath.Dir(path)); err != nil {
+	if err := os.Mkdir(filepath.Dir(path), 0o750); err != nil && !os.IsExist(err) {
 		return nil, err
 	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, FileMode)
 	if err != nil {
 		return nil, err
 	}
-	if err := File(path); err != nil {
+	if err := os.Chmod(path, FileMode); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
-// Create makes an empty log, with its mode and group.
+// Create makes an empty log, with the logs' mode.
 func Create(path string) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, FileMode)
+	f, err := Open(path)
 	if err != nil {
 		return err
 	}
 	f.Close()
-	return File(path)
+	return os.Truncate(path, 0)
 }
 
-// Fix takes dir and each log in it (a file whose name ends in suffix, any file for "") to the mode and group the logs
-// have, whatever they were made with. A folder that is not there is nothing to mend. It gives the first error, after it
-// has tried every file.
+// Fix takes dir and each log in it (a file whose name ends in suffix) to the logs' modes, whatever they were made with.
+// A folder that is not there is nothing to mend. It gives the first error, after it has tried every file.
 func Fix(dir, suffix string) error {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -123,10 +99,10 @@ func Fix(dir, suffix string) error {
 			first = err
 		}
 	}
-	keep(Dir(dir))
+	keep(os.Chmod(dir, DirMode))
 	for _, e := range entries {
 		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), suffix) {
-			keep(File(filepath.Join(dir, e.Name())))
+			keep(os.Chmod(filepath.Join(dir, e.Name()), FileMode))
 		}
 	}
 	return first

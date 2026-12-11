@@ -17,6 +17,7 @@ import (
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/record"
@@ -39,11 +40,19 @@ func (r *Repo) postsubmitSystem() string { return "crate-" + r.Name() + "-postsu
 // CHECK_BASE the run's base, so a check plans its sets from what the run's changes touch. Its output goes to each
 // change's log, and it is a run on the record.
 func (r *Repo) checkRun(ctx context.Context, rn *run) error {
-	logs, closeLogs := r.entryLogs(rn.shas())
+	changeLogs, closeLogs := r.entryLogs(rn.shas())
 	defer closeLogs()
-	rec := r.begin(record.LayerCheck, r.slotSystem(rn.slot), rn.tip, logs)
+	rec := r.begin(record.LayerCheck, r.slotSystem(rn.slot), rn.tip, changeLogs)
+	// a run's output has its place under the logs' root, which dazoo declares: with none, crate could not keep what this
+	// run says, so it is an error of the machine (the change waits and is checked again), never a check on a change
+	if err := logs.Ready(r.Name()); err != nil {
+		fmt.Fprintf(changeLogs, "crate: %v\n", err)
+		rec.End(record.Error, record.Detail{Changes: rn.shas(), FailedCheck: "logs", Reason: err.Error()})
+		rn.failure = failure{check: "logs", reason: err.Error()}
+		return err
+	}
 	// the run's own output, beside each change's log: the file its record names when it fails
-	out := io.MultiWriter(logs, rec.Output(r.outputDir()))
+	out := io.MultiWriter(changeLogs, rec.Output(r.outputDir()))
 	fmt.Fprintf(out, "crate: run %d checks %s: %s on main %s\n", rn.slot, short(rn.tip),
 		strings.Join(shorts(rn.shas()), " "), short(rn.base))
 	dir := r.state("runs", strconv.Itoa(rn.slot))

@@ -41,7 +41,7 @@ has() { jq -s -e "any(.[]; $1)" "$tmp/repo.git/crate/log.jsonl" >/dev/null 2>&1;
 log_of() {
   local id
   id=$(jq -r --arg c "$1" 'select(.layer == "postsubmit" and .commit == $c and .step == "total") | .run' "$tmp/repo.git/crate/log.jsonl" | tail -1)
-  echo "$tmp/repo.git/crate/output/postsubmit-$id.log"
+  echo "$CRATE_LOGS/repo/postsubmit-$id.log"
 }
 record() { cat "$tmp/repo.git/crate/log.jsonl" 2>/dev/null; }
 

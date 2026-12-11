@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -44,7 +45,18 @@ func queueRef(sha string) string { return "refs/queue/" + sha }
 
 func landedRef(sha string) string { return "refs/landed/" + sha }
 
-func (r *Repo) entryLog(sha string) string { return r.state("queue", sha+".log") }
+func (r *Repo) entryLog(sha string) string {
+	// a change that entered before the logs had a root of their own keeps its log where it began
+	if old := r.state("queue", sha+".log"); fileExists(old) {
+		return old
+	}
+	return filepath.Join(r.outputDir(), "land-"+sha+".log")
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
 
 // readQueue reads queue.json; none is an empty queue.
 func (r *Repo) readQueue() ([]Entry, error) {
@@ -97,7 +109,11 @@ func (r *Repo) Enter(sha string, jump bool) (int, error) { return r.enter(sha, j
 
 // enter is Enter for a change from branch on the repo's GitHub copy, or from no branch when it is "".
 func (r *Repo) enter(sha string, jump bool, branch string) (int, error) {
-	if err := logs.MkdirAll(r.state("queue")); err != nil {
+	if err := os.MkdirAll(r.state("queue"), 0o755); err != nil {
+		return 0, err
+	}
+	// the change's log is in the logs' folder: a machine without it takes no change (the pusher is told why)
+	if err := logs.Ready(r.Name()); err != nil {
 		return 0, err
 	}
 	place := 0

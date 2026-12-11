@@ -1,58 +1,108 @@
 package gate
 
 import (
+	"context"
 	"os"
-	"os/user"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/matta-kelly/crate/internal/logs"
+	"github.com/matta-kelly/crate/internal/record"
 )
 
-// A change's log is made 0640 with the logs' group, and FixLogs takes a log and a run's output made before, with other
-// modes, to the same: crate apply runs it, so nothing is set by hand.
-func TestAChangesLogAndARunsOutputHaveTheLogsModeAndFixLogsMendsThem(t *testing.T) {
-	u, err := user.Current()
+func modeOf(t *testing.T, path string) os.FileMode {
+	t.Helper()
+	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := user.LookupGroupId(u.Gid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	logs.Group = g.Name
+	return info.Mode() & (os.ModePerm | os.ModeSetgid)
+}
+
+// A change's log is made 0640 in its repo's folder under the logs' root, not in the bare repo; FixLogs takes a log made
+// before, with another mode, to the same: crate apply runs it, so nothing is set by hand.
+func TestAChangesLogIsInTheLogsFolderAndFixLogsMendsThe(t *testing.T) {
 	f := newFixture(t, "")
 	sha := f.change("a change", map[string]string{"x": "1"})
-	mode := func(path string) os.FileMode {
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return info.Mode() & (os.ModePerm | os.ModeSetgid)
+	want := filepath.Join(logs.Dir(f.repo.Name()), "land-"+sha+".log")
+	if got := f.repo.entryLog(sha); got != want {
+		t.Fatalf("a change's log: expected %s, got %s", want, got)
 	}
-	if got := mode(f.repo.entryLog(sha)); got != logs.FileMode {
+	if got := modeOf(t, want); got != logs.FileMode {
 		t.Errorf("a change's log: expected %v, got %v", logs.FileMode, got)
 	}
-	if got := mode(filepath.Dir(f.repo.entryLog(sha))); got != logs.DirMode {
-		t.Errorf("the queue's folder: expected %v, got %v", logs.DirMode, got)
+	if _, err := os.Stat(f.repo.state("queue", sha+".log")); err == nil {
+		t.Error("expected no log in the bare repo's own folder")
 	}
 	old := filepath.Join(f.repo.outputDir(), "check-0000.log")
-	if err := os.MkdirAll(f.repo.outputDir(), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(old, []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chmod(f.repo.entryLog(sha), 0o644)
+	_ = os.Chmod(want, 0o644)
 	if err := f.repo.FixLogs(); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{old, f.repo.entryLog(sha)} {
-		if got := mode(p); got != logs.FileMode {
+	for _, p := range []string{old, want} {
+		if got := modeOf(t, p); got != logs.FileMode {
 			t.Errorf("%s: expected FixLogs to take it to %v, got %v", p, logs.FileMode, got)
 		}
 	}
-	if got := mode(f.repo.outputDir()); got != logs.DirMode {
-		t.Errorf("the output folder: expected %v, got %v", logs.DirMode, got)
+	if got := modeOf(t, f.repo.outputDir()); got != logs.DirMode {
+		t.Errorf("the repo's folder: expected %v, got %v", logs.DirMode, got)
+	}
+}
+
+// A change that entered before the logs had a root keeps its log where it began.
+func TestAChangeThatEnteredBeforeKeepsItsLogWhereItBegan(t *testing.T) {
+	f := newFixture(t, "")
+	sha := strings.Repeat("c", 40)
+	if err := os.MkdirAll(f.repo.state("queue"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := f.repo.state("queue", sha+".log")
+	if err := os.WriteFile(old, []byte("begun\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.repo.entryLog(sha); got != old {
+		t.Errorf("expected the log where it began, %s, got %s", old, got)
+	}
+}
+
+// A machine without the logs' root: the queue takes no change (the pusher is told which folder and whose declaration),
+// a check records an error and not a fail, and crate makes no folder of its own for the logs: not the root, and not one
+// in the bare repo's home.
+func TestAMachineWithoutTheLogsRootTakesNoChangeAndErrsACheck(t *testing.T) {
+	f := newFixture(t, "")
+	missing := filepath.Join(t.TempDir(), "var-log-crate")
+	t.Setenv(logs.RootEnv, missing)
+
+	f.git(f.client, "checkout", "-q", "--detach", "main")
+	f.write("y", "2")
+	f.git(f.client, "add", "-A")
+	f.git(f.client, "commit", "-qm", "a change")
+	sha := f.git(f.client, "rev-parse", "HEAD")
+	f.git(f.client, "push", "-q", f.repo.Bare, "HEAD:"+queueRef(sha))
+	if _, err := f.repo.enter(sha, false, ""); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "dazoo declares it") {
+		t.Errorf("enter: expected an error that names %s and dazoo's declaration, got %v", missing, err)
+	}
+
+	rn := &run{slot: 0, changes: []Entry{{Sha: sha}}, base: f.repo.main(), tip: sha}
+	err := f.repo.checkRun(context.Background(), rn)
+	if err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("checkRun: expected the error that names %s, got %v", missing, err)
+	}
+	data, rerr := os.ReadFile(f.repo.state("log.jsonl"))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	last := string(data)[strings.LastIndex(strings.TrimSpace(string(data)), "\n")+1:]
+	for _, want := range []string{`"verdict":"` + record.Error + `"`, `"failed_check":"logs"`, "dazoo declares it"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("expected the check's total to say %s, got %s", want, last)
+		}
+	}
+	if _, err := os.Stat(missing); err == nil {
+		t.Error("expected crate not to make the root")
 	}
 }
