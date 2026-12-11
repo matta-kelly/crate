@@ -598,8 +598,11 @@ format is a public interface: a change to it is a breaking change, a major versi
     (below) the path names a file that was never made
   - the logs' folder: dazoo makes `/var/log/crate` (crate's account, group `crate-logs`, mode 2750, setgid), so each
     folder and file crate makes under it has that group, and the agents on the node's other account read a failed run's
-    log. crate makes `<repo>/` (2750) and each log (0640), and `crate apply` mends them; it never makes the root, and
-    never writes a log into its account's home. A machine without the root is not as dazoo declares: a check or
+    log. crate makes `<repo>/` and each log (0640) in place, so they have the group of the setgid root, and it never
+    changes a group or setgid: chmod(2) takes setgid off a folder when the caller is not in the folder's group, which
+    crate's workers are not until their user manager restarts, so a mend never asks for it. `crate apply` mends the
+    modes, and a log with another group (made outside the folder) is copied into a new file made in place and renamed
+    over it, once it has been quiet for a minute. It never makes the root, and never writes a log into its account's home. A machine without the root is not as dazoo declares: a check or
     postsubmit there records an `error` (`failed_check` `logs`, the reason names the folder and dazoo's declaration), its
     changes wait and are checked again, and a push that would enter the queue is refused with the same reason.
     `CRATE_LOGS` moves the root, for a test

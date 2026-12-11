@@ -8,9 +8,12 @@ package logs
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // RootEnv names the variable that moves the root, for a test; unset, it is /var/log/crate.
@@ -48,12 +51,28 @@ func Ready(repo string) error {
 	return mkdir(Dir(repo))
 }
 
-// mkdir makes dir, one folder under the root, with the logs' folder mode.
+// mkdir makes dir, one folder under the root, and mends its mode. It never sets the group or setgid itself: a folder made
+// under the setgid root has both from it (that is how a file made in it has the group), and chmod(2) takes setgid off a
+// folder when the process is not in the folder's group, as crate's workers are not until their user manager restarts.
 func mkdir(dir string) error {
 	if err := os.Mkdir(dir, 0o750); err != nil && !os.IsExist(err) {
 		return err
 	}
-	return os.Chmod(dir, DirMode) // after the folder is made: setgid is the parent's, and umask cannot take it away here
+	return mendDir(dir)
+}
+
+// mendDir takes a folder's permission bits to 0750 and leaves its setgid as it is: chmod(2) clears setgid when the caller
+// is not in the folder's group, so a chmod that asked for it would take it away from a good folder.
+func mendDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	want := 0o750 | info.Mode()&os.ModeSetgid
+	if info.Mode()&(os.ModePerm|os.ModeSetgid) == want {
+		return nil
+	}
+	return os.Chmod(dir, want)
 }
 
 // Open opens a log, for appending, made if it is missing, with the logs' mode. Its folder is made when it is the last
@@ -83,8 +102,14 @@ func Create(path string) error {
 	return os.Truncate(path, 0)
 }
 
-// Fix takes dir and each log in it (a file whose name ends in suffix) to the logs' modes, whatever they were made with.
-// A folder that is not there is nothing to mend. It gives the first error, after it has tried every file.
+// quiet is how long a log is left alone before Fix replaces it: a run still writes one, and a copy would lose its tail.
+const quiet = time.Minute
+
+// Fix takes dir and each log in it (a file whose name ends in suffix) to the logs' modes and the folder's group,
+// whatever they were made with. A log with another group (made when the folder was not setgid, or by a version that
+// made it elsewhere) is copied into a new file made in place, which has the folder's group, and the new file is renamed
+// over it: never a chgrp, which a process outside the group may not do. A folder that is not there is nothing to mend.
+// It gives the first error, after it has tried every file.
 func Fix(dir, suffix string) error {
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -99,11 +124,72 @@ func Fix(dir, suffix string) error {
 			first = err
 		}
 	}
-	keep(os.Chmod(dir, DirMode))
+	keep(mendDir(dir))
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
 	for _, e := range entries {
-		if e.Type().IsRegular() && strings.HasSuffix(e.Name(), suffix) {
-			keep(os.Chmod(filepath.Join(dir, e.Name()), FileMode))
+		if !e.Type().IsRegular() || !strings.HasSuffix(e.Name(), suffix) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if info.Mode().Perm() != FileMode {
+			keep(os.Chmod(path, FileMode))
+		}
+		if groupOf(info) != groupOf(dirInfo) && time.Since(info.ModTime()) > quiet {
+			keep(regroup(path, info, dirInfo))
 		}
 	}
 	return first
+}
+
+// regroup replaces a log with a copy made in place, so the copy has the folder's group. It keeps the log's time.
+func regroup(path string, info, dirInfo os.FileInfo) error {
+	tmp := path + ".new"
+	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, FileMode)
+	if err != nil {
+		return err
+	}
+	in, err := os.Open(path)
+	if err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	_, err = io.Copy(out, in)
+	in.Close()
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		if fresh, serr := os.Stat(tmp); serr == nil && groupOf(fresh) != groupOf(dirInfo) {
+			err = fmt.Errorf("%s: a file made in the folder has not the folder's group: the folder is not setgid, and only a member of its group may make it so", filepath.Dir(path))
+		}
+	}
+	if err == nil {
+		err = os.Chmod(tmp, FileMode)
+	}
+	if err == nil {
+		err = os.Chtimes(tmp, info.ModTime(), info.ModTime())
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
+}
+
+// groupOf is a file's group id, -1 when the system gives none.
+func groupOf(info os.FileInfo) int {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return int(st.Gid)
+	}
+	return -1
 }

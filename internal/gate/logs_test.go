@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/matta-kelly/crate/internal/logs"
+	"github.com/matta-kelly/crate/internal/logs/logstest"
 	"github.com/matta-kelly/crate/internal/record"
 )
 
@@ -23,6 +24,7 @@ func modeOf(t *testing.T, path string) os.FileMode {
 // A change's log is made 0640 in its repo's folder under the logs' root, not in the bare repo; FixLogs takes a log made
 // before, with another mode, to the same: crate apply runs it, so nothing is set by hand.
 func TestAChangesLogIsInTheLogsFolderAndFixLogsMendsThe(t *testing.T) {
+	logstest.Root(t)
 	f := newFixture(t, "")
 	sha := f.change("a change", map[string]string{"x": "1"})
 	want := filepath.Join(logs.Dir(f.repo.Name()), "land-"+sha+".log")
@@ -104,5 +106,32 @@ func TestAMachineWithoutTheLogsRootTakesNoChangeAndErrsACheck(t *testing.T) {
 	}
 	if _, err := os.Stat(missing); err == nil {
 		t.Error("expected crate not to make the root")
+	}
+}
+
+// Every layer's output file, and a change's log, is made in its repo's folder and has the folder's group, which is not
+// the process's primary group: made in place, it inherits the group from the setgid folder, and nothing is moved into
+// the folder or changed by chgrp (crate's workers may not: they are not yet in the group).
+func TestEveryLayersOutputFileHasTheFoldersGroup(t *testing.T) {
+	_, gid := logstest.Root(t)
+	f := newFixture(t, "")
+	sha := f.change("a change", map[string]string{"x": "1"})
+	files := map[string]string{"land": f.repo.entryLog(sha)}
+	for _, layer := range []string{record.LayerCheck, record.LayerPostsubmit, record.LayerRelease, record.LayerArtifact,
+		record.LayerImage, record.LayerMirror, record.LayerIntake, record.LayerCache, record.LayerStatus} {
+		rec := f.repo.begin(layer, "", sha, nil)
+		rec.End(record.Error, record.Detail{FailedCheck: "x", Reason: "a reason"}) // a failed run's file is made with its reason
+		files[layer] = rec.OutputPath()
+	}
+	for layer, path := range files {
+		if filepath.Dir(path) != logs.Dir(f.repo.Name()) {
+			t.Errorf("%s: expected the file in %s, got %s", layer, logs.Dir(f.repo.Name()), path)
+		}
+		if g := logstest.GroupOf(t, path); g != gid {
+			t.Errorf("%s: expected the folder's group %d, not the process's %d, got %d (%s)", layer, gid, os.Getgid(), g, path)
+		}
+		if got := modeOf(t, path); got != logs.FileMode {
+			t.Errorf("%s: expected %v, got %v", layer, logs.FileMode, got)
+		}
 	}
 }

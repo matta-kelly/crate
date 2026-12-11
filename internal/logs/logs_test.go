@@ -6,8 +6,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/matta-kelly/crate/internal/logs"
+	"github.com/matta-kelly/crate/internal/logs/logstest"
 )
 
 func mode(t *testing.T, path string) os.FileMode {
@@ -19,10 +21,10 @@ func mode(t *testing.T, path string) os.FileMode {
 	return info.Mode() & (os.ModePerm | os.ModeSetgid)
 }
 
-// A repo's folder is made 2750 and a log 0640 under the root, whatever the umask, and the root is left as it is.
-func TestARepoFolderAndALogAreMadeWithTheLogsModes(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv(logs.RootEnv, root)
+// A repo's folder is made 2750 and a log 0640 under the root, whatever the umask, both with the root's group, which is
+// not the process's primary group: made in place, they inherit it, and crate never changes a group.
+func TestARepoFolderAndALogAreMadeWithTheRootsGroup(t *testing.T) {
+	root, gid := logstest.Root(t)
 	syscall.Umask(0) // the widest umask: the modes are crate's, not the umask's
 	if err := logs.Ready("dazoo"); err != nil {
 		t.Fatal(err)
@@ -35,11 +37,78 @@ func TestARepoFolderAndALogAreMadeWithTheLogsModes(t *testing.T) {
 	if got := mode(t, logs.Dir("dazoo")); got != logs.DirMode {
 		t.Errorf("the repo's folder: expected %v, got %v", logs.DirMode, got)
 	}
+	for _, p := range []string{logs.Dir("dazoo"), filepath.Join(logs.Dir("dazoo"), "check-1.log")} {
+		if g := logstest.GroupOf(t, p); g != gid {
+			t.Errorf("%s: expected the root's group %d, not the process's %d, got %d", p, gid, os.Getgid(), g)
+		}
+	}
 	if got := mode(t, filepath.Join(logs.Dir("dazoo"), "check-1.log")); got != logs.FileMode {
 		t.Errorf("the log: expected %v, got %v", logs.FileMode, got)
 	}
-	if got := mode(t, root); got == logs.DirMode {
-		t.Errorf("the root is dazoo's, not crate's: expected it untouched, got %v", got)
+	if got := mode(t, root); got != logs.DirMode {
+		t.Errorf("the root is dazoo's: expected it untouched (%v), got %v", logs.DirMode, got)
+	}
+}
+
+// A mend of a folder never takes setgid off: chmod(2) does that when the caller is not in the folder's group, as a
+// worker is not, so a folder that has setgid keeps it, and one that has not is not given it by a chmod.
+func TestAMendOfAFolderKeepsItsSetgidAndNeverAsksForIt(t *testing.T) {
+	logstest.Root(t)
+	if err := logs.Ready("a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(logs.Dir("a"), logs.DirMode|0o005); err != nil { // too wide, with setgid
+		t.Fatal(err)
+	}
+	if err := logs.Ready("a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mode(t, logs.Dir("a")); got != logs.DirMode {
+		t.Errorf("expected 2750 kept, got %v", got)
+	}
+}
+
+// A log with another group (made when the folder was not setgid) is replaced by a copy made in place, with the folder's
+// group, the same bytes and the same time; a log still being written (touched this minute) is left for the next time.
+func TestFixGivesALogTheFoldersGroupByACopyMadeInPlace(t *testing.T) {
+	_, gid := logstest.Root(t)
+	if err := logs.Ready("a"); err != nil {
+		t.Fatal(err)
+	}
+	dir := logs.Dir("a")
+	old, fresh := filepath.Join(dir, "check-old.log"), filepath.Join(dir, "check-fresh.log")
+	for _, p := range []string{old, fresh} {
+		if err := os.WriteFile(p, []byte("what the check said\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(p, -1, os.Getgid()); err != nil { // the group of a file made outside the folder
+			t.Fatal(err)
+		}
+	}
+	then := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(old, then, then); err != nil {
+		t.Fatal(err)
+	}
+	if err := logs.Fix(dir, ".log"); err != nil {
+		t.Fatal(err)
+	}
+	if g := logstest.GroupOf(t, old); g != gid {
+		t.Errorf("the old log: expected the folder's group %d, got %d", gid, g)
+	}
+	if data, _ := os.ReadFile(old); string(data) != "what the check said\n" {
+		t.Errorf("the old log: expected the same bytes, got %q", data)
+	}
+	if info, _ := os.Stat(old); !info.ModTime().Equal(then.Truncate(0)) && info.ModTime().Sub(then) > time.Second {
+		t.Errorf("the old log: expected its time kept, got %v", info.ModTime())
+	}
+	if got := mode(t, old); got != logs.FileMode {
+		t.Errorf("the old log: expected %v, got %v", logs.FileMode, got)
+	}
+	if g := logstest.GroupOf(t, fresh); g == gid {
+		t.Errorf("a log touched this minute: expected it left for the next time, but it has the folder's group")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Errorf("expected no temporary file left, got %v", entries)
 	}
 }
 
@@ -80,8 +149,8 @@ func TestFixTakesAFolderAndItsLogsToTheLogsModes(t *testing.T) {
 	if err := logs.Fix(dir, ".log"); err != nil {
 		t.Fatal(err)
 	}
-	if got := mode(t, dir); got != logs.DirMode {
-		t.Errorf("the folder: expected %v, got %v", logs.DirMode, got)
+	if got := mode(t, dir); got != 0o750 { // setgid is the root's to give, never asked for by a chmod
+		t.Errorf("the folder: expected 0750, got %v", got)
 	}
 	if got := mode(t, log); got != logs.FileMode {
 		t.Errorf("the log: expected %v, got %v", logs.FileMode, got)
