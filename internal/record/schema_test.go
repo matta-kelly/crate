@@ -249,3 +249,21 @@ func TestWriteSchemaPutsTheEmbeddedContractOnTheMachine(t *testing.T) {
 		t.Error("a stale file stays")
 	}
 }
+
+// Each layer belongs to the event the contract's hops name: a declared image's publish is published, as an artifact's is.
+func TestEachLayerHasItsEvent(t *testing.T) {
+	want := map[string]string{
+		LayerIntake: "proposed", LayerCheck: "landed", LayerLand: "landed", LayerPostsubmit: "landed",
+		LayerRelease: "published", LayerArtifact: "published", LayerImage: "published",
+		LayerMirror: "operation", LayerCache: "operation", LayerStatus: "operation",
+		LayerWork: "operation", LayerAttempt: "operation",
+	}
+	if len(events) != len(want) {
+		t.Errorf("events holds %d layers, want %d", len(events), len(want))
+	}
+	for layer, event := range want {
+		if events[layer] != event {
+			t.Errorf("layer %s: event %q, want %q", layer, events[layer], event)
+		}
+	}
+}

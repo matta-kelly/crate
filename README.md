@@ -527,8 +527,10 @@ format is a public interface: a change to it is a breaking change, a major versi
     mounted gets it when it is made again (`crate down`, `crate up`)
 - the files
   - the queue: `<bare>/crate/log.jsonl`, each check, land, postsubmit, mirror, release, cache, intake and status of that repo
-  - a person: `$XDG_STATE_HOME/crate/log.jsonl` (`~/.local/state` when unset), each `up` of that user. It has the
-    same fields, and its layers (`work`, `attempt`) are not in the contract: a person's record stays on the machine
+  - a person: `$XDG_STATE_HOME/crate/log.jsonl` (`~/.local/state` when unset), each `up` of that user. These lines are
+    NOT change_events: they are written to the person's own file only, never to the journal or Loki, and their layers
+    (`work`, `attempt`) are not in the contract. They share the field names so one reader reads both; nothing validates
+    them against the schema and nothing ships them
 - the journal: on the server, each line of the queue's record is also one journal entry, `SYSLOG_IDENTIFIER=crate`,
   the JSON line its message, so the node's log shipper carries it (Loki: `{source="crate"}`). A person's record stays
   in its file. `CRATE_JOURNAL=off` keeps a server verb's record out of it: the shell suites and the Go tests set it, as
@@ -542,9 +544,9 @@ format is a public interface: a change to it is a breaking change, a major versi
   `step`, `verdict` and `duration_s` always; `repo`, `system` and `commit` (the full sha the layer judged) when the run
   has them; and, where they apply, `landed`, `changes`, `app`, `version`, `ref`, `branch`, `failed_check`, `reason` and
   `log_ref`. There is no free-text note: what a note held is a field of its own
-  - the event, from the layer: `intake` is `proposed`; `check`, `land` and `postsubmit` are `landed`; `release` and
-    `artifact` are `published`; `mirror`, `cache`, `image` and `status` are `operation`, crate's own work and no hop of
-    a change
+  - the event, from the layer: `intake` is `proposed`; `check`, `land` and `postsubmit` are `landed`; `release`,
+    `artifact` and `image` (a declared image's publish) are `published`; `mirror`, `cache` and `status` are
+    `operation`, crate's own work and no hop of a change
   - `verdict`: `pass`, `fail` (the change is wrong) or `error` (crate could not judge it: its machine failed, or it
     stopped the run itself)
   - `commit`: for an `intake` and a `land`, the pushed sha; for a `check`, the candidate main's sha, and `changes` the

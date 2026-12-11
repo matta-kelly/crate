@@ -54,7 +54,7 @@ const (
 	LayerArtifact   = "artifact"   // a declared artifact's publish
 	LayerMirror     = "mirror"     // the copy of main to GitHub
 	LayerCache      = "cache"      // the dev image's push
-	LayerImage      = "image"      // a declared image's publish
+	LayerImage      = "image"      // a declared image's publish (the image it ships, as an artifact's)
 	LayerStatus     = "status"     // a commit status posted on GitHub
 	LayerWork       = "work"       // a person's up
 	LayerAttempt    = "attempt"    // a person's up of an attempt
@@ -71,8 +71,8 @@ const (
 // events is each layer's event. A person's up is no hop of a change.
 var events = map[string]string{
 	LayerIntake: EventProposed, LayerCheck: EventLanded, LayerLand: EventLanded, LayerPostsubmit: EventLanded,
-	LayerRelease: EventPublished, LayerArtifact: EventPublished,
-	LayerMirror: EventOperation, LayerCache: EventOperation, LayerImage: EventOperation, LayerStatus: EventOperation,
+	LayerRelease: EventPublished, LayerArtifact: EventPublished, LayerImage: EventPublished,
+	LayerMirror: EventOperation, LayerCache: EventOperation, LayerStatus: EventOperation,
 	LayerWork: EventOperation, LayerAttempt: EventOperation,
 }
 
