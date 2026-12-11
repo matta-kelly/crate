@@ -631,3 +631,42 @@ func TestSweepRemovesOldRunOutput(t *testing.T) {
 		t.Errorf("a repo with no output: %d, %v", n, err)
 	}
 }
+
+// A worker told to stop (SIGTERM) while a check runs cancels it, waits until the check has taken its system apart
+// (its own cleanup runs: that is what a stopped check's pods, containers and network need), and ends. The change stays in
+// the queue, with no verdict, for the next worker.
+func TestAStoppedWorkerEndsItsChecksAndLeavesTheirChangesQueued(t *testing.T) {
+	f := newFixture(t, "batch = 1\n")
+	a := f.change("a", map[string]string{"a": "a\n", "slow": "x\n"})
+	started := make(chan struct{})
+	var cleaned atomic.Bool
+	check := func(ctx context.Context, rn *run) error {
+		close(started)
+		<-ctx.Done()
+		time.Sleep(300 * time.Millisecond) // the system's removal
+		cleaned.Store(true)
+		return ctx.Err()
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.repo.workUntil(ctx, 1, check, &f.out, nil) }()
+	<-started
+	stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("work: %v\n%s", err, f.out.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the worker did not end\n%s", f.out.String())
+	}
+	if !cleaned.Load() {
+		t.Error("the worker ended before the check took its system apart")
+	}
+	if q, _ := f.repo.readQueue(); len(q) != 1 || q[0].Sha != a {
+		t.Errorf("the change should stay queued: %+v", q)
+	}
+	if v := f.verdict(a); strings.HasPrefix(v, landedPrefix) || strings.HasPrefix(v, notLandedPrefix) {
+		t.Errorf("a stopped check gives no verdict: %q", v)
+	}
+}

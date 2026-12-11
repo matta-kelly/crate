@@ -441,3 +441,34 @@ func TestASetupThatWritesTheCheckoutRunsInEachCheck(t *testing.T) {
 		t.Errorf("the setup steps: expected a refused prime and setup in the tools member, then setup alone, got %d", got)
 	}
 }
+
+// A check killed outright (SIGKILL runs no cleanup) leaves its pods and containers, and its network. The next check of
+// the same slot removes what carries its name before it starts, whatever its own declaration names, so a killed check
+// never blocks the next one.
+func TestACheckRemovesWhatAKilledCheckLeft(t *testing.T) {
+	t.Parallel()
+	name := fmt.Sprintf("cratetest-%d-%d", os.Getpid(), serial.Add(1))
+	w := newWorld(t, worldOpts{Kind: system.Check, Name: name, Busybox: true, Setup: "true"})
+	// what a killed run of another commit left: its network, a pod of a service this declaration does not name, a
+	// container in it
+	w.podmanOK("network", "create", w.name)
+	w.podmanOK("pod", "create", "--name", w.name+"-ghost", "--network", w.name)
+	w.podmanOK("run", "-d", "--pod", w.name+"-ghost", "--name", w.name+"-ghost-c", busyboxImage, "sleep", "infinity")
+	// a container of a slot whose name only begins the same way is another run's, and stays
+	other := w.name + "0-other"
+	w.podmanOK("run", "-d", "--name", other, busyboxImage, "sleep", "infinity")
+	t.Cleanup(func() { _, _ = w.podman("rm", "-f", "-t", "0", other) })
+
+	w.up()
+	for _, left := range w.leftovers() {
+		if strings.Contains(left, "ghost") {
+			t.Errorf("after the next check began: expected the killed one's %q gone", left)
+		}
+	}
+	if out := w.podmanOK("ps", "-a", "--format", "{{.Names}}", "--filter", "name="+other); !strings.Contains(out, other) {
+		t.Errorf("the container %s of another slot was removed", other)
+	}
+	if err := w.sys.Remove(nil); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+}

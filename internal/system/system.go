@@ -359,6 +359,14 @@ func (s *System) remove(keep []string, release bool) error {
 		}
 	}
 
+	// what is left of a run that was killed: pods and containers of this system's name that its own declaration does not
+	// name (a service of another commit, an app since removed)
+	if s.gate() {
+		if err := s.removeNamed(ctx); err != nil {
+			return err
+		}
+	}
+
 	// the tools member, and a prime a stopped run left (warm.go)
 	for _, container := range []string{s.spec.Name + "-tools", s.spec.Name + "-prime"} {
 		made, err := s.containerExists(ctx, container)
@@ -409,6 +417,35 @@ func (s *System) remove(keep []string, release bool) error {
 		s.slot.Release()
 		s.slot = nil
 		s.bound = false
+	}
+	return nil
+}
+
+// removeNamed removes each pod and container of a check's or postsubmit's name that is still there: those whose name
+// starts with <system>-. The name is a slot's (crate-<repo>-check-<n>), and the run holds the slot while it runs, so a
+// pod or a container of that name that no live run made is what a killed run left. A workspace is not swept this way:
+// its name is a folder's, and another workspace's may begin with it. A name that only begins the same way
+// (crate-repo-check-1 and crate-repo-check-10) is no match: the dash ends it.
+func (s *System) removeNamed(ctx context.Context) error {
+	prefix := s.spec.Name + "-"
+	for _, list := range []struct {
+		ask, remove []string
+	}{
+		{[]string{"pod", "ls", "--format", "{{.Name}}"}, []string{"pod", "rm", "-f"}},
+		{[]string{"ps", "-a", "--format", "{{.Names}}"}, []string{"rm", "-f", "-t", "0"}},
+	} {
+		out, err := ask(ctx, list.ask...)
+		if err != nil {
+			return err
+		}
+		for _, name := range strings.Fields(out) {
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			if _, err := s.call(ctx, append(append([]string(nil), list.remove...), name)...); err != nil {
+				return fmt.Errorf("down: %s is still there: %w", name, err)
+			}
+		}
 	}
 	return nil
 }

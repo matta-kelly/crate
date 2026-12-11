@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/fault"
@@ -52,6 +54,7 @@ type worker struct {
 	out     io.Writer
 	marked  string // the runs' changes as queue.json last showed them
 	newer   upgrader
+	ctx     context.Context // ends when crate is told to stop
 }
 
 // Work runs the repo's worker until the queue is empty. When another worker runs, it returns at once. A worker keeps
@@ -66,15 +69,27 @@ func (r *Repo) Work(out io.Writer) error {
 type upgrader func() (binary string, err error)
 
 func (r *Repo) work(window int, check checker, out io.Writer, newer upgrader) error {
+	// crate stopped by its unit or a hang-up: the runs under way are stopped, each removes its own pods, containers and
+	// network, and the worker ends once they have. A kill that cannot be caught leaves them to the next check of the slot.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
+	return r.workUntil(ctx, window, check, out, newer)
+}
+
+// workUntil is work until ctx ends.
+func (r *Repo) workUntil(ctx context.Context, window int, check checker, out io.Writer, newer upgrader) error {
 	unlock, ok, err := r.tryLock("worker.lock")
 	if err != nil || !ok {
 		return err
 	}
 	w := &worker{r: r, window: max(window, 1), check: check, busy: make([]bool, max(window, 1)),
-		results: make(chan *run), out: out, newer: newer}
+		results: make(chan *run), out: out, newer: newer, ctx: ctx}
 	for {
 		w.loop()
 		unlock()
+		if ctx.Err() != nil {
+			return nil
+		}
 		// A change that entered as the loop ended finds no worker: look once more, after the lock is free.
 		if q, err := r.readQueue(); err != nil || len(q) == 0 || paused() {
 			return err
@@ -114,6 +129,20 @@ func (w *worker) loop() {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
+		if w.ctx.Err() != nil {
+			// told to stop: the runs under way are cancelled, their changes stay queued, and the worker ends when each run
+			// has taken its system apart
+			w.cancel(0, "crate was stopped")
+			if !slices.Contains(w.busy, true) {
+				return
+			}
+			select {
+			case rn := <-w.results:
+				w.finish(rn)
+			case <-tick.C:
+			}
+			continue
+		}
 		q, err := w.r.readQueue()
 		if err != nil {
 			fmt.Fprintf(w.out, "crate: %v\n", err)
@@ -340,7 +369,7 @@ func (w *worker) fill(q []Entry) {
 			}
 			continue
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(w.ctx)
 		rn := &run{slot: slot, changes: t.in, base: base, tip: t.tip, cancel: cancel, holds: t.wait != ""}
 		w.busy[slot] = true
 		w.runs = append(w.runs, rn)
