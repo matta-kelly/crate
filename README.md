@@ -585,8 +585,11 @@ format is a public interface: a change to it is a breaking change, a major versi
   - `failed_check`: the step that failed. A check's own `test:<script>` step (a `crate-step:` line, below) when one
     failed, else the crate step (`setup`, `check`, `push`, `attach`, ...); a run with no step that failed names its
     layer
-  - `reason`: one line, at most 500 characters, of what broke and what to do. For a check or postsubmit, the last
-    meaningful lines of the failing step's output (the error, never a stack trace); a failing `test:` step's reason
+  - `reason`: one line, at most 500 characters, of what broke and what to do. For a check or postsubmit, the first
+    failure its output marks, with its message and "(and N more)": a Go test's `--- FAIL: <Test>` with its indented
+    lines (a nested subtest too), a `panic:`, a TAP or bats `not ok` with its `#` lines, an `error:` line, a compiler's
+    `file:line:` error, or a package's `FAIL`; when no line marks a failure, the last meaningful lines of the
+    failing step's output (never a stack trace); a failing `test:` step's reason
     is the lines it printed before its `crate-step:` line. A postsubmit's also says what became of it: the revert
   - `log_ref`: `<node>:<absolute path>` of a file that holds that run's output and no other run's, under the logs' root,
     `/var/log/crate/<repo>/`: for a check, postsubmit, mirror, release and the rest, `<layer>-<run id>.log`, made for

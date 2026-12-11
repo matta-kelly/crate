@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"sync"
@@ -29,6 +30,8 @@ type lastLines struct {
 	partial string
 	all     []string // the last keepLines lines
 	segment []string // the lines since the last crate-step: line
+	// the first failure each says, and how many there are: the whole output's, and the lines since the last crate-step: line
+	failAll, failSegment failures
 }
 
 func (t *lastLines) Write(p []byte) (int, error) {
@@ -54,6 +57,8 @@ func (t *lastLines) addLine(line string) {
 }
 
 func (t *lastLines) add(line string) {
+	t.failAll.line(line)
+	t.failSegment.line(line)
 	t.all = append(t.all, line)
 	if len(t.all) > keepLines {
 		t.all = t.all[len(t.all)-keepLines:]
@@ -78,8 +83,8 @@ func (t *lastLines) flush() {
 func (t *lastLines) stepped() (reason string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	reason = reasonOf(t.segment)
-	t.segment = nil
+	reason = t.failSegment.reason(t.segment)
+	t.segment, t.failSegment = nil, failures{}
 	return reason
 }
 
@@ -87,7 +92,7 @@ func (t *lastLines) stepped() (reason string) {
 func (t *lastLines) whole() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return reasonOf(t.all)
+	return t.failAll.reason(t.all)
 }
 
 var (
@@ -140,3 +145,97 @@ func first(values ...string) string {
 	}
 	return ""
 }
+
+// failures finds the failures in a stream of lines: the first one whole, and how many there are. A reader should have
+// what broke from the reason, not the tail of the output: the first line that marks a failure (a Go test's
+// "--- FAIL: <Test>", a panic, a TAP or bats "not ok", an error, a compiler's file:line error, a package's FAIL) with the
+// lines that say it (a test's indented messages, a TAP diagnostic), then "and N more" for the rest.
+type failures struct {
+	first   []string // the first failure: its marker, then its message lines
+	count   int
+	open    bool     // the last failure still takes message lines
+	pending []string // the indented lines just before a line (a verbose test says its message before its --- FAIL)
+}
+
+// messageMax is the most message lines a failure keeps.
+const messageMax = 4
+
+var (
+	goFail     = regexp.MustCompile(`^\s*--- FAIL: \S`)
+	goPackage  = regexp.MustCompile(`^FAIL(\s|$)`)
+	panicLine  = regexp.MustCompile(`^panic: `)
+	tapFail    = regexp.MustCompile(`^not ok\b`)
+	errorLine  = regexp.MustCompile(`^(error|Error|ERROR)(:|\s)`)
+	wrapper    = regexp.MustCompile("^error: Recipe `")                         // just's own line about a failed recipe
+	compileErr = regexp.MustCompile(`^[^\s:]+\.[A-Za-z]{1,4}:\d+(:\d+)?:\s*\S`) // file.go:12:3: undefined: x
+	testMsg    = regexp.MustCompile(`^\s+\S+\.[A-Za-z]{1,4}:\d+:`)              //     a_test.go:12: expected 3
+)
+
+// line takes in one line of the output.
+func (f *failures) line(line string) {
+	if f.open && f.takes(line) {
+		return
+	}
+	f.open = false
+	marker := goFail.MatchString(line) || panicLine.MatchString(line) || tapFail.MatchString(line) ||
+		(errorLine.MatchString(line) && !wrapper.MatchString(line)) || compileErr.MatchString(line) ||
+		(goPackage.MatchString(line) && f.count == 0)
+	if !marker {
+		if testMsg.MatchString(line) {
+			f.pending = append(f.pending, squeeze(line))
+			if len(f.pending) > 2 {
+				f.pending = f.pending[len(f.pending)-2:]
+			}
+		} else if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "===") {
+			f.pending = nil
+		}
+		return
+	}
+	f.count++
+	if f.count == 1 {
+		f.first = append(append([]string(nil), f.pending...), squeeze(line))
+		f.open = !compileErr.MatchString(line) && !goPackage.MatchString(line) && !errorLine.MatchString(line)
+	}
+	f.pending = nil
+}
+
+// takes says the line is one more message line of the first failure: an indented line (a test's message, a nested
+// subtest's --- FAIL), a TAP "#" line, or the first meaningful line after a panic. A stack trace is not one.
+func (f *failures) takes(line string) bool {
+	if f.count != 1 || len(f.first) > messageMax+1 {
+		return false
+	}
+	if noise.MatchString(line) {
+		return strings.TrimSpace(line) == "" // a blank line does not end it
+	}
+	if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "#") {
+		f.first = append(f.first, squeeze(line))
+		return true
+	}
+	if panicLine.MatchString(f.first[len(f.first)-1]) && len(f.first) == 1 && !strings.HasPrefix(line, "goroutine") {
+		f.first = append(f.first, squeeze(line))
+		return true
+	}
+	return false
+}
+
+// reason is the first failure with "(and N more)" for the rest, at most reasonBudget characters; the last meaningful
+// lines of lines when no line marked a failure.
+func (f *failures) reason(lines []string) string {
+	if f.count == 0 {
+		return reasonOf(lines)
+	}
+	more := ""
+	if f.count > 1 {
+		more = fmt.Sprintf(" (and %d more)", f.count-1)
+	}
+	text := strings.Join(f.first, " | ")
+	if room := reasonBudget - utf8.RuneCountInString(more); utf8.RuneCountInString(text) > room {
+		text = string([]rune(text)[:room-1]) + "…"
+	}
+	text += more
+	return text
+}
+
+// squeeze is a line with its edges trimmed and each run of spaces one space.
+func squeeze(line string) string { return strings.Join(strings.Fields(line), " ") }
