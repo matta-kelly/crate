@@ -61,18 +61,44 @@ func mkdir(dir string) error {
 	return mendDir(dir)
 }
 
-// mendDir takes a folder's permission bits to 0750 and leaves its setgid as it is: chmod(2) clears setgid when the caller
-// is not in the folder's group, so a chmod that asked for it would take it away from a good folder.
+// mendDir takes a folder to its mode: 0750, and setgid where crate may give it. chmod(2) clears setgid whatever the
+// request when the caller is not in the folder's group, so a caller outside the group (a worker, until its user manager
+// restarts) never asks for the mode when the folder has it, and never asks at all unless a bit is wrong; a caller in
+// the group (crate apply, a service started with the account's groups) puts setgid back where it was lost.
 func mendDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
-	want := 0o750 | info.Mode()&os.ModeSetgid
-	if info.Mode()&(os.ModePerm|os.ModeSetgid) == want {
+	have := info.Mode() & (os.ModePerm | os.ModeSetgid)
+	want := dirMode(info.Mode(), inGroup(groupOf(info)))
+	if have == want {
 		return nil
 	}
 	return os.Chmod(dir, want)
+}
+
+// dirMode is the mode to give a folder that has current: 0750, with setgid when the caller is in the folder's group (and
+// so may set it) or the folder has it already (and a chmod that does not ask for it would not take it off).
+func dirMode(current os.FileMode, member bool) os.FileMode {
+	if member || current&os.ModeSetgid != 0 {
+		return DirMode
+	}
+	return 0o750
+}
+
+// inGroup says this process is in the group: its own, or one of its supplementary groups.
+func inGroup(gid int) bool {
+	if gid == os.Getegid() {
+		return true
+	}
+	groups, _ := os.Getgroups()
+	for _, g := range groups {
+		if g == gid {
+			return true
+		}
+	}
+	return false
 }
 
 // Open opens a log, for appending, made if it is missing, with the logs' mode. Its folder is made when it is the last

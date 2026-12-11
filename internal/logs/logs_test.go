@@ -149,8 +149,8 @@ func TestFixTakesAFolderAndItsLogsToTheLogsModes(t *testing.T) {
 	if err := logs.Fix(dir, ".log"); err != nil {
 		t.Fatal(err)
 	}
-	if got := mode(t, dir); got != 0o750 { // setgid is the root's to give, never asked for by a chmod
-		t.Errorf("the folder: expected 0750, got %v", got)
+	if got := mode(t, dir); got != logs.DirMode { // this process is in the folder's group, so it may give setgid
+		t.Errorf("the folder: expected %v, got %v", logs.DirMode, got)
 	}
 	if got := mode(t, log); got != logs.FileMode {
 		t.Errorf("the log: expected %v, got %v", logs.FileMode, got)
@@ -160,5 +160,59 @@ func TestFixTakesAFolderAndItsLogsToTheLogsModes(t *testing.T) {
 	}
 	if err := logs.Fix(filepath.Join(dir, "none"), ".log"); err != nil {
 		t.Errorf("a folder that is not there is nothing to mend, got %v", err)
+	}
+}
+
+// The mode of a folder: setgid where the caller may set it or the folder has it, never asked for by a caller outside the
+// group, since chmod(2) would take it off instead.
+func TestAFoldersModeKeepsSetgidAndAsksForItOnlyOfAMember(t *testing.T) {
+	rows := []struct {
+		name    string
+		current os.FileMode
+		member  bool
+		want    os.FileMode
+	}{
+		{"a member mends a folder that lost setgid", 0o750, true, logs.DirMode},
+		{"a member keeps it", logs.DirMode, true, logs.DirMode},
+		{"a caller outside the group keeps a folder's setgid", logs.DirMode | 0o005, false, logs.DirMode},
+		{"a caller outside the group does not ask for it", 0o755, false, 0o750},
+	}
+	for _, row := range rows {
+		if got := logs.DirModeFor(row.current, row.member); got != row.want {
+			t.Errorf("%s: expected %v, got %v", row.name, row.want, got)
+		}
+	}
+}
+
+// A member of the folder's group, as crate apply is, puts setgid back on a folder that lost it, and then a log with
+// another group is mended into the folder's.
+func TestAMemberPutsSetgidBackAndFixMendsTheLogsAfterIt(t *testing.T) {
+	_, gid := logstest.Root(t)
+	if err := logs.Ready("a"); err != nil {
+		t.Fatal(err)
+	}
+	dir := logs.Dir("a")
+	if err := os.Chmod(dir, 0o750); err != nil { // setgid lost, as a worker's chmod loses it
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "check-1.log")
+	if err := os.WriteFile(log, []byte("x\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(log, -1, os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	then := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(log, then, then); err != nil {
+		t.Fatal(err)
+	}
+	if err := logs.Fix(dir, ".log"); err != nil {
+		t.Fatal(err)
+	}
+	if got := mode(t, dir); got != logs.DirMode {
+		t.Errorf("the folder: expected setgid put back (%v), got %v", logs.DirMode, got)
+	}
+	if g := logstest.GroupOf(t, log); g != gid {
+		t.Errorf("the log: expected the folder's group %d after the mend, got %d", gid, g)
 	}
 }
