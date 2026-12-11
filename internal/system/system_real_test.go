@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -28,9 +29,15 @@ import (
 )
 
 const (
-	alpine       = "docker.io/library/alpine:latest"
-	busyboxImage = "docker.io/library/busybox:latest"
-	timeout      = 5 * time.Minute
+	alpine = "docker.io/library/alpine:latest"
+	// devImagePrefix names the [dev] image of each world: a name of this machine's own (localhost/), never a public
+	// registry's, and its own for each world. A world's dev image is then its own to tag, build and drop: crate drops a
+	// repo's other dev images when it makes a new one (dropOlder), so worlds that shared one name would drop each
+	// other's mid-test. A world that has no dev image tagged finds it missing and builds it, as `crate dev-image local`
+	// does for an image no one has made.
+	devImagePrefix = "localhost/crate-test/"
+	busyboxImage   = "docker.io/library/busybox:latest"
+	timeout        = 5 * time.Minute
 )
 
 var serial atomic.Int64
@@ -117,7 +124,7 @@ name = %s
 %s
 
 [dev]
-image = "docker.io/library/alpine"
+image = "`+w.devImage()+`"
 containerfile = ".crate/Containerfile"
 inputs = [".crate/Containerfile", "package-lock.json"]
 
@@ -186,6 +193,9 @@ spec:
 `
 }
 
+// devImage is this world's [dev] image: its own, by its name.
+func (w *world) devImage() string { return devImagePrefix + w.name }
+
 func (w *world) write(path, body string) {
 	w.t.Helper()
 	if err := os.MkdirAll(filepath.Dir(filepath.Join(w.root, path)), 0o755); err != nil {
@@ -219,7 +229,7 @@ func (w *world) tagDevImage(busybox bool) {
 		w.t.Fatalf("git ls-tree: %v", err)
 	}
 	sum := sha256.Sum256(listing)
-	tag := "docker.io/library/alpine:" + hex.EncodeToString(sum[:])[:16]
+	tag := w.devImage() + ":" + hex.EncodeToString(sum[:])[:16]
 	base := alpine
 	if busybox {
 		base = busyboxImage
@@ -228,6 +238,7 @@ func (w *world) tagDevImage(busybox bool) {
 		w.podmanOK("pull", "-q", base)
 	}
 	w.podmanOK("tag", base, tag)
+	w.t.Cleanup(func() { _, _ = w.podman("image", "rm", tag) })
 }
 
 // up holds, images and makes the system.
@@ -287,61 +298,24 @@ func (w *world) podmanOK(args ...string) string {
 	return out
 }
 
-// leftovers are the containers, pods, volumes and networks of this world that podman still holds.
+// objects are the containers, pods, volumes, networks and secrets of this world that podman still holds: those named
+// as the world is, or by its name and a dash. Not those of another world whose name only begins the same (cratetest-1-1
+// is not cratetest-1-10's).
+func (w *world) objects() []object {
+	return listObjects("^" + regexp.QuoteMeta(w.name) + "(-|$)")
+}
+
+// leftovers are the names of this world's objects that podman still holds.
 func (w *world) leftovers() []string {
-	w.t.Helper()
 	var found []string
-	for _, ask := range [][]string{
-		{"ps", "-a", "--format", "{{.Names}}"},
-		{"pod", "ls", "--format", "{{.Name}}"},
-		{"volume", "ls", "--format", "{{.Name}}"},
-		{"network", "ls", "--format", "{{.Name}}"},
-		{"secret", "ls", "--format", "{{.Name}}"},
-	} {
-		out, err := w.podman(ask...)
-		if err != nil {
-			w.t.Fatalf("podman %v: %v\n%s", ask, err, out)
-		}
-		for _, name := range strings.Fields(out) {
-			if strings.HasPrefix(name, w.name) {
-				found = append(found, name)
-			}
-		}
+	for _, o := range w.objects() {
+		found = append(found, o.name)
 	}
 	return found
 }
 
-func (w *world) sweep() {
-	for _, ask := range [][]string{
-		{"ps", "-a", "--format", "{{.Names}}"},
-		{"pod", "ls", "--format", "{{.Name}}"},
-		{"volume", "ls", "--format", "{{.Name}}"},
-		{"network", "ls", "--format", "{{.Name}}"},
-		{"secret", "ls", "--format", "{{.Name}}"},
-	} {
-		out, err := w.podman(ask...)
-		if err != nil {
-			continue
-		}
-		for _, name := range strings.Fields(out) {
-			if !strings.HasPrefix(name, w.name) {
-				continue
-			}
-			switch ask[0] {
-			case "ps":
-				_, _ = w.podman("rm", "-f", "-t", "0", name)
-			case "pod":
-				_, _ = w.podman("pod", "rm", "-f", name)
-			case "volume":
-				_, _ = w.podman("volume", "rm", "-f", name)
-			case "network":
-				_, _ = w.podman("network", "rm", "-f", name)
-			case "secret":
-				_, _ = w.podman("secret", "rm", name)
-			}
-		}
-	}
-}
+// sweep removes this world's objects.
+func (w *world) sweep() { removeAll(w.objects()) }
 
 func (w *world) mustLeaveNothing() {
 	w.t.Helper()
@@ -776,13 +750,6 @@ func TestDownPutsItsOutputToTheCaller(t *testing.T) {
 	if len(w.out.String()) == before {
 		t.Errorf("down's output: expected a step's line, got nothing past %q", w.out.String())
 	}
-}
-
-// TestMain runs the tests, then stops this run's own slice, crate-test-<pid>.slice, under which each test's slice is.
-func TestMain(m *testing.M) {
-	code := m.Run()
-	_ = exec.Command("systemctl", "--user", "stop", fmt.Sprintf("crate-test-%d.slice", os.Getpid())).Run()
-	os.Exit(code)
 }
 
 // --- placement ---

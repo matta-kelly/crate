@@ -309,7 +309,7 @@ func TestTheSmokeOfANewImageIsSetupWithNoNetwork(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tag := "docker.io/library/alpine:" + hash // [dev] image, the world's
+			tag := w.devImage() + ":" + hash // [dev] image, the world's
 			t.Cleanup(func() { _, _ = w.podman("image", "rm", tag) })
 			if err := w.sys.Hold(); err != nil {
 				t.Fatalf("Hold: %v", err)

@@ -639,5 +639,14 @@ podman).
   to the record (layer `release`, app `crate`, its version, the artifact with its digest, the commit), so crate's own
   chain is whole; `CRATE_JOURNAL=off` keeps it out of the journal, as a test does
 - `just rollback <major.minor.patch>`: move the major tag back
+- test sets: the system tests (`internal/system`) make sets of podman objects named `cratetest-<pid>-<n>...` and
+  slices `crate-test-<pid>...`; their `<pid>` is the run's owner. A run removes its own sets on every way out (the end
+  of the tests, TERM, INT, HUP, and just before the go test timeout), and begins by removing the sets of owners that
+  are dead. An owner is dead when its pid has no process, or its process started at another time than the run's marker
+  says (a volume `cratetest-<pid>-owner` with the label `crate.test.owner=<pid>:<start time>`, so a reused pid is
+  never taken for the owner). A set with no marker is judged by its objects: live only when its pid is alive and the
+  object is newer than that process; an object of unknown age is live, so the sweep never removes what it cannot tell.
+  Each test world has a dev image of its own (`localhost/crate-test/<world>`), and its parts are matched by its name
+  and a dash, so one world never removes another's. The package runs 8 tests at once, whatever the machine's CPUs
 - limits: every outside call has one (`internal/limit`); `CRATE_LIMIT_SCALE` shrinks them for tests
 - processes: every call runs in its own process group (`internal/process`), so a stopped call leaves nothing behind
