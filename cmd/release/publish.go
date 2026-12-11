@@ -7,6 +7,7 @@ import (
 
 	"github.com/matta-kelly/crate/internal/gate"
 	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/record"
 )
 
 // publish: from a clean main equal to GitHub's, run crate's check, tag v<version>, move the major tag to it,
@@ -81,7 +82,7 @@ func publish(v version, dryRun bool) error {
 	if err := putAsset(v.major, path, "crate "+v.major+": the latest "+v.major+" version"); err != nil {
 		return err
 	}
-	pin, err := pushArtifact(v, commit, files)
+	pin, digest, err := pushArtifact(v, commit, files)
 	if err != nil {
 		return err
 	}
@@ -89,6 +90,7 @@ func publish(v version, dryRun bool) error {
 		fmt.Printf("release: %s, and %s points at it (no artifact: CRATE_RELEASE_ARTIFACT=off)\n", v.tag, v.major)
 		return nil
 	}
+	recordPublished(v, commit, digest)
 	// the server's update bot watches this event, so it proposes the pin at once, not at its next pass
 	gate.Event("crate", gate.EventPublished, commit)
 	fmt.Printf("release: %s, and %s points at it; a node pins it as:\n%s\n", v.tag, v.major, pin)
@@ -145,4 +147,14 @@ func tagAt(tag string) (string, error) {
 		return "", nil
 	}
 	return git("rev-parse", "refs/tags/"+tag+"^{commit}")
+}
+
+// recordPublished puts crate's own published line on the record, as the lines of the apps and artifacts it publishes
+// are: layer release, app crate, the version as a pin names it, the artifact with its digest, and the commit. It is
+// the first hop of crate's own chain. The line goes to this account's record and to the journal, which the node's
+// shipper reads; CRATE_JOURNAL=off keeps it out of the journal, as it does for a test.
+func recordPublished(v version, commit, digest string) {
+	record.Journal = os.Getenv(record.JournalEnv) != "off"
+	run := record.Start(record.Person(), nil, record.Line{Layer: record.LayerRelease, Repo: "crate", Commit: commit})
+	run.End(record.Pass, record.Detail{App: "crate", Version: v.tag, Ref: Artifact + "@" + digest})
 }

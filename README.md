@@ -534,7 +534,7 @@ or a commit status (status).
 A line is the drivetrain's `change_event`, version 1, and nothing else: the record has one vocabulary, with no mapping
 layer between crate's lines and what Loki holds. crate is the one source of the contract: a JSON Schema,
 `internal/record/change-event.schema.json`, embedded in the binary (`record.Schema`), and no other repo keeps a copy.
-Its `source` names every emitter of the drivetrain (`crate`, `monkeydo`, `renovate`, `bootc`); crate emits `crate`. The
+Its `source` names every emitter of the drivetrain (`crate`, `monkeydo`, `renovate`, `bootc`, `registry`); crate emits `crate`. `registry` is a watcher of the registry (in dazoo), which writes the published line of each image GitHub builds, with its `layer` `registry` and, in `observed_at`, when it saw the image; its totals need no `failed_check`, `reason` or `log_ref`, which crate, monkeydo and bootc totals do. The
 Go type is `record.Line`, the emitter's side of it, and a test checks each kind of line crate writes against it. The
 format is a public interface: a change to it is a breaking change, a major version of crate.
 
@@ -577,6 +577,10 @@ format is a public interface: a change to it is a breaking change, a major versi
     (`<publish>-quadlets@sha256:...` for an app, so the pin line `<app> <tag> <artifact> <digest>` is these three).
     `app` is also on a `build` and an `app` step: the app's name. `branch` is the update bot's branch of an `intake`
     or a `status`
+  - `version` is as a pin names it, never with a tag's `v`: `0.9.24`, not `v0.9.24`. The record takes the `v` off
+    (`record.PinVersion`) and the contract refuses it, so a release line, an artifact line and a node's pin join by
+    the same string
+  - `observed_at`: when the emitter saw the event, where that differs from `ts`; crate's own lines have none
 - a fail or an error total line says three more things: `failed_check`, `reason` and `log_ref`
   - `failed_check`: the step that failed. A check's own `test:<script>` step (a `crate-step:` line, below) when one
     failed, else the crate step (`setup`, `check`, `push`, `attach`, ...); a run with no step that failed names its
@@ -631,7 +635,9 @@ podman).
 
 - `just release <major.minor.patch>`: tag the version, move the major tag, and publish `crate-linux-amd64.tar.gz` to
   the GitHub release and to `ghcr.io/matta-kelly/crate:<version>`. Needs `gh` logged in, and the push login
-  (`~/.config/crate/push-auth.json`, a token with `write:packages`)
+  (`~/.config/crate/push-auth.json`, a token with `write:packages`). The release writes crate's own published line
+  to the record (layer `release`, app `crate`, its version, the artifact with its digest, the commit), so crate's own
+  chain is whole; `CRATE_JOURNAL=off` keeps it out of the journal, as a test does
 - `just rollback <major.minor.patch>`: move the major tag back
 - limits: every outside call has one (`internal/limit`); `CRATE_LIMIT_SCALE` shrinks them for tests
 - processes: every call runs in its own process group (`internal/process`), so a stopped call leaves nothing behind

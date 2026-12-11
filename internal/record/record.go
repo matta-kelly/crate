@@ -21,6 +21,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -118,6 +119,19 @@ func VerdictOf(err error) string {
 	return Error
 }
 
+// versionTag is a version tag's prefix: v before the first digit, alone or after a package's folder (crate-v8.1.1).
+var versionTag = regexp.MustCompile(`(^|-)v([0-9].*)$`)
+
+// PinVersion is a version as a pin names it: a tag without its v (v0.9.24 is 0.9.24, tools-v1.2 is 1.2). A version
+// that is no tag (a build number) stays as it is. Every line has its version by this, so the lines of one version (the
+// release's, the artifact's, a node's pin) join exactly.
+func PinVersion(version string) string {
+	if m := versionTag.FindStringSubmatch(version); m != nil {
+		return m[2]
+	}
+	return version
+}
+
 // ReasonMax is the most characters of a reason (the contract's maxLength).
 const ReasonMax = 500
 
@@ -125,6 +139,7 @@ const ReasonMax = 500
 type Line struct {
 	SchemaVersion int      `json:"schema_version"`
 	Ts            string   `json:"ts"`
+	ObservedAt    string   `json:"observed_at,omitempty"` // when a watcher saw the event, where that differs from ts; crate's own lines have none
 	Source        string   `json:"source"`
 	Event         string   `json:"event"`
 	Layer         string   `json:"layer"`
@@ -281,7 +296,7 @@ func (r *Run) End(verdict string, d Detail) {
 	log := r.log
 	r.mu.Unlock()
 	line := r.line(Total, time.Since(r.start), verdict, d.Reason)
-	line.Landed, line.Changes, line.App, line.Version, line.Ref, line.Branch = d.Landed, d.Changes, d.App, d.Version, d.Ref, d.Branch
+	line.Landed, line.Changes, line.App, line.Version, line.Ref, line.Branch = d.Landed, d.Changes, d.App, PinVersion(d.Version), d.Ref, d.Branch
 	if verdict != Pass {
 		pick := firstFailing(failing)
 		line.FailedCheck = first(d.FailedCheck, pick.Step, r.base.Layer)
@@ -396,7 +411,7 @@ func Append(path string, run Line, step string, d time.Duration, verdict string,
 	stamp(&run)
 	run.Step, run.Verdict = step, verdict
 	run.DurationS = math.Round(d.Seconds()*10) / 10
-	run.Landed, run.Changes, run.App, run.Version, run.Ref, run.Branch = detail.Landed, detail.Changes, detail.App, detail.Version, detail.Ref, detail.Branch
+	run.Landed, run.Changes, run.App, run.Version, run.Ref, run.Branch = detail.Landed, detail.Changes, detail.App, PinVersion(detail.Version), detail.Ref, detail.Branch
 	if verdict != Pass {
 		run.FailedCheck = first(detail.FailedCheck, run.Layer)
 		run.Reason = Clip(first(detail.Reason, "crate did not say why it ended: "+verdict))

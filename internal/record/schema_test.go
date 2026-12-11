@@ -287,3 +287,52 @@ func TestADeclaredImagesPublishNamesItsAppAndVersion(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A version is as a pin names it: a line's version never has a tag's v, so the release's line, the artifact's and a
+// node's pin join exactly. The contract refuses a v, and the record takes it off.
+func TestAVersionIsAsAPinNamesItNeverWithATagsV(t *testing.T) {
+	for in, want := range map[string]string{"v0.9.24": "0.9.24", "v8.1.1": "8.1.1", "tools-v1.2": "1.2", "1092": "1092", "0.9.24": "0.9.24", "vault": "vault"} {
+		if got := PinVersion(in); got != want {
+			t.Errorf("PinVersion(%q) = %q, want %q", in, got, want)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "crate", "log.jsonl")
+	run := Start(path, nil, Line{Layer: LayerRelease, Repo: "dazoo", Commit: sha})
+	run.End(Pass, Detail{App: "monkeydo", Version: "v0.9.24"})
+	Append(path, Line{Run: ID(), Layer: LayerRelease, Repo: "dazoo", Commit: sha}, Total, time.Second, Pass, Detail{App: "monkeydo", Version: "v0.9.25"})
+	schema := contract(t)
+	var versions []string
+	for _, raw := range lines(t, path) {
+		var l Line
+		if err := json.Unmarshal(raw, &l); err != nil {
+			t.Fatal(err)
+		}
+		versions = append(versions, l.Version)
+		if err := validate(schema, raw); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+	if strings.Join(versions, " ") != "0.9.24 0.9.25" {
+		t.Errorf("expected the versions without their v, got %v", versions)
+	}
+	if err := validate(schema, []byte(`{"schema_version":1,"ts":"2026-12-11T00:00:00Z","source":"crate","event":"published","layer":"release","run":"a","step":"total","verdict":"pass","repo":"dazoo","commit":"`+sha+`","version":"v0.9.24"}`)); err == nil {
+		t.Error("expected the contract to refuse a version with a tag's v")
+	}
+}
+
+// A registry watcher writes the published line of an image GitHub builds: source and layer registry, seen after it was
+// published (observed_at), and its totals need no failed_check, reason or log_ref. crate's own still do.
+func TestARegistryWatchersLineFollowsTheContract(t *testing.T) {
+	schema := contract(t)
+	registry := `{"schema_version":1,"ts":"2026-12-11T00:00:00Z","observed_at":"2026-12-11T00:03:00Z","source":"registry","event":"published","layer":"registry","run":"a","step":"total","verdict":"pass","repo":"dazoo","commit":"` + sha + `","app":"zookeeper","version":"1092","ref":"ghcr.io/o/zookeeper@sha256:` + strings.Repeat("e", 64) + `"}`
+	if err := validate(schema, []byte(registry)); err != nil {
+		t.Errorf("a registry line: %v", err)
+	}
+	failed := strings.Replace(strings.Replace(registry, `"verdict":"pass"`, `"verdict":"error"`, 1), `"source":"registry"`, `"source":"%s"`, 1)
+	if err := validate(schema, []byte(strings.Replace(failed, "%s", "registry", 1))); err != nil {
+		t.Errorf("a registry error total needs no failed_check, reason or log_ref: %v", err)
+	}
+	if err := validate(schema, []byte(strings.Replace(failed, "%s", "crate", 1))); err == nil {
+		t.Error("expected a crate error total with no failed_check, reason and log_ref to be refused")
+	}
+}

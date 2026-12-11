@@ -132,29 +132,29 @@ const Artifact = "ghcr.io/matta-kelly/crate"
 
 // pushArtifact pushes the files as Artifact:<version>, one tar.gz layer, crate.tar.gz, as crate's [[artifacts]] are
 // pushed, with crate's push login (ship.AuthFile, a token with write:packages), and gives the pin line: "" when
-// CRATE_RELEASE_ARTIFACT=off.
-func pushArtifact(v version, commit string, files []ship.File) (string, error) {
+// CRATE_RELEASE_ARTIFACT=off, and the pushed manifest's digest.
+func pushArtifact(v version, commit string, files []ship.File) (pin, digest string, err error) {
 	if os.Getenv("CRATE_RELEASE_ARTIFACT") == "off" {
-		return "", nil
+		return "", "", nil
 	}
 	authfile := ship.AuthFile()
 	if err := ship.Login(authfile); err != nil {
-		return "", err
+		return "", "", err
 	}
 	when, err := git("show", "-s", "--format=%cI", commit)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	created, err := time.Parse(time.RFC3339, when)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Push())
 	defer cancel()
 	pushed, err := ship.PushArtifact(ctx, files, ship.Program(Artifact), "https://github.com/matta-kelly/crate", commit,
 		created, v.number, authfile)
 	if err != nil {
-		return "", fmt.Errorf("the push to %s:%s: %w (the push login %s needs write:packages)", Artifact, v.number, err, authfile)
+		return "", "", fmt.Errorf("the push to %s:%s: %w (the push login %s needs write:packages)", Artifact, v.number, err, authfile)
 	}
-	return ship.Pin("crate", v.number, Artifact, pushed.Digest), nil
+	return ship.Pin("crate", v.number, Artifact, pushed.Digest), pushed.Digest, nil
 }

@@ -23,14 +23,20 @@
       "format": "date-time",
       "description": "when the step ended, RFC 3339, UTC"
     },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "when the emitter saw the event, RFC 3339, UTC, where that differs from ts (a watcher sees an image after it was published)"
+    },
     "source": {
       "enum": [
         "crate",
         "monkeydo",
         "renovate",
-        "bootc"
+        "bootc",
+        "registry"
       ],
-      "description": "the emitter; also the Loki label. bootc: an immutable node's boot into a new image"
+      "description": "the emitter; also the Loki label. bootc: an immutable node's boot into a new image. registry: a watcher of the registry, which writes the published line of an image GitHub builds"
     },
     "event": {
       "enum": [
@@ -55,7 +61,8 @@
         "cache",
         "image",
         "status",
-        "deploy"
+        "deploy",
+        "registry"
       ],
       "description": "what gave the verdict: a back-pressure layer or the emitter's step kind"
     },
@@ -104,7 +111,10 @@
     },
     "version": {
       "type": "string",
-      "description": "the app's version: the alias that carries a published commit to a node"
+      "not": {
+        "pattern": "^v[0-9]"
+      },
+      "description": "the app's version as a pin names it, never with a tag's v (0.9.24, not v0.9.24): the alias that carries a published commit to a node, and the key every hop of it joins by"
     },
     "ref": {
       "type": "string",

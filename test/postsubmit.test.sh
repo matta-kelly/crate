@@ -71,7 +71,7 @@ if [ "$(main_of "$tmp/repo.git")" = "$head" ] &&
   ok "a green postsubmit leaves main as it is"
 else not_ok "a green postsubmit leaves main as it is" "$(record)"; fi
 if has ".layer == \"postsubmit\" and .commit == \"$head\" and .step == \"check\" and .duration_s >= 0" &&
-  has ".layer == \"release\" and .commit == \"$head\" and .version == \"v0.1.1\"" &&
+  has ".layer == \"release\" and .commit == \"$head\" and .version == \"0.1.1\"" &&
   grep -q "^crate: .*; total [0-9]*s, pass$" "$(log_of "$head")"; then
   ok "postsubmit and its release are runs on the record, with the summary in its log"
 else not_ok "postsubmit and its release are runs on the record, with the summary in its log" "$(record)"; fi
