@@ -17,6 +17,7 @@ import (
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/router"
+	"github.com/matta-kelly/crate/internal/secrets"
 	"github.com/matta-kelly/crate/internal/ship"
 )
 
@@ -78,6 +79,8 @@ func (s *System) shape(a declaration.App, image string, dev *Dev) (Render, error
 	if err == nil {
 		var r Render
 		if r, err = render(definition, values, s.spec.Name, a.Name, image, dev); err == nil {
+			// the Secrets crate mounts into this system's pods are secrets of its run: masked in its output until it is down
+			s.release = append(s.release, secrets.Hold(r.Values...))
 			return r, nil
 		}
 	}

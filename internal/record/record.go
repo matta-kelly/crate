@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/logs"
+	"github.com/matta-kelly/crate/internal/secrets"
 )
 
 // Schema is the change_event contract, version 1: a JSON Schema, 2020-12.
@@ -472,6 +474,7 @@ type logFile struct {
 	path    string
 	mu      sync.Mutex
 	f       *os.File
+	w       *secrets.Writer // f, through the mask: no value crate holds as a secret reaches a run's output
 	written bool
 }
 
@@ -479,15 +482,14 @@ func (l *logFile) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.f == nil {
-		_ = os.MkdirAll(filepath.Dir(l.path), 0o755)
-		f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+		f, err := logs.Open(l.path) // its folder and its mode and group are the logs' (internal/logs)
 		if err != nil {
 			return len(p), nil // the record never fails a run
 		}
-		l.f = f
+		l.f, l.w = f, secrets.Mask(f)
 	}
 	l.written = true
-	return l.f.Write(p)
+	return l.w.Write(p)
 }
 
 // close closes the file: a run writes to it no more.
@@ -495,8 +497,9 @@ func (l *logFile) close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.f != nil {
+		_ = l.w.Close()
 		l.f.Close()
-		l.f = nil
+		l.f, l.w = nil, nil
 	}
 }
 
@@ -533,6 +536,7 @@ func appendLine(path string, line Line) {
 	if err != nil {
 		return
 	}
+	data = []byte(secrets.MaskString(string(data))) // a reason is text from a tool: no value crate holds as a secret in it
 	if Journal {
 		toJournal(data)
 	}

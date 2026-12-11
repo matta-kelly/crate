@@ -70,6 +70,7 @@ type System struct {
 	playedApps []declaration.App
 	placed     machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
 	remote     func() bool       // whether podman is a client of a remote engine; engineRemote when nil
+	release    []func()          // lets go of the Secrets held as the run's (secrets.Hold), when the system is down
 }
 
 // New makes a system on m. It starts nothing.
@@ -319,6 +320,12 @@ func (s *System) Remove(keep []string) error { return s.remove(keep, true) }
 // remove takes the system apart. It releases the slot only when it finishes, and writes a line only for a
 // part it found and removed, so a second down says nothing.
 func (s *System) remove(keep []string, release bool) error {
+	defer func() {
+		for _, r := range s.release {
+			r()
+		}
+		s.release = nil
+	}()
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
 	defer cancel()
 	kept := map[string]bool{}

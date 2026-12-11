@@ -227,6 +227,9 @@ func applyVerb(args []string) error {
 					fmt.Fprintf(os.Stderr, "crate: %s: %v\n", repo, err)
 					failed = true
 				}
+				if err := r.FixLogs(); err != nil {
+					fmt.Fprintf(os.Stderr, "crate: %s: the logs' mode and group: %v\n", repo, err)
+				}
 				if n, err := r.Sweep(time.Now()); err != nil {
 					fmt.Fprintf(os.Stderr, "crate: %s: the run output's sweep: %v\n", repo, err)
 				} else if n > 0 {

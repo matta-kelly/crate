@@ -65,3 +65,31 @@ func TestACacheThatCannotAskTheStoreIsAnErrorOfTheCache(t *testing.T) {
 		t.Errorf("expected a held step and a total, both error, naming podman image exists, got %+v", steps)
 	}
 }
+
+// A value crate holds as a secret never reaches a change's log: not what a run streams into it (entryLogs), and not a
+// line crate appends to it (appendTo).
+func TestNoSecretReachesAChangesLog(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	secret := "registry-write-token-0123456789"
+	if err := os.MkdirAll(filepath.Join(config, "crate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "crate", "push-auth.json"), []byte(`{"auths":{"ghcr.io":{"password":"`+secret+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, "")
+	sha := f.change("a change", map[string]string{"x": "1"})
+	out, closeLogs := f.repo.entryLogs([]string{sha})
+	_, _ = out.Write([]byte("check said " + secret[:10]))
+	_, _ = out.Write([]byte(secret[10:] + "\n"))
+	closeLogs()
+	appendTo(f.repo.entryLog(sha), "crate: crate could not check it ("+secret+")")
+	data, err := os.ReadFile(f.repo.entryLog(sha))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), secret) || strings.Count(string(data), "***") != 2 {
+		t.Errorf("expected the secret masked in both, got\n%s", data)
+	}
+}

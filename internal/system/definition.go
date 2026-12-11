@@ -2,6 +2,7 @@ package system
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -53,6 +54,7 @@ type Render struct {
 	Ports     []Port   // the app's container's ports, by name
 	Health    bool     // the app's container has a livenessProbe, which podman runs as its health check
 	Secrets   []string // the podman secrets the play makes, one per Secret: <system>-<app>-<its name>
+	Values    []string // each value of those Secrets, as the check will hold it: crate masks them in the run's output
 }
 
 // readDefinition reads app.yaml and dev.yaml from the app's folder in the checkout.
@@ -112,6 +114,7 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 			renamed[name] = out.Pod + "-" + name
 			setScalar(meta, "name", renamed[name])
 			out.Secrets = append(out.Secrets, renamed[name])
+			out.Values = append(out.Values, secretValues(r)...)
 		default:
 			return Render{}, fmt.Errorf("%s: a document that is not a ConfigMap or a Secret: %s", DevValuesFile, scalar(r, "kind"))
 		}
@@ -378,4 +381,24 @@ func (s *System) removeDefined(ctx context.Context, pod string, secrets []string
 		}
 	}
 	return nil
+}
+
+// secretValues are the values of a Secret document: each of stringData as it is, and each of data as it is and
+// decoded (base64, as Kubernetes keeps it).
+func secretValues(secret *yaml.Node) []string {
+	var values []string
+	if m := field(secret, "stringData"); m != nil && m.Kind == yaml.MappingNode {
+		for i := 1; i < len(m.Content); i += 2 {
+			values = append(values, m.Content[i].Value)
+		}
+	}
+	if m := field(secret, "data"); m != nil && m.Kind == yaml.MappingNode {
+		for i := 1; i < len(m.Content); i += 2 {
+			values = append(values, m.Content[i].Value)
+			if dec, err := base64.StdEncoding.DecodeString(m.Content[i].Value); err == nil {
+				values = append(values, string(dec))
+			}
+		}
+	}
+	return values
 }

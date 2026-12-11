@@ -161,6 +161,16 @@ func cacheFile(installation int64) string {
 	return filepath.Join(dir, "crate", "github-token-"+strconv.FormatInt(installation, 10)+".json")
 }
 
+// TokenFiles are the files that hold the installation tokens crate cached: $XDG_RUNTIME_DIR/crate/github-token-*.json.
+func TokenFiles() []string {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir == "" {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(dir, "crate", "github-token-*.json"))
+	return files
+}
+
 func cached(file string) (string, bool) {
 	if file == "" {
 		return "", false

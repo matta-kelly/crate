@@ -12,6 +12,7 @@ import (
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/record"
+	"github.com/matta-kelly/crate/internal/secrets"
 	"github.com/matta-kelly/crate/internal/system"
 )
 
@@ -230,5 +231,5 @@ func appendTo(path, text string) {
 		return
 	}
 	defer f.Close()
-	fmt.Fprintln(f, text)
+	fmt.Fprintln(f, secrets.MaskString(text))
 }

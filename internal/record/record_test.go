@@ -207,3 +207,44 @@ func TestVerdictOfIsFailOnlyForTheChangesOwn(t *testing.T) {
 		}
 	}
 }
+
+// A value crate holds as a secret never reaches the record: not a run's output file (what the run writes, its failure's
+// reason and its summary), and not a line of the record (a reason from a tool that echoed its input).
+func TestNoSecretReachesARunsOutputOrItsLines(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	secret := "registry-write-token-0123456789"
+	if err := os.MkdirAll(filepath.Join(config, "crate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "crate", "push-auth.json"), []byte(`{"auths":{"ghcr.io":{"password":"`+secret+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "log.jsonl")
+	r := Start(path, nil, Line{Layer: LayerCheck, Repo: "r", Commit: sha})
+	out := r.Output(filepath.Join(dir, "output"))
+	half := len(secret) / 2
+	_, _ = out.Write([]byte("the push said " + secret[:half]))
+	_, _ = out.Write([]byte(secret[half:] + "\n"))
+	r.Step(Push).End(errors.New("push: denied for " + secret))
+	r.End(Error, Detail{Reason: "podman: " + secret})
+
+	files, _ := filepath.Glob(filepath.Join(dir, "output", "*.log"))
+	if len(files) != 1 {
+		t.Fatalf("expected one output file, got %v", files)
+	}
+	for _, file := range append(files, path) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), secret) || strings.Contains(string(data), secret[:half]+secret[half:]) {
+			t.Errorf("%s: expected no secret, got\n%s", file, data)
+		}
+		if !strings.Contains(string(data), "***") {
+			t.Errorf("%s: expected the secret masked as ***, got\n%s", file, data)
+		}
+	}
+}

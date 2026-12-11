@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/system"
 )
 
@@ -167,4 +170,42 @@ func TestADeployThatLacksAKeyTheDefinitionNamesFailsUpAndNamesIt(t *testing.T) {
 		t.Fatalf("Up with a Secret that lacks WORD: expected an error that names WORD, got %v", err)
 	}
 	w.mustLeaveNothing()
+}
+
+// A check that prints a Secret crate mounted into an app (here the app serves it, and the check asks the app) leaves it
+// out of the run's output file and out of the reason: the Secrets crate renders for a system are held as secrets for
+// the run, read from the repo's own dev.yaml where crate reads them to mount them, and let go when the system is down (the secrets package tests that).
+func TestACheckThatPrintsAMountedSecretIsMaskedInTheRunsOutputAndItsReason(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "log.jsonl")
+	rec := record.Start(log, nil, record.Line{Layer: record.LayerCheck, Repo: "r", Commit: strings.Repeat("a", 40)})
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: hello(""), AppFiles: definedFiles(devValues), Built: []string{"hello"}})
+	w.up()
+	out := rec.Output(filepath.Join(dir, "output"))
+	code, err := w.sys.Run(context.Background(), []string{"wget", "-qO-", "http://hello:8080/"}, nil, nil, out, out)
+	if err != nil || code != 0 {
+		t.Fatalf("the check: expected exit 0, got %d, %v", code, err)
+	}
+	rec.End(record.Error, record.Detail{Reason: "the check printed: secret-word secret-word"})
+
+	files, _ := filepath.Glob(filepath.Join(dir, "output", "*.log"))
+	if len(files) != 1 {
+		t.Fatalf("expected one output file, got %v", files)
+	}
+	for _, file := range append(files, log) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "secret-word") {
+			t.Errorf("%s: expected the mounted Secret's value masked, got\n%s", file, data)
+		}
+	}
+	if data, _ := os.ReadFile(files[0]); !strings.Contains(string(data), "hello ***") {
+		t.Errorf("expected the greeting kept and the Secret masked (hello *** ***), got %q", data)
+	}
+	if err := w.sys.Remove(nil); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
 }

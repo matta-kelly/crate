@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/record"
+	"github.com/matta-kelly/crate/internal/secrets"
 	"github.com/matta-kelly/crate/internal/status"
 )
 
@@ -95,7 +97,7 @@ func (r *Repo) Enter(sha string, jump bool) (int, error) { return r.enter(sha, j
 
 // enter is Enter for a change from branch on the repo's GitHub copy, or from no branch when it is "".
 func (r *Repo) enter(sha string, jump bool, branch string) (int, error) {
-	if err := os.MkdirAll(r.state("queue"), 0o755); err != nil {
+	if err := logs.MkdirAll(r.state("queue")); err != nil {
 		return 0, err
 	}
 	place := 0
@@ -104,7 +106,7 @@ func (r *Repo) enter(sha string, jump bool, branch string) (int, error) {
 			place = i + 1
 			return q, nil
 		}
-		if err := os.WriteFile(r.entryLog(sha), nil, 0o644); err != nil {
+		if err := logs.Create(r.entryLog(sha)); err != nil {
 			return nil, err
 		}
 		e := Entry{Sha: sha, At: time.Now().UTC(), Branch: branch}
@@ -288,14 +290,20 @@ func (r *Repo) Resolve(prefix string) (string, error) {
 // entryLogs is one writer to the logs of the changes, and the func that closes them. A log it cannot open is skipped.
 func (r *Repo) entryLogs(shas []string) (io.Writer, func()) {
 	var files []*os.File
+	var masks []*secrets.Writer
 	var writers []io.Writer
 	for _, sha := range shas {
 		if f, err := os.OpenFile(r.entryLog(sha), os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			files = append(files, f)
-			writers = append(writers, f)
+			m := secrets.Mask(f) // no value crate holds as a secret reaches a change's log
+			masks = append(masks, m)
+			writers = append(writers, m)
 		}
 	}
 	return io.MultiWriter(writers...), func() {
+		for _, m := range masks {
+			_ = m.Close()
+		}
 		for _, f := range files {
 			f.Close()
 		}

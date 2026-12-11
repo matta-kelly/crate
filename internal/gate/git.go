@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 )
@@ -155,6 +156,19 @@ func (r *Repo) Sweep(now time.Time) (int, error) {
 		}
 	}
 	return removed, nil
+}
+
+// FixLogs takes the folders of the repo's logs, and the logs in them, to the mode and group the logs have
+// (internal/logs): a run's output files, and each change's log. crate apply runs it, so a log made before the group
+// existed, or with another mode, is mended with no hand.
+func (r *Repo) FixLogs() error {
+	var first error
+	for _, dir := range []struct{ path, suffix string }{{r.outputDir(), ".log"}, {r.state("queue"), ".log"}} {
+		if err := logs.Fix(dir.path, dir.suffix); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // lock takes the lock file name, waiting for it. The lock is freed when the process ends, or by the func it gives.
