@@ -52,57 +52,99 @@ func (m *ceiling) Hold(kind, system string) (Slot, error) {
 	}
 }
 
-// takeSlot looks for a free slot and writes one when there is room, all under the kind's short lock.
+// takeSlot looks for a free slot and writes one when there is room. The kind's lock is short and holds no call of
+// the engine: a podman call waits on the engine's own store lock for as long as another process holds it, and every
+// Hold of the kind waits on this lock. So it reads the slots under the lock, asks the engine about each held network
+// with the lock released, then takes the lock again, reads the slots anew, removes only a slot whose record is still
+// the one it judged free, and counts and writes under that same lock, so two callers never both take the last slot.
 func (m *ceiling) takeSlot(dir, lockPath, kind, system string, count int) (string, bool, []string, error) {
+	seen, err := m.readSlots(dir, lockPath)
+	if err != nil {
+		return "", false, nil, err
+	}
+	// judged: each slot whose record was free when the engine was asked, by file, with the text it judged. A network
+	// state the engine could not tell leaves the slot held (free says false).
+	judged := map[string]string{}
+	for _, slot := range seen {
+		if slot.ok && m.free(slot.rec) {
+			judged[slot.file] = slot.raw
+		}
+	}
+
 	unlock, err := lockFolder(lockPath, limit.SlotLock())
 	if err != nil {
 		return "", false, nil, err
 	}
 	defer unlock()
-
-	entries, err := os.ReadDir(dir)
+	slots, err := listSlots(dir)
 	if err != nil {
 		return "", false, nil, err
 	}
-	var files []string
-	for _, entry := range entries {
-		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-			continue
+	var kept []slotFile
+	var holders []string
+	for _, slot := range slots {
+		switch {
+		case !slot.ok:
+			_ = os.Remove(slot.file)
+		case judged[slot.file] == slot.raw:
+			// still the record that was judged free: a Bind or a new holder writes another text
+			_ = os.Remove(slot.file)
+		case !slot.rec.Bound && !processAlive(slot.rec.PID, slot.rec.Start):
+			_ = os.Remove(slot.file)
+		default:
+			kept = append(kept, slot)
+			holders = append(holders, slot.rec.System)
 		}
-		files = append(files, filepath.Join(dir, entry.Name()))
 	}
-
 	// The same system's own slot is shared, never taken twice.
-	for _, file := range files {
-		rec, ok := readRecord(file)
-		if !ok {
-			_ = os.Remove(file)
-			continue
+	for _, slot := range kept {
+		if slot.rec.System == system {
+			return slot.file, true, nil, nil
 		}
-		if rec.System == system && !m.free(rec) {
-			return file, true, nil, nil
-		}
-	}
-
-	var kept, holders []string
-	for _, file := range files {
-		rec, ok := readRecord(file)
-		if !ok {
-			_ = os.Remove(file)
-			continue
-		}
-		if m.free(rec) {
-			_ = os.Remove(file)
-			continue
-		}
-		kept = append(kept, file)
-		holders = append(holders, rec.System)
 	}
 	if count >= 0 && len(kept) >= count {
 		return "", false, holders, nil
 	}
 	file, err := writeSlot(dir, system)
 	return file, err == nil, holders, err
+}
+
+// slotFile is a slot as read: its file, its text and its record; ok false for a record that is not whole.
+type slotFile struct {
+	file, raw string
+	rec       record
+	ok        bool
+}
+
+// readSlots reads the slots under the kind's lock.
+func (m *ceiling) readSlots(dir, lockPath string) ([]slotFile, error) {
+	unlock, err := lockFolder(lockPath, limit.SlotLock())
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return listSlots(dir)
+}
+
+func listSlots(dir string) ([]slotFile, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var slots []slotFile
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		file := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		rec, ok := parseRecord(string(data))
+		slots = append(slots, slotFile{file: file, raw: string(data), rec: rec, ok: ok})
+	}
+	return slots, nil
 }
 
 type record struct {
@@ -117,8 +159,12 @@ func readRecord(path string) (record, bool) {
 	if err != nil {
 		return record{}, false
 	}
+	return parseRecord(string(data))
+}
+
+func parseRecord(text string) (record, bool) {
 	var rec record
-	for _, line := range strings.Split(string(data), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
 			continue

@@ -90,7 +90,8 @@ func (r *Repo) Received(updates []Update, wait bool, out io.Writer) (bool, error
 	if !touched {
 		return true, nil
 	}
-	if _, err := r.StartWorker(); err != nil {
+	var told string
+	if _, err := r.startWorkerFor(out, &told); err != nil {
 		return false, err
 	}
 	if !wait {

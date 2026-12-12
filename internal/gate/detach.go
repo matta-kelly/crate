@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,7 +59,54 @@ func (r *Repo) StartWorker() (string, error) {
 	if err != nil {
 		worker = fmt.Errorf("its worker did not start: %w", err)
 	}
-	return state, errors.Join(worker, ship, cache, images, artifacts, npm, retry)
+	var side error
+	if joined := errors.Join(ship, cache, images, artifacts, npm, retry); joined != nil {
+		side = &SideJobError{Err: joined}
+	}
+	return state, errors.Join(worker, side)
+}
+
+// SideJobError is what StartWorker found of the jobs beside the worker (the publish, the dev image cache, the images,
+// the artifacts, the npm release, a postsubmit to run again) that did not start. The change is in the queue and the
+// worker is not its failure: a pusher is told of it apart from a failed land, and each job's own record stays.
+type SideJobError struct{ Err error }
+
+func (e *SideJobError) Error() string { return e.Err.Error() }
+func (e *SideJobError) Unwrap() error { return e.Err }
+
+// SplitSideJobs separates the side jobs' error from the rest of an error StartWorker gave: the rest is nil when only
+// a side job did not start.
+func SplitSideJobs(err error) (side, rest error) {
+	if err == nil {
+		return nil, nil
+	}
+	var parts []error
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts = joined.Unwrap()
+	} else {
+		parts = []error{err}
+	}
+	var sides, others []error
+	for _, part := range parts {
+		if _, ok := part.(*SideJobError); ok {
+			sides = append(sides, part)
+		} else {
+			others = append(others, part)
+		}
+	}
+	return errors.Join(sides...), errors.Join(others...)
+}
+
+// startWorkerFor starts the worker for a pusher who waits. A side job that did not start is told to the pusher once,
+// as that and not as a failed land, and the land goes on; only the worker's own failure is an error.
+func (r *Repo) startWorkerFor(out io.Writer, told *string) (string, error) {
+	state, err := r.StartWorker()
+	side, rest := SplitSideJobs(err)
+	if side != nil && side.Error() != *told {
+		*told = side.Error()
+		fmt.Fprintf(out, "crate: not a failed land, a job beside it did not start: %v\ncrate: your change is in the queue and the land goes on\n", side)
+	}
+	return state, rest
 }
 
 func (r *Repo) startWorker() (string, error) {

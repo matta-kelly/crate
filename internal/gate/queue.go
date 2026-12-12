@@ -219,7 +219,8 @@ func (r *Repo) Wait(sha string, out io.Writer) (bool, error) {
 	read := bufio.NewReader(f)
 	var partial strings.Builder
 	checked := time.Now()
-	var told time.Time // the pause Wait last told of
+	var told time.Time  // the pause Wait last told of
+	var toldSide string // the side jobs' error Wait last told of
 	for {
 		chunk, err := read.ReadString('\n')
 		partial.WriteString(chunk)
@@ -240,7 +241,7 @@ func (r *Repo) Wait(sha string, out io.Writer) (bool, error) {
 		}
 		if time.Since(checked) > 5*time.Second {
 			checked = time.Now()
-			state, err := r.StartWorker()
+			state, err := r.startWorkerFor(out, &toldSide)
 			if err != nil {
 				return false, err
 			}

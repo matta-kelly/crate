@@ -17,7 +17,12 @@ import (
 // $XDG_STATE_HOME/crate/dev-images. crate asks its own store about these tags by name (podman image exists), and never
 // lists the store. A listing (podman images) reads every image of the store and its size, so it waits for any write to
 // the store: a prune, an image rm or a build's commit holds that lock for as long as the write takes, and a call of
-// crate that only wanted a name waited with it, past its limit. A lookup by name does not wait.
+// crate that only wanted a name waited with it, past its limit. A lookup by name waits as well. It reads the images
+// store, so it waits on images.lock for any process that holds that lock for write, and a listing waits on the same
+// lock. The longest holder is the first `podman run --userns=keep-id` of an image the store has not run under that
+// mapping: containers/storage then copies and chowns the image's top layer, with the layers, images and containers
+// locks held for write for the whole copy, and a lookup by name waits for it as a listing does. No form of the call
+// avoids that wait, so a caller keeps nothing else locked while it asks.
 
 func ledgerPath() string { return filepath.Join(machine.StateHome(), "crate", "dev-images") }
 
