@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
@@ -189,5 +190,29 @@ func TestARunTakesOneBudgetOfWaiting(t *testing.T) {
 		if process.BudgetOf(ctx) != process.BudgetOf(top) {
 			t.Errorf("%s: expected the run's budget, got another", name)
 		}
+	}
+}
+
+// The slack is under limit.Podman, so every real wait of the store (an ask is unanswered only after limit.Podman) stays an
+// error, and over an ordinary lookup (a podman call of 100 to 300 ms), so a true overrun whose limit lands during one stays
+// a fail. Both edges: a run short of its limit by less than the slack is the change's, and by more is the machine's.
+func TestTheSlackIsUnderOneAskAndOverOneOrdinaryLookup(t *testing.T) {
+	slack := ownSlack()
+	if slack <= 300*time.Millisecond && limit.Podman() >= 2*time.Second {
+		t.Errorf("expected a slack over an ordinary lookup of 300 ms, got %v", slack)
+	}
+	if slack >= limit.Podman() {
+		t.Errorf("expected a slack under one ask of %v, got %v", limit.Podman(), slack)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	<-ctx.Done()
+	refuse := func(err error) error { return err }
+	limitOf := 60 * time.Second
+	if err := stoppedBy(ctx, "check", limitOf, limitOf-slack+50*time.Millisecond, refuse); !fault.IsChange(err) {
+		t.Errorf("a run short of its limit by less than the slack: expected the change's fail, got %v", err)
+	}
+	if err := stoppedBy(ctx, "check", limitOf, limitOf-slack-50*time.Millisecond, refuse); fault.IsChange(err) || !errors.Is(err, process.ErrNotKnown) {
+		t.Errorf("a run short of its limit by more than the slack: expected an error of the machine, got %v", err)
 	}
 }

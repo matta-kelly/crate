@@ -128,18 +128,65 @@ func TestAWorkspaceRefusesAnImagePullSecretAndADeviceInTheResources(t *testing.T
 	}
 }
 
-// The safety net: a name that is neither the Pod's own nor a claim crate made is refused, if privatize ever missed it.
-func TestTheSafetyNetRefusesAClaimOrASecretThatIsNotTheWorkspacesOwn(t *testing.T) {
+// The safety net compares with the exact names the render made, never a prefix: a name that only begins as the Pod's does is
+// refused, and so is a claim crate adds itself, which the net never sees.
+func TestTheSafetyNetRefusesWhatIsNotExactlyTheWorkspacesOwn(t *testing.T) {
 	var pod yaml.Node
-	if err := yaml.Unmarshal(foreignPod("  volumes:\n    - name: v\n      persistentVolumeClaim: { claimName: other-repo-data }\n", ""), &pod); err != nil {
+	text := "  volumes:\n    - name: v\n      persistentVolumeClaim: { claimName: board-web-data }\n    - name: s\n      secret: { secretName: board-web-api-token }\n"
+	if err := yaml.Unmarshal(foreignPod(text, ""), &pod); err != nil {
 		t.Fatal(err)
 	}
 	spec := field(documentRoot(&pod), "spec")
-	if err := refuseForeign(spec, nil, "sys-hello", &Dev{}); err == nil || !strings.Contains(err.Error(), "other-repo-data") {
-		t.Errorf("expected the claim refused, got %v", err)
+	own := &ownNames{secrets: map[string]bool{}, claims: map[string]bool{}}
+	if err := refuseForeign(spec, nil, own); err == nil || !strings.Contains(err.Error(), "board-web-data") {
+		t.Errorf("expected the claim that begins as the Pod's refused, got %v", err)
 	}
-	if err := refuseForeign(spec, nil, "sys-hello", &Dev{Volumes: []DevVolume{{Name: "other-repo-data"}}}); err != nil {
-		t.Errorf("expected a claim crate made kept, got %v", err)
+	own.claims["board-web-data"] = true
+	if err := refuseForeign(spec, nil, own); err == nil || !strings.Contains(err.Error(), "board-web-api-token") {
+		t.Errorf("expected the secret that begins as the Pod's refused, got %v", err)
+	}
+	own.secrets["board-web-api-token"] = true
+	if err := refuseForeign(spec, nil, own); err != nil {
+		t.Errorf("expected the exact names kept, got %v", err)
+	}
+}
+
+// The workspace board, app web (the Pod board-web) names a secret and a claim that begin with its Pod's name: they are
+// another workspace's (board-web-api-token, of the workspace board-web, app api), and are renamed as any other, and the
+// volume the down looks for is the volume the up made.
+func TestANameThatOnlyBeginsAsThePodsDoesIsAnotherWorkspacesAndIsRenamed(t *testing.T) {
+	dev := &Dev{Image: "dev:1", Checkout: "/r", Command: "true"}
+	text := foreignPod("  volumes:\n    - name: v\n      persistentVolumeClaim: { claimName: board-web-data }\n    - name: s\n      secret: { secretName: board-web-api-token }\n",
+		"      env:\n        - { name: W, valueFrom: { secretKeyRef: { name: board-web-api-token, key: K } } }\n")
+	got, err := render(text, nil, "board", "web", "img", dev)
+	if err != nil {
+		t.Fatalf("expected it renamed, got %v", err)
+	}
+	for _, want := range []string{"claimName: board-web-board-web-data", "secretName: board-web-board-web-api-token", "name: board-web-board-web-api-token,"} {
+		if !strings.Contains(got.Document, want) {
+			t.Errorf("expected %q, got\n%s", want, got.Document)
+		}
+	}
+	for _, not := range []string{"claimName: board-web-data", "secretName: board-web-api-token\n"} {
+		if strings.Contains(got.Document, not) {
+			t.Errorf("expected %q renamed, got\n%s", not, got.Document)
+		}
+	}
+	// the down finds the volume the up made
+	if len(got.Claims) != 1 || got.Claims[0] != "board-web-board-web-data" {
+		t.Errorf("the claims a down removes: expected [board-web-board-web-data], got %v", got.Claims)
+	}
+}
+
+// A projected volume's secret sources are secrets of the definition too. (podman 5.4.2 refuses a projected volume: "HostPath, ConfigMap, EmptyDir, Secret, and PersistentVolumeClaim are currently the only supported VolumeSource", tried; a later one that takes it finds its secret renamed.)
+func TestAProjectedVolumesSecretIsRenamed(t *testing.T) {
+	dev := &Dev{Image: "dev:1", Checkout: "/r", Command: "true"}
+	got, err := render(foreignPod("  volumes:\n    - name: p\n      projected:\n        sources:\n          - secret: { name: the-accounts }\n", ""), []byte(ownSecret), "sys", "hello", "img", dev)
+	if err != nil {
+		t.Fatalf("expected it renamed, got %v", err)
+	}
+	if !strings.Contains(got.Document, "name: sys-hello-the-accounts") || strings.Contains(got.Document, "name: the-accounts") {
+		t.Errorf("expected the projected secret renamed, got\n%s", got.Document)
 	}
 }
 

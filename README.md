@@ -110,7 +110,8 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
     checkout and the mounts), a `hostPort`, or any annotation but `io.containers.sdnotify` (an allow-list: a podman or a
     Kubernetes seccomp annotation is refused with the rest). What it names of the account's, and not of the workspace's,
     is made the workspace's own: a `persistentVolumeClaim` and a secret that `dev.yaml` does not make take the Pod's name
-    (`<system>-<app>-<name>`), so the play makes an empty volume of its own and finds no
+    (`<system>-<app>-<name>`, whatever the name begins with: another workspace's `board-web-api-token` is renamed in the
+    Pod `board-web` too, and the safety net compares the exact names this render made), so the play makes an empty volume of its own and finds no
     secret, and nothing of the account's store or of another repo's volume is read. An `imagePullSecrets`, or a
     `resources` key but `cpu` and `memory`, is refused (podman 5.4.2's kube play reads the keys of `resources.limits` as
     device names, and sets up the CDI device one names: tried, an unresolvable one fails the start). The 14 repos'
@@ -118,8 +119,9 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
     three have `io.containers.sdnotify`. A definition in a check or a postsubmit is the one production runs, and is not refused
     A renamed claim has the life of crate's own workspace volumes (the `[tools]` volumes and a service's): it is made by the
     first `crate up`, kept while the workspace is up and over a second up, and removed by `crate down`, so a down and an up
-    again leave neither its data nor `node_modules`. The data of a claim moves once, to the new private volume, for the
-    repos that have one: board (`board-data`), loke (`loke-data`) and sysmantic-shop-tools (`sst-state`); hearsay-bay's
+    again leave neither its data nor `node_modules`. No code moves the data of a claim: the
+    first up after this change makes an empty private volume, and the repo's earlier dev data stays, unread, in the old
+    account-wide volume (board: `board-data`, loke: `loke-data`, sysmantic-shop-tools: `sst-state`). hearsay-bay's
     optional secret `hearsay-bay` is absent in a workspace
 - the tools member's volumes: `<name>-<folder>`, the folder's leading dots taken away and each other character not
   `a-z` or `0-9` made `-`

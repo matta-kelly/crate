@@ -17,6 +17,7 @@ import (
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
@@ -137,10 +138,11 @@ func changedApps(dir, base string, decl declaration.Declaration) ([]string, erro
 	return names, nil
 }
 
-// ownSlack is how far short of its limit a change's own time may fall, and still be the change's: the ask that was in
-// flight when the limit passed may have waited a moment, and that moment is the store's, but not enough to say the
-// change had time to spare.
-const ownSlack = 100 * time.Millisecond
+// ownSlack is how far short of its limit a change's own time may fall, and still be the change's. The ask of an ordinary
+// lookup that is in flight when the limit passes (a podman call, 100 to 300 ms) is not the store's wait, and the time of
+// it must not turn a real overrun into an error. A real wait of the store is at least limit.Podman, because an ask is not
+// unanswered before that, so a slack well under it keeps every real wait an error: half of limit.Podman, and at most 3 s.
+func ownSlack() time.Duration { return min(3*time.Second, limit.Podman()/2) }
 
 // stoppedBy says why a run's context ended, as an error. At the end of the change's own limit, the change failed only if
 // its own time reached the limit: own is the time the run took since its limit began, less the time its asks waited
@@ -149,7 +151,7 @@ const ownSlack = 100 * time.Millisecond
 // a verdict on the change. Any other stop is the caller's, and no one's fault.
 func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refuse func(error) error) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		if own+ownSlack < limit {
+		if own+ownSlack() < limit {
 			return refuse(fmt.Errorf("the %s ran out of its time of %ds, and %ds of it went to waiting for a store that did not answer, so it had only %ds of its own: %w (%w)",
 				kind, int(limit.Seconds()), int((limit - own).Seconds()), int(own.Seconds()), process.ErrNotKnown, ctx.Err()))
 		}
