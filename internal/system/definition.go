@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/matta-kelly/crate/internal/member"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -213,7 +214,11 @@ func devContainer(c *yaml.Node, dev *Dev) {
 	setScalar(c, "workingDir", dev.Checkout)
 	deleteField(c, "securityContext")
 	var sc yaml.Node
-	_ = sc.Encode(map[string]int{"runAsUser": 0, "runAsGroup": 0})
+	caps := map[string]any{"drop": []string{"ALL"}}
+	if len(member.Caps) > 0 {
+		caps["add"] = member.Caps
+	}
+	_ = sc.Encode(map[string]any{"runAsUser": 0, "runAsGroup": 0, "allowPrivilegeEscalation": false, "capabilities": caps})
 	setField(c, "securityContext", &sc)
 	mounts := ensureSeq(c, "volumeMounts")
 	add := func(name, path string, readOnly bool) {

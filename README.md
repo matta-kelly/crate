@@ -84,6 +84,14 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
   `$XDG_RUNTIME_DIR/containers/auth.json`, else `~/.config/containers/auth.json`) into an OCI image layout, each blob
   proved by its digest. The tools member reads it read-only at `/run/crate/fetched`, which `CRATE_FETCHED` names, and
   never sees the login, so code in a change never holds a credential
+- the confinement: the tools member (and the setup's prime, the smoke of a dev image, an image's `test`, the dev server
+  and the workspace router) runs as container root with no user namespace, so its uid 0 is the account's own uid and
+  its files are the account's, to delete with a plain `rm`. crate takes from it what it does not need: every capability
+  but `DAC_OVERRIDE` and `FOWNER` (a root that writes and chmods in the image's `node`-owned home, cache and tool
+  folders) and `SETFCAP` (`unshare -r`, which maps uid 0 in a new user namespace), `no-new-privileges`, at most 2048
+  tasks (the router: `NET_BIND_SERVICE` alone, which Caddy's binary carries as a file capability), and the memory of crate.slice's line
+  (`[slice] memory` of the machine file, a quarter of the machine's by default) with no swap beyond it. The apps and
+  services a definition plays keep the definition's own `securityContext`
 - the tools member's volumes: `<name>-<folder>`, the folder's leading dots taken away and each other character not
   `a-z` or `0-9` made `-`
 - `[[apps]]`: the repo's apps, each its own Pod, built, played and shipped on its own
@@ -133,7 +141,8 @@ plays by hand (`podman kube play`) and under systemd (a `.kube` Quadlet).
 - a check and postsubmit: the app's `build`, the image that ships, in place of each image that ends in `:VERSION`, run
   as the definition says production runs it
 - a person's workspace and an attempt: every container in the dev image, the checkout its working folder, its volumes
-  mounted, as user 1000 (keep-id), with no securityContext. The app's container, the first, runs the app's `command`;
+  mounted, as container root (the account's own uid on the host, no user namespace), with a securityContext that
+  drops every capability but the tools member's (below) and allows no privilege escalation. The app's container, the first, runs the app's `command`;
   an init container runs its own command from the checkout, so a relative command (`db/migrate.sh`) runs the change's
   file. The app's container takes `up -e` (its value is written to the play's file, never to argv) and `CRATE_ROUTER`
 - a linked worktree's workspace: its main clone's git folder too, read-only at the same path, as the queue's check
@@ -221,7 +230,13 @@ depends on it (a check looks its image up by name, and pulls or builds it by has
 pushes what the ledger holds and the store has, and `local` removes the repo's other hashes by the ledger. A listing
 (`podman images`) reads every image of the store with its size, so it waits for any write to the store (a prune, an
 `image rm`, a build's commit), and a call of crate that only wanted a name waited with it, past its limit
-(`podman images did not finish within 30s`, on a machine that runs many builds). A lookup by name does not wait. A
+(`podman images did not finish within 30s`, on a machine that runs many builds). A lookup by name waits as well, and
+the rule for every lookup of the store (`image exists`, `network exists`, `inspect`, `tag`, `image rm`) is one: an ask that
+passes `limit.Podman` (30 s) is "not known yet", never a failure and never a "no". A check, a build or an up asks again
+until its own time ends (`limit.Busy`, 15 min, at most), so a busy store fails none of them; the starts of the side
+jobs (the cache, the publish) ask once, start nothing and record nothing, and the next start asks again; a slot whose
+network is not known yet stays held; the probe of a paused machine counts a busy store as an answer. A real failure of
+the ask is an error as before. A
 tag the store lost leaves the ledger when the cache next asks for it. An image of a version before the ledger is not in
 it: the nightly prune takes it.
 
@@ -295,7 +310,7 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
     when it is marked as the change's own (`fault.Change`, `fault.Own`); any other is an error, so a podman or git call
     that times out or fails, a registry that does not answer, the cache, a slot and the machine are errors by default,
     and a new failure of crate's own can never read as a verdict on a change. The failed step is the line's
-    `failed_check` and its reason names the machinery (`podman image exists did not finish within 30s`). A check
+    `failed_check` and its reason names the machinery (`podman info did not finish within 30s`). A check
     script that exits non-zero, a check past its `timeout` and a land that does not apply stay fails
   - what crate land says: a change that is not landed because of an error says `crate land: <sha> was not checked:
     crate could not check it, and the change is not at fault ... Land it again`; one the check rejected says `did not

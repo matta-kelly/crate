@@ -136,6 +136,33 @@ func Read(path string) (*Config, error) {
 // domain is a DNS name of two labels or more, each lower-case letters, digits and inner hyphens.
 var domain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
+// DefaultMemory is the memory limit of a container crate runs on an engine whose machine crate cannot read (a remote
+// one, CONTAINER_HOST): what the default line is on the seat, a quarter of 32 GiB.
+const DefaultMemory = 8 << 30
+
+// MemoryLine is the most memory one container crate runs may take: crate.slice's own line, a share of the machine's memory
+// by default (DefaultLine), or what the machine file names. crate.slice holds all its work to that line with MemoryHigh,
+// which slows what passes it and kills nothing; a container's own limit is that same line as a ceiling, so one that a
+// runaway fills is killed alone and never the rest of crate's work. A remote engine's machine is not this one: it gets
+// DefaultMemory.
+func MemoryLine() (uint64, error) {
+	if os.Getenv("CONTAINER_HOST") != "" {
+		return DefaultMemory, nil
+	}
+	cfg, err := Read(Path())
+	if err != nil {
+		return 0, err
+	}
+	if cfg == nil {
+		cfg = Defaults()
+	}
+	total, err := memTotal()
+	if err != nil {
+		return 0, err
+	}
+	return cfg.Line.Of(total), nil
+}
+
 // RouterSettings is the workspace router's address and domain: the machine file's [router] address, the default with no file
 // or no key, and its [router] domain, "" with none. A file that cannot be read is its error.
 func RouterSettings() (address, domain string, err error) {

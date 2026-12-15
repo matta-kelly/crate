@@ -106,8 +106,9 @@ func Probe(ctx context.Context) error {
 		{"network", "rm", "--force", network},
 	}
 	for _, args := range calls {
-		if _, err := process.Output(ctx, process.Call{Prog: "podman", Args: args, Limit: limit.Podman()}); err != nil &&
-			!(args[0] == "image" && process.ExitCode(err) == 1) {
+		// a store that is busy has not answered yet, and a busy store is a working one: not known yet is a pass
+		if _, err := process.Lookup(ctx, process.Call{Prog: "podman", Args: args, Limit: limit.Podman()}); err != nil &&
+			!(args[0] == "image" && (process.ExitCode(err) == 1 || errors.Is(err, process.ErrNotKnown))) {
 			if args[0] == "network" {
 				_, _ = process.Output(context.Background(), process.Call{Prog: "podman", Args: []string{"network", "rm", "--force", network},
 					Limit: limit.Podman()})

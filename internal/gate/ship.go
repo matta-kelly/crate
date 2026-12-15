@@ -3,6 +3,7 @@ package gate
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -58,7 +59,7 @@ type shipped struct {
 // shipWork is what the green main has to publish: each app with publish whose <publish>:<tag> is not published yet and
 // whose image a check kept. An app with no kept image (one that landed before it shipped) has nothing to publish: the
 // next change to its inputs is kept.
-func (r *Repo) shipWork() (main string, todo []shipped, err error) {
+func (r *Repo) shipWork(ctx context.Context) (main string, todo []shipped, err error) {
 	main = r.greenMain()
 	if main == "" {
 		return "", nil, nil
@@ -80,7 +81,7 @@ func (r *Repo) shipWork() (main string, todo []shipped, err error) {
 		if err != nil {
 			return main, nil, err
 		}
-		held, err := devimage.InStore(r.keptApp(a.Name, hash))
+		held, err := devimage.InStore(ctx, r.keptApp(a.Name, hash))
 		if err != nil {
 			return main, nil, err
 		}
@@ -131,7 +132,10 @@ func (r *Repo) migratePublished() error {
 // StartShip starts crate ship <bare> when the green main has an app to publish and no publish runs. Its output goes to
 // ship/run.log.
 func (r *Repo) StartShip() error {
-	_, todo, err := r.shipWork()
+	_, todo, err := r.shipWork(process.Once(context.Background()))
+	if errors.Is(err, process.ErrNotKnown) {
+		return nil // the store is busy: the next start asks again
+	}
 	if err != nil || len(todo) == 0 {
 		return err
 	}
@@ -175,7 +179,7 @@ func (r *Repo) shipAll(out io.Writer) (string, error) {
 	}
 	defer r.dropKept(out)
 	for {
-		main, todo, err := r.shipWork()
+		main, todo, err := r.shipWork(context.Background())
 		if err != nil {
 			fmt.Fprintf(out, "crate: the apps to publish: %v\n", err)
 			return main, ErrRefused
@@ -214,7 +218,7 @@ func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
 		return fail(step, err)
 	}
 	kept := r.keptApp(a.Name, w.hash)
-	commit, err := podman(limit.Podman(), "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, kept)
+	commit, err := lookup("image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, kept)
 	if err != nil {
 		return fail(step, err)
 	}
@@ -314,12 +318,12 @@ func (r *Repo) runFiles(commit, folder string, only, may []string) ([]ship.File,
 // passed behind the head); the commit is the one the image names as its revision. So what was published goes, and so
 // does what never will be: a build a newer one superseded, a run that never landed.
 func (r *Repo) dropKept(out io.Writer) {
-	refs, err := podman(limit.Podman(), "images", "--filter", "reference="+r.keptApps()+"*", "--format", "{{.Repository}}:{{.Tag}}")
+	refs, err := lookup("images", "--filter", "reference="+r.keptApps()+"*", "--format", "{{.Repository}}:{{.Tag}}")
 	if err != nil {
 		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
 		return
 	}
-	main, todo, err := r.shipWork()
+	main, todo, err := r.shipWork(context.Background())
 	if err != nil {
 		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
 		return
@@ -328,16 +332,24 @@ func (r *Repo) dropKept(out io.Writer) {
 		if slices.ContainsFunc(todo, func(w shipped) bool { return ref == r.keptApp(w.app.Name, w.hash) }) {
 			continue // not yet published: the next start pushes it
 		}
-		commit, err := podman(limit.Podman(), "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, ref)
+		commit, err := lookup("image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, ref)
 		if err == nil && main != "" && commitID.MatchString(commit) && commit != main {
 			if _, err := r.git("merge-base", "--is-ancestor", main, commit); err == nil {
 				continue // after the green main: its turn comes
 			}
 		}
-		if _, err := podman(limit.Podman(), "image", "rm", ref); err != nil {
+		if _, err := lookup("image", "rm", ref); err != nil {
 			fmt.Fprintf(out, "crate: the kept image %s is still there: %v\n", ref, err)
 		}
 	}
+}
+
+// lookup is a podman call that only reads this machine's store or moves a name in it (inspect, images, image rm). A
+// store that is busy is waited for, as long as limit.Busy (process.Await).
+func lookup(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit.Busy())
+	defer cancel()
+	return process.Await(ctx, process.Call{Prog: "podman", Args: args, Limit: limit.Podman()})
 }
 
 // podman runs podman with args within d. Its stdout, trimmed; on a failure, its stderr in the error.

@@ -123,3 +123,45 @@ func TestAnOpenPipeDoesNotHoldACallPastTheGrace(t *testing.T) {
 		t.Errorf("expected Run to return by the limit and the grace, took %v", took)
 	}
 }
+
+// A lookup that passes its limit is not known yet: not a failure, and never a "no". A real failure keeps its code.
+func TestALookupPastItsLimitIsNotKnownYetAndAFailureStaysOne(t *testing.T) {
+	t.Setenv("CRATE_LIMIT_SCALE", "3600") // the grace is 1 s
+	_, err := process.Lookup(context.Background(), process.Call{Prog: "sleep", Args: []string{"30"}, Limit: 200 * time.Millisecond})
+	if !errors.Is(err, process.ErrNotKnown) {
+		t.Errorf("expected not known yet, got %v", err)
+	}
+	_, err = process.Lookup(context.Background(), process.Call{Prog: "sh", Args: []string{"-c", "echo no store >&2; exit 1"}, Limit: 5 * time.Second})
+	if errors.Is(err, process.ErrNotKnown) || process.ExitCode(err) != 1 || !strings.Contains(err.Error(), "no store") {
+		t.Errorf("expected a failure of exit 1 that says what it said, got %v", err)
+	}
+}
+
+// Await asks again each time the store is busy, and gives the answer of the ask that is served. A caller that cannot
+// wait (Once) asks once. A caller whose time ends while the store is busy gets not known yet, with its own error.
+func TestAwaitAsksAgainUntilTheStoreAnswers(t *testing.T) {
+	t.Setenv("CRATE_LIMIT_SCALE", "3600")
+	count := filepath.Join(t.TempDir(), "asks")
+	// the store is busy for the first two asks, and answers the third
+	script := `echo x >> ` + count + `; [ "$(wc -l < ` + count + `)" -ge 3 ] && { echo held; exit 0; }; exec sleep 30`
+	call := process.Call{Prog: "sh", Args: []string{"-c", script}, Limit: 200 * time.Millisecond}
+	out, err := process.Await(context.Background(), call)
+	if err != nil || out != "held" {
+		t.Fatalf("expected the answer of the third ask, got %q, %v", out, err)
+	}
+
+	once := filepath.Join(t.TempDir(), "asks")
+	call.Args = []string{"-c", `echo x >> ` + once + `; exec sleep 30`}
+	if _, err := process.Await(process.Once(context.Background()), call); !errors.Is(err, process.ErrNotKnown) {
+		t.Errorf("expected not known yet from a caller that asks once, got %v", err)
+	}
+	if data, _ := os.ReadFile(once); strings.Count(string(data), "x") != 1 {
+		t.Errorf("expected one ask, got %q", data)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancel()
+	if _, err := process.Await(ctx, call); !errors.Is(err, process.ErrNotKnown) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expected not known yet and the caller's time, got %v", err)
+	}
+}

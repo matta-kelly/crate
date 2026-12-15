@@ -19,10 +19,10 @@ import (
 // the store: a prune, an image rm or a build's commit holds that lock for as long as the write takes, and a call of
 // crate that only wanted a name waited with it, past its limit. A lookup by name waits as well. It reads the images
 // store, so it waits on images.lock for any process that holds that lock for write, and a listing waits on the same
-// lock. The longest holder is the first `podman run --userns=keep-id` of an image the store has not run under that
-// mapping: containers/storage then copies and chowns the image's top layer, with the layers, images and containers
-// locks held for write for the whole copy, and a lookup by name waits for it as a listing does. No form of the call
-// avoids that wait, so a caller keeps nothing else locked while it asks.
+// lock. (crate runs no container with a user namespace of its own, so no first run of an image copies and chowns its top
+// layer under the lock, which was the longest holder.) No form of the call avoids that wait, so a caller keeps nothing
+// else locked while it asks, and a lookup that passes its time is not an error: it is "not known yet"
+// (process.ErrNotKnown), and its caller asks again (process.Await) or leaves the work for its next start (process.Once).
 
 func ledgerPath() string { return filepath.Join(machine.StateHome(), "crate", "dev-images") }
 

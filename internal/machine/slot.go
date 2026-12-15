@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -221,6 +222,9 @@ func (m *ceiling) free(rec record) bool {
 		return !processAlive(rec.PID, rec.Start)
 	}
 	exists, err := networkExists(rec.System)
+	if errors.Is(err, process.ErrNotKnown) {
+		return false // a busy store: the slot stays held, and the next ask of the slots asks again
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crate: %v: the slot of %s stays held\n", err, rec.System)
 		return false
@@ -251,7 +255,8 @@ func processStart(pid int) (string, error) {
 }
 
 func networkExists(system string) (bool, error) {
-	_, err := tool("podman network exists "+system, limit.Podman(), nil, "podman", "network", "exists", system)
+	_, err := process.Lookup(context.Background(), process.Call{Name: "podman network exists " + system, Prog: "podman",
+		Args: []string{"network", "exists", system}, Limit: limit.Podman()})
 	if err == nil {
 		return true, nil
 	}

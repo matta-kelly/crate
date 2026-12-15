@@ -5,7 +5,10 @@ package system
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 
 	"github.com/matta-kelly/crate/internal/member"
 )
@@ -27,7 +30,7 @@ func TestRunArgsCarryTheMembersLimits(t *testing.T) {
 		CPUs:      "3",
 		Memory:    "2G",
 	}
-	tools := member.Tools(member.ToolsOptions{System: "stateball-stateball", Root: "/r", Image: "dev:1"})
+	tools := member.Tools(member.ToolsOptions{System: "stateball-stateball", Root: "/r", Image: "dev:1", Memory: "8589934592"})
 
 	rows := []struct {
 		name string
@@ -45,14 +48,18 @@ func TestRunArgsCarryTheMembersLimits(t *testing.T) {
 			},
 		},
 		{
-			name: "the tools member sets no limit",
+			name: "the tools member is confined, and has no CPU limit and no user namespace",
 			spec: tools,
 			want: [][]string{
 				{"--user", "0:0"},
 				{"--network", "stateball-stateball"},
 				{"--network-alias", "stateball-stateball-tools"},
+				{"--pids-limit", "2048"},
+				{"--memory", "8589934592", "--memory-swap", "8589934592"},
+				{"--security-opt=no-new-privileges"},
+				{"--cap-drop=all"},
 			},
-			not: []string{"--cpus", "--memory", "--userns"},
+			not: []string{"--cpus", "--userns"},
 		},
 	}
 	for _, row := range rows {
@@ -148,5 +155,28 @@ func TestTheCallsThatWriteTheStoreRunInTheSlice(t *testing.T) {
 		if got := writes(row.args); got != row.writes {
 			t.Errorf("podman %v: expected writes %v, got %v", row.args, row.writes, got)
 		}
+	}
+}
+
+// The dev server's container is confined as the tools member is: every capability dropped but the same few, and no
+// escalation. Its securityContext is crate's, since the dev server runs the checkout and not the built image.
+func TestTheDevContainerIsConfinedLikeTheToolsMember(t *testing.T) {
+	var c yaml.Node
+	if err := yaml.Unmarshal([]byte("name: web\nsecurityContext: {privileged: true}\n"), &c); err != nil {
+		t.Fatal(err)
+	}
+	devContainer(c.Content[0], &Dev{Image: "dev:1", Checkout: "/r"})
+	out, err := yaml.Marshal(&c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, want := range []string{"runAsUser: 0", "allowPrivilegeEscalation: false", "drop:", "- ALL", "- DAC_OVERRIDE", "- FOWNER", "- SETFCAP"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the dev container: expected %q, got\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "privileged") {
+		t.Errorf("the dev container: expected the definition's own securityContext replaced, got\n%s", text)
 	}
 }

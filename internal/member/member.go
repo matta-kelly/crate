@@ -1,6 +1,6 @@
 // Package member makes every member of every system from one spec: the image, the user, the mounts, the
-// volumes, the env, the aliases, the network, the placement, the command, and whether the root is read-only
-// and the capabilities dropped. Two presets, the only two: Tools and Built.
+// volumes, the env, the aliases, the network, the placement, the command, and the limits. Every member runs with the
+// capabilities dropped but Caps, and with no new privileges (confine.go). One preset: Tools.
 package member
 
 import (
@@ -41,6 +41,7 @@ type Spec struct {
 	Placement machine.Placement
 	CPUs      string
 	Memory    string
+	Pids      int  // the most tasks it may have; 0 for the engine's own limit
 	Once      bool // runs its command in the foreground, and is removed when it ends
 }
 
@@ -52,13 +53,15 @@ type ToolsOptions struct {
 	Folders   []string
 	Env       map[string]string
 	Placement machine.Placement
+	Memory    string // its memory limit, in bytes (Memory); "" for none
 }
 
 // DefaultFolder is the tools member's volume, and the dev server's, when [tools] volumes is absent.
 const DefaultFolder = "node_modules"
 
-// Tools makes the tools member of a system: the dev image, the checkout at its host path, container root (the account itself on the host), HOME,
-// the checkout's volumes and its [tools] env, and no limit of its own.
+// Tools makes the tools member of a system: the dev image, the checkout at its host path, container root (the account
+// itself on the host), HOME, the checkout's volumes and its [tools] env, and the limits of a container of crate's: Pids
+// tasks and the memory the caller gives it. It has no CPU limit of its own: the system's slice orders the CPU.
 func Tools(o ToolsOptions) Spec {
 	folders := o.Folders
 	if len(folders) == 0 {
@@ -81,6 +84,8 @@ func Tools(o ToolsOptions) Spec {
 		Name:      o.System + "-tools",
 		Image:     o.Image,
 		User:      "0:0",
+		Pids:      Pids,
+		Memory:    o.Memory,
 		Command:   []string{"sleep", "infinity"},
 		Env:       env,
 		Mounts:    []Mount{{Source: o.Root, Target: o.Root}},

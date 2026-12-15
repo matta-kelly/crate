@@ -27,7 +27,7 @@ func TestAVolumeIsTheSystemAndTheFoldersSlug(t *testing.T) {
 }
 
 // The tools member: the dev image, the checkout at its host path, container root and no user namespace, HOME, the volumes,
-// the alias, the placement, and no limit of its own.
+// the alias, the placement, no CPU limit of its own, and the pids and memory limits.
 func TestToolsGivesTheToolsMemberItsSpec(t *testing.T) {
 	root := "/srv/checkouts/stateball"
 	spec := member.Tools(member.ToolsOptions{
@@ -37,6 +37,7 @@ func TestToolsGivesTheToolsMemberItsSpec(t *testing.T) {
 		Folders:   []string{"node_modules", ".venv"},
 		Env:       map[string]string{"POSTGRES_HOST": "postgres"},
 		Placement: "crate-check-1.slice",
+		Memory:    "8589934592",
 	})
 
 	rows := []struct {
@@ -58,7 +59,8 @@ func TestToolsGivesTheToolsMemberItsSpec(t *testing.T) {
 		}},
 		{"the env", envOf(spec.Env), map[string]string{"HOME": "/home/node", "POSTGRES_HOST": "postgres"}},
 		{"the CPU limit", spec.CPUs, ""},
-		{"the memory limit", spec.Memory, ""},
+		{"the memory limit", spec.Memory, "8589934592"},
+		{"the pids limit", spec.Pids, member.Pids},
 	}
 	for _, row := range rows {
 		if !reflect.DeepEqual(row.got, row.want) {

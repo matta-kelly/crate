@@ -1,6 +1,8 @@
 package gate
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/matta-kelly/crate/internal/devimage"
+	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/ship"
 )
@@ -39,12 +42,15 @@ func (r *Repo) cacheState(name string) []string {
 
 // cacheWork is what a run has to do: the hashes this machine holds that are not pushed yet, and the green main's hash
 // when :main is not at it yet and this machine holds its image ("" for none).
-func (r *Repo) cacheWork() (image string, push []string, point string, err error) {
+func (r *Repo) cacheWork(ctx context.Context) (image string, push []string, point string, err error) {
 	image, mainHash, ok := r.devImage(r.greenMain())
 	if !ok {
 		return "", nil, "", nil
 	}
-	held, err := devimage.Held(image)
+	held, err := devimage.Held(ctx, image)
+	if errors.Is(err, process.ErrNotKnown) {
+		return image, nil, "", err // a busy store: the next start asks again, and no record says it failed
+	}
 	if err != nil {
 		// crate's own machinery failed to say what this machine holds: an error of the cache, never a verdict on a change
 		rec := r.begin(record.LayerCache, "", r.greenMain(), nil)
@@ -66,7 +72,10 @@ func (r *Repo) cacheWork() (image string, push []string, point string, err error
 
 // StartCache starts crate cache <bare> when there is work and no run holds the lock. Its output goes to cache/run.log.
 func (r *Repo) StartCache() error {
-	_, push, point, err := r.cacheWork()
+	_, push, point, err := r.cacheWork(process.Once(context.Background()))
+	if errors.Is(err, process.ErrNotKnown) {
+		return nil // the store is busy: the next start asks again
+	}
 	if err != nil || (len(push) == 0 && point == "") {
 		return err
 	}
@@ -93,7 +102,11 @@ func (r *Repo) Cache(out io.Writer) error {
 	}
 	defer unlock()
 	for {
-		image, push, point, err := r.cacheWork()
+		image, push, point, err := r.cacheWork(context.Background())
+		if errors.Is(err, process.ErrNotKnown) {
+			fmt.Fprintf(out, "crate: the store did not answer: %v; the next start tries again\n", err)
+			return nil
+		}
 		if err != nil {
 			fmt.Fprintf(out, "crate: the dev images on this machine: %v\n", err)
 			return ErrRefused

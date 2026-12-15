@@ -16,6 +16,7 @@ import (
 
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/machine"
+	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
@@ -312,7 +313,11 @@ func (r *Router) make(c config, networks []string) error {
 	if err != nil {
 		return err
 	}
-	args := []string{"run", "-d", "--name", c.name}
+	contain, err := member.Contain(member.RouterCaps)
+	if err != nil {
+		return err
+	}
+	args := append([]string{"run", "-d", "--name", c.name}, contain...)
 	seen := map[string]bool{}
 	for _, network := range networks {
 		if network == "" || seen[network] {

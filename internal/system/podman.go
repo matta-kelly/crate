@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -73,15 +74,26 @@ func (s *System) run(ctx context.Context, prog string, env []string, args ...str
 	return text, err
 }
 
-// ask runs a podman call that only reads, within limit.Podman, and gives its stdout. Its output is not the caller's.
+// ask runs a podman call that reads nothing of the store, within limit.Podman, and gives its stdout. Its output is not
+// the caller's.
 func ask(ctx context.Context, args ...string) (string, error) {
 	return process.Output(ctx, process.Call{Name: "podman " + strings.Join(args, " "), Prog: "podman", Args: args,
 		Limit: limit.Podman()})
 }
 
-// exists is a podman ask that exits 1 for no, and any other failure is an error.
+// lookup is a podman ask that only reads the store, and waits for a store that is busy (process.Await): a build's commit
+// or an image's removal holds the lock, the ask passes limit.Podman, and it is asked again until ctx ends or limit.Busy
+// passes. A busy store is no failure and no "no".
+func lookup(ctx context.Context, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit.Busy())
+	defer cancel()
+	return process.Await(ctx, process.Call{Name: "podman " + strings.Join(args, " "), Prog: "podman", Args: args,
+		Limit: limit.Podman()})
+}
+
+// exists is a podman lookup that exits 1 for no, and any other failure is an error.
 func (s *System) exists(ctx context.Context, args ...string) (bool, error) {
-	_, err := ask(ctx, args...)
+	_, err := lookup(ctx, args...)
 	if err == nil {
 		return true, nil
 	}
@@ -108,7 +120,7 @@ func (s *System) volumeExists(ctx context.Context, name string) (bool, error) {
 }
 
 func (s *System) running(ctx context.Context, name string) (bool, error) {
-	out, err := ask(ctx, "inspect", name, "--format", "{{.State.Running}}")
+	out, err := lookup(ctx, "inspect", name, "--format", "{{.State.Running}}")
 	if err != nil {
 		return false, err
 	}
@@ -134,11 +146,16 @@ func (s *System) runArgs(spec member.Spec) []string {
 		args = append(args, "--user", spec.User)
 	}
 	args = append(args, "--security-opt", "label=disable")
+	args = append(args, member.Confine(member.Caps)...)
+	if spec.Pids > 0 {
+		args = append(args, "--pids-limit", strconv.Itoa(spec.Pids))
+	}
 	if spec.CPUs != "" {
 		args = append(args, "--cpus", spec.CPUs)
 	}
 	if spec.Memory != "" {
-		args = append(args, "--memory", spec.Memory)
+		// swap is the same size, so the memory limit is a limit, with no swap beyond it
+		args = append(args, "--memory", spec.Memory, "--memory-swap", spec.Memory)
 	}
 	if spec.Placement != "" {
 		args = append(args, "--cgroup-parent", string(spec.Placement))

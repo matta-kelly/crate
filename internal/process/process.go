@@ -177,3 +177,48 @@ func sweep(group int, deadline time.Time) {
 	}
 	_ = syscall.Kill(-group, syscall.SIGKILL)
 }
+
+// ErrNotKnown is the answer of a lookup that passed its time: not yes, not no, and not a failure. The store was busy
+// (a build's commit, an image's removal or a prune holds the store's lock), so the ask did not get its turn.
+var ErrNotKnown = errors.New("not known yet")
+
+// Lookup runs a call that only reads the engine's store, or moves a name in it (podman image exists, tag, image rm),
+// as Output does, within c.Limit. A call that passes its limit is stopped and gives ErrNotKnown: a busy store is not
+// a failure, and the caller decides whether to ask again (Await) or to leave the work for its next start. Any other
+// failure, an exit code, a program that does not start, a stopped context, is returned as Output returns it.
+func Lookup(ctx context.Context, c Call) (string, error) {
+	out, err := Output(ctx, c)
+	var failed *Error
+	if errors.As(err, &failed) && failed.Stopped == nil && failed.Limit > 0 {
+		return "", fmt.Errorf("%s did not get its turn at the store in %v: %w", failed.Name, failed.Limit, ErrNotKnown)
+	}
+	return out, err
+}
+
+type onceKey struct{}
+
+// Once marks ctx for a caller that cannot wait: an Await under it asks once, and gives ErrNotKnown when the store is
+// busy. That caller leaves the work for its next start.
+func Once(ctx context.Context) context.Context { return context.WithValue(ctx, onceKey{}, true) }
+
+// Await is Lookup that asks again each time the answer is not known yet, until it is, or until ctx ends. A ctx that
+// ends while the answer is still not known gives ErrNotKnown (and the context's error), with the ask it waited for. Every
+// ask is a call of its own, so a busy store never holds a caller longer than its context says. Under Once it asks once.
+func Await(ctx context.Context, c Call) (string, error) {
+	for {
+		out, err := Lookup(ctx, c)
+		var failed *Error
+		switch {
+		case errors.Is(err, ErrNotKnown):
+			if ctx.Value(onceKey{}) != nil || ctx.Err() != nil {
+				return "", err
+			}
+		case errors.As(err, &failed) && failed.Stopped != nil && errors.Is(failed.Stopped, context.DeadlineExceeded):
+			// the caller's time passed with the ask under way: the store had not answered
+			return "", fmt.Errorf("%s did not get its turn at the store, asked every %v, before its caller's time was out: %w (%w)",
+				failed.Name, c.Limit, ErrNotKnown, failed.Stopped)
+		default:
+			return out, err
+		}
+	}
+}

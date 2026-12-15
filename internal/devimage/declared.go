@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/machine"
+	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
@@ -97,8 +99,7 @@ func Stamp(ctx context.Context, kept, stamped string, flags []string, out io.Wri
 
 // RemoveImage takes tag out of this machine's store.
 func RemoveImage(tag string) {
-	_ = run(context.Background(), call{name: "podman image rm", limit: limit.Podman(), prog: "podman",
-		args: []string{"image", "rm", "-f", tag}}, io.Discard, io.Discard)
+	_, _ = lookup(context.Background(), call{name: "podman image rm", prog: "podman", args: []string{"image", "rm", "-f", tag}}, io.Discard)
 }
 
 // ExportAt builds rev's tree from containerfile, a path in it, with VERSION=version as its build argument, and writes
@@ -114,8 +115,8 @@ func ExportAt(ctx context.Context, root, rev, containerfile, version, dest strin
 	err = buildTree(ctx, root, rev, []string{"-f", containerfile, "--build-arg", "VERSION=" + version,
 		"--output", "type=local,dest=" + dest, "--iidfile", iid.Name()}, "", out)
 	if id, _ := os.ReadFile(iid.Name()); len(id) > 0 {
-		_ = run(context.Background(), call{name: "podman image rm", limit: limit.Podman(), prog: "podman",
-			args: []string{"image", "rm", "-f", strings.TrimSpace(string(id))}}, io.Discard, io.Discard)
+		_, _ = lookup(context.Background(), call{name: "podman image rm", prog: "podman",
+			args: []string{"image", "rm", "-f", strings.TrimSpace(string(id))}}, io.Discard)
 	}
 	return err
 }
@@ -150,15 +151,15 @@ func buildTree(ctx context.Context, root, rev string, args []string, placement m
 }
 
 // InStore says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no"; any other failure is
-// podman's, with its own message.
-func InStore(tag string) (bool, error) {
+// podman's, with its own message. A store that is busy is waited for (lookup), until ctx ends or limit.Busy passes, and
+// then the answer is process.ErrNotKnown.
+func InStore(ctx context.Context, tag string) (bool, error) {
 	var errb bytes.Buffer
-	err := run(context.Background(), call{name: "podman image exists", limit: limit.Podman(), prog: "podman",
-		args: []string{"image", "exists", tag}}, io.Discard, &errb)
+	_, err := lookup(ctx, call{name: "podman image exists", prog: "podman", args: []string{"image", "exists", tag}}, &errb)
 	if process.ExitCode(err) == 1 {
 		return false, nil
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, process.ErrNotKnown) {
 		if msg := strings.TrimSpace(errb.String()); msg != "" {
 			return false, fmt.Errorf("%w: %s", err, msg)
 		}
@@ -183,7 +184,11 @@ func TestIn(ctx context.Context, root, rev, tag, test string, placement machine.
 		args: []string{"-c", "tar.umask=0022", "archive", rev}}, &tree, out); err != nil {
 		return err
 	}
-	args := []string{"run", "-i", "--rm", "--network", "none", "--pull", "never"}
+	contain, err := member.Contain(member.Caps)
+	if err != nil {
+		return err
+	}
+	args := append([]string{"run", "-i", "--rm", "--network", "none", "--pull", "never"}, contain...)
 	if placement != "" {
 		args = append(args, "--cgroup-parent="+string(placement))
 	}

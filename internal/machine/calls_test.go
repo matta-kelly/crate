@@ -57,7 +57,7 @@ func TestACallThatHangsStopsAtItsLimit(t *testing.T) {
 	}
 }
 
-// A podman call that cannot answer stops at its limit and is named on stderr, so the slot stays held.
+// A podman call that cannot answer stops at its limit, is "not known yet", and leaves the slot held.
 func TestAPodmanCallThatCannotAnswerStopsAtItsLimitAndIsNamed(t *testing.T) {
 	f := newFixture(t, 1, 1, 1)
 	first := f.system("a")
@@ -82,8 +82,10 @@ exit 0
 	if _, ok := strings.CutPrefix(out, "err "); !ok {
 		t.Fatalf("a Hold whose podman call hangs: expected the wait to stop, got %q", out)
 	}
-	if !strings.Contains(h2.stderr(), "podman network exists") {
-		t.Errorf("stderr: expected it to name the podman call, got %q", h2.stderr())
+	// the store did not answer in time: that is "not known yet", not a failure, so the slot stays held and nothing is
+	// said of a failed call; the Hold's own wait is what ends
+	if strings.Contains(h2.stderr(), "podman network exists") {
+		t.Errorf("stderr: expected no failed call named for a store that is not known yet, got %q", h2.stderr())
 	}
 	if took > 10*time.Second {
 		t.Errorf("the podman call past its limit: expected it to stop within the Hold's wait, took %v", took)

@@ -15,6 +15,7 @@ import (
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/machine"
+	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
@@ -131,7 +132,7 @@ func (p *plan) dropOlder(hash string) {
 			continue
 		}
 		ref := p.image + ":" + other
-		_ = p.podman("podman image rm", limit.Podman(), io.Discard, "image", "rm", ref)
+		_, _ = lookup(p.ctx, call{name: "podman image rm", dir: p.root, prog: "podman", args: []string{"image", "rm", ref}}, io.Discard)
 		if held, err := p.stored(ref); err == nil && !held {
 			_ = forget(ref)
 		}
@@ -177,7 +178,7 @@ func digestOf(ref, authfile string, deniedIsMissing bool) (digest string, found 
 
 // stored says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no".
 func (p *plan) stored(tag string) (bool, error) {
-	err := p.podman("podman image exists", limit.Podman(), io.Discard, "image", "exists", tag)
+	_, err := lookup(p.ctx, call{name: "podman image exists", dir: p.root, prog: "podman", args: []string{"image", "exists", tag}}, io.Discard)
 	if process.ExitCode(err) == 1 {
 		return false, nil
 	}
@@ -206,7 +207,11 @@ func (p *plan) buildTo(tag string, placement machine.Placement) error {
 			return err
 		}
 		smoke := "mkdir -p /tmp/smoke && tar -x -C /tmp/smoke && cd /tmp/smoke && " + p.setup
-		args := []string{"run", "-i", "--rm", "--network", "none"}
+		contain, err := member.Contain(member.Caps)
+		if err != nil {
+			return err
+		}
+		args := append([]string{"run", "-i", "--rm", "--network", "none"}, contain...)
 		if placement != "" {
 			args = append(args, "--cgroup-parent="+string(placement))
 		}
@@ -216,17 +221,13 @@ func (p *plan) buildTo(tag string, placement machine.Placement) error {
 			return fault.Own(err)
 		}
 	}
-	return p.podman("podman tag", limit.Podman(), p.stderr, "tag", candidate, tag)
+	_, err := lookup(p.ctx, call{name: "podman tag", dir: p.root, prog: "podman", args: []string{"tag", candidate, tag}}, p.stderr)
+	return err
 }
 
 // drop takes a tag out of this machine's store, whether or not it is there.
 func (p *plan) drop(tag string) {
-	_ = p.podman("podman image rm", limit.Podman(), io.Discard, "image", "rm", tag)
-}
-
-// podman runs the engine from the PATH in the checkout, with all its output in out.
-func (p *plan) podman(name string, d time.Duration, out io.Writer, args ...string) error {
-	return p.podmanIn("", name, d, out, args...)
+	_, _ = lookup(p.ctx, call{name: "podman image rm", dir: p.root, prog: "podman", args: []string{"image", "rm", tag}}, io.Discard)
 }
 
 // podmanIn is podman in placement's slice, for a call that writes the store: what it pulls or builds is the slice's.

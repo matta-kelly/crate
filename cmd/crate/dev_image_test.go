@@ -556,7 +556,8 @@ func TestACallPastItsLimitStopsAndSaysWhatItWaitedFor(t *testing.T) {
 		{"skopeo inspect", 30, "skopeo inspect", "ref", "skopeo inspect", false},
 		{"podman build", 1800, "build", "local", "podman build", false},
 		{"the smoke", 600, "smoke", "local", "smoke", false},
-		{"podman image exists", 30, "image", "local", "image exists", false},
+		// a store that is busy is asked again until limit.Busy: that is the time this one waits, and each ask is limit.Podman
+		{"podman image exists", 900, "image", "local", "image exists", false},
 	}
 	timeLike := regexp.MustCompile(`\d+(\.\d+)?\s?(ms|s|m|min)\b`)
 	for _, row := range rows {
@@ -767,9 +768,12 @@ func TestTheSmokeIsSetupWithNoNetworkInTheCandidate(t *testing.T) {
 	if r.code != 0 {
 		t.Fatalf("the exit: expected 0, got %s", r)
 	}
-	want := "podman run -i --rm --network none --cgroup-parent=" + f.buildSlice() + " " + tag + "-candidate sh -c " + smokeCommand
-	if !strings.Contains(f.calls(), want) {
-		t.Errorf("the calls: expected %q, got\n%s", want, f.calls())
+	// confined as the tools member is: the capabilities but three dropped, no new privileges, the tasks and memory limited
+	want := regexp.MustCompile(regexp.QuoteMeta("podman run -i --rm --network none --cap-drop=all --cap-add=DAC_OVERRIDE --cap-add=FOWNER --cap-add=SETFCAP "+
+		"--security-opt=no-new-privileges --pids-limit=2048 --memory=") + `\d+ --memory-swap=\d+ ` +
+		regexp.QuoteMeta("--cgroup-parent="+f.buildSlice()+" "+tag+"-candidate sh -c "+smokeCommand))
+	if !want.MatchString(f.calls()) {
+		t.Errorf("the calls: expected a match of %q, got\n%s", want, f.calls())
 	}
 }
 

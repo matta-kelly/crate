@@ -78,9 +78,7 @@ func New(m machine.Machine, spec Spec) *System { return &System{m: m, spec: spec
 
 // Made says whether the system's network exists, so the caller made it at least once.
 func (s *System) Made() (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), limit.Podman())
-	defer cancel()
-	return s.networkExists(ctx)
+	return s.networkExists(context.Background())
 }
 
 // Hold waits for the system's slot on its machine, bounded by limit.Hold.
@@ -491,12 +489,17 @@ func (s *System) play(ctx context.Context, services []Service, remake bool) erro
 // the system's fetched layout too, read-only at fetch.Path, which CRATE_FETCHED names. Every tools member also reads
 // the change_event contract at record.SchemaPath, which CRATE_CHANGE_EVENT_SCHEMA names.
 func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (member.Spec, error) {
+	memory, err := member.Memory()
+	if err != nil {
+		return member.Spec{}, err
+	}
 	spec := member.Tools(member.ToolsOptions{
 		System:  s.spec.Name,
 		Root:    s.spec.Checkout,
 		Image:   s.image,
 		Folders: folders,
 		Env:     decl.Tools.Env,
+		Memory:  memory,
 	})
 	for _, mount := range s.spec.Mounts {
 		spec.Mounts = append(spec.Mounts, member.Mount{Source: mount.Path, Target: mount.Path, ReadOnly: true})

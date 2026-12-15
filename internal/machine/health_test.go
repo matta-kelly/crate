@@ -62,3 +62,22 @@ func TestProbeLooksUpAnImageAndNeverListsTheStore(t *testing.T) {
 		t.Errorf("expected image exists and no listing, got\n%s", data)
 	}
 }
+
+// A store that is busy has not answered yet, and a busy machine is a working one: the probe passes it, and a slot whose
+// network cannot be asked about yet stays held, with no error said. The stand-in podman never answers image exists or
+// network exists, as a podman that waits for the store's lock.
+func TestABusyStoreIsNoSignThatTheMachineIsSick(t *testing.T) {
+	dir := t.TempDir()
+	stub := "#!/bin/sh\ncase \"$1 $2\" in \"image exists\"|\"network exists\") exec sleep 600;; esac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CRATE_LIMIT_SCALE", "900") // an ask is 1 s
+	if err := Probe(context.Background()); err != nil {
+		t.Errorf("expected a busy store to pass the probe, got %v", err)
+	}
+	if free := (&ceiling{}).free(record{System: "busy", Bound: true}); free {
+		t.Errorf("expected a slot whose network is not known yet to stay held")
+	}
+}

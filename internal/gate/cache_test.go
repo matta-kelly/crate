@@ -4,13 +4,16 @@ package gate
 // a verdict on a change.
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/matta-kelly/crate/internal/devimage"
+	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 )
 
@@ -43,7 +46,7 @@ func TestACacheThatCannotAskTheStoreIsAnErrorOfTheCache(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	if _, _, _, err := f.repo.cacheWork(); err == nil {
+	if _, _, _, err := f.repo.cacheWork(context.Background()); err == nil {
 		t.Fatal("expected the cache's work to fail")
 	}
 	data, err := os.ReadFile(f.repo.state("log.jsonl"))
@@ -63,6 +66,48 @@ func TestACacheThatCannotAskTheStoreIsAnErrorOfTheCache(t *testing.T) {
 		steps[1].FailedCheck != record.Held || !strings.Contains(steps[1].Reason, "podman image exists") ||
 		!strings.Contains(steps[1].Reason, "cannot open the store") {
 		t.Errorf("expected a held step and a total, both error, naming podman image exists, got %+v", steps)
+	}
+}
+
+// A store that is busy (a stand-in podman that holds the lock, so an image exists never answers) is not a failure of the
+// cache: the start asks once, starts nothing, and records nothing, and the next start asks again. A run of its own
+// waits for the store, and its limit is the store's, never a record of a failed cache.
+func TestACacheThatFindsTheStoreBusyStartsNothingAndRecordsNothing(t *testing.T) {
+	f := newFixture(t, "name = \"repo\"\nimage = \"dev\"\n\n[dev]\nimage = \"localhost:5000/o/repo-dev\"\ninputs = [\".crate/Containerfile\"]\n")
+	if err := os.MkdirAll(filepath.Join(f.client, ".crate"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write(".crate/Containerfile", "FROM scratch\n")
+	f.git(f.client, "add", "-A")
+	f.git(f.client, "commit", "-qm", "the dev image")
+	f.git(f.client, "push", "-q", f.repo.Bare, "main")
+	image, hash, err := devimage.Of(devimage.Options{Root: f.repo.Bare, Rev: f.repo.main()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images")
+	if err := os.MkdirAll(filepath.Dir(ledger), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ledger, []byte(image+":"+hash+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte("#!/bin/sh\nexec sleep 600\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CRATE_LIMIT_SCALE", "900") // every limit is 1 s
+
+	if err := f.repo.StartCache(); err != nil {
+		t.Errorf("expected the start to find the store busy and wait for the next start, got %v", err)
+	}
+	if _, err := os.Stat(f.repo.state("log.jsonl")); err == nil {
+		data, _ := os.ReadFile(f.repo.state("log.jsonl"))
+		t.Errorf("expected no record of a busy store, got\n%s", data)
+	}
+	if _, _, _, err := f.repo.cacheWork(process.Once(context.Background())); !errors.Is(err, process.ErrNotKnown) {
+		t.Errorf("expected not known yet, got %v", err)
 	}
 }
 

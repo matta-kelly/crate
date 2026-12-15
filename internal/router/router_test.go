@@ -342,6 +342,15 @@ func TestTheRouterIsOneCaddyContainerPlacedInTheSlice(t *testing.T) {
 	if image := podman(t, "inspect", r.name, "--format", "{{.ImageName}}"); image != caddyImage {
 		t.Errorf("the router's image: expected %s, got %s", caddyImage, image)
 	}
+	// confined: every capability dropped but the one Caddy's binary carries as a file capability, no new privileges,
+	// and the pids and memory limits
+	if caps := podman(t, "inspect", r.name, "--format", "{{.EffectiveCaps}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}}"); !strings.HasPrefix(caps, "[CAP_NET_BIND_SERVICE] ") ||
+		!strings.Contains(caps, "no-new-privileges") || !strings.HasSuffix(caps, " 2048") {
+		t.Errorf("the router's confinement: expected the one capability NET_BIND_SERVICE, no-new-privileges and 2048 tasks, got %s", caps)
+	}
+	if mem := podman(t, "inspect", r.name, "--format", "{{.HostConfig.Memory}}"); mem == "0" {
+		t.Errorf("the router's memory limit: expected one, got %s", mem)
+	}
 	if cpus := podman(t, "inspect", r.name, "--format", "{{.HostConfig.NanoCpus}}"); cpus != "0" {
 		t.Errorf("the router's NanoCpus: expected 0, got %s", cpus)
 	}

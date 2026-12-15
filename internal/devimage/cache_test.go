@@ -51,7 +51,7 @@ func TestHeldGivesTheImagesHashesLocalNotedAlone(t *testing.T) {
 	}
 	holds(t, image+":"+hash, image+":0123456789abcdef", image+":"+hash+"-candidate", image+":main",
 		"ghcr.io/matta-kelly/other-dev:fedcba9876543210")
-	got, err := devimage.Held(image)
+	got, err := devimage.Held(context.Background(), image)
 	if err != nil || !slices.Equal(got, []string{hash}) {
 		t.Errorf("expected [%s], got %v, %v", hash, got, err)
 	}
@@ -70,12 +70,12 @@ func TestHeldForgetsWhatTheStoreLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	holds(t) // a prune took it
-	if got, err := devimage.Held(image); err != nil || len(got) != 0 {
+	if got, err := devimage.Held(context.Background(), image); err != nil || len(got) != 0 {
 		t.Fatalf("expected none, got %v, %v", got, err)
 	}
 	asked := "podman image exists " + image + ":" + hash
 	before := strings.Count(read(t, calls), asked)
-	if _, err := devimage.Held(image); err != nil || strings.Count(read(t, calls), asked) != before {
+	if _, err := devimage.Held(context.Background(), image); err != nil || strings.Count(read(t, calls), asked) != before {
 		t.Errorf("expected the forgotten hash not to be asked for again, got\n%s", read(t, calls))
 	}
 }
@@ -87,13 +87,13 @@ func TestACorruptLedgerIsMadeAgainEmptyAndSaidOnTheRecord(t *testing.T) {
 	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
 	image, _, err := devimage.Of(o)
 	must(t, err)
-	if got, err := devimage.Held(image); err != nil || len(got) != 0 {
+	if got, err := devimage.Held(context.Background(), image); err != nil || len(got) != 0 {
 		t.Fatalf("a missing ledger: expected none, got %v, %v", got, err)
 	}
 	dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate")
 	must(t, os.MkdirAll(dir, 0o755))
 	must(t, os.WriteFile(filepath.Join(dir, "dev-images"), []byte(image+":0123456789abcdef\n\x00garbage\n"), 0o644))
-	if got, err := devimage.Held(image); err != nil || len(got) != 0 {
+	if got, err := devimage.Held(context.Background(), image); err != nil || len(got) != 0 {
 		t.Fatalf("a corrupt ledger: expected none and no error, got %v, %v", got, err)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "dev-images")); len(b) != 0 {
@@ -107,7 +107,7 @@ func TestACorruptLedgerIsMadeAgainEmptyAndSaidOnTheRecord(t *testing.T) {
 	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := devimage.Held(image); err != nil || len(got) != 1 {
+	if got, err := devimage.Held(context.Background(), image); err != nil || len(got) != 1 {
 		t.Errorf("expected the new image held, got %v, %v", got, err)
 	}
 }
@@ -119,7 +119,7 @@ func TestHeldKeepsARegistrysPort(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate"), 0o755))
 	must(t, os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images"), []byte(image+":0123456789abcdef\n"), 0o644))
 	holds(t, image+":0123456789abcdef")
-	got, err := devimage.Held(image)
+	got, err := devimage.Held(context.Background(), image)
 	if err != nil || !slices.Equal(got, []string{"0123456789abcdef"}) {
 		t.Errorf("expected [0123456789abcdef], got %v, %v", got, err)
 	}
@@ -136,7 +136,7 @@ func TestHeldFailsWithPodmansMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("EXISTS_ERR", "Error: cannot open the store")
-	if _, err := devimage.Held(image); err == nil || !strings.Contains(err.Error(), "podman image exists") {
+	if _, err := devimage.Held(context.Background(), image); err == nil || !strings.Contains(err.Error(), "podman image exists") {
 		t.Errorf("expected an error that names podman image exists, got %v", err)
 	}
 }
@@ -158,7 +158,7 @@ func TestLocalDropsTheOlderImagesByTheLedger(t *testing.T) {
 	if !strings.Contains(read(t, calls), "podman image rm "+old+"\n") {
 		t.Errorf("expected the older image removed, got\n%s", read(t, calls))
 	}
-	if got, err := devimage.Held(image); err != nil || !slices.Equal(got, []string{hash}) {
+	if got, err := devimage.Held(context.Background(), image); err != nil || !slices.Equal(got, []string{hash}) {
 		t.Errorf("expected only [%s] held, got %v, %v", hash, got, err)
 	}
 }

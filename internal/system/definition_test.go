@@ -142,6 +142,12 @@ func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T
 	if got := w.podmanOK("inspect", "-f", "{{.Config.User}}", w.name+"-hello-web"); got != "0:0" {
 		t.Errorf("the dev server's user: expected the tools member's, 0:0, got %s", got)
 	}
+	if got := w.podmanOK("inspect", "-f", "{{.EffectiveCaps}}", w.name+"-hello-web"); got != "[CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETFCAP]" {
+		t.Errorf("the dev server's capabilities: expected the tools member's three and no other, got %s", got)
+	}
+	if got := w.podmanOK("inspect", "-f", "{{.HostConfig.SecurityOpt}}", w.name+"-hello-web"); !strings.Contains(got, "no-new-privileges") {
+		t.Errorf("the dev server's security options: expected no-new-privileges, got %s", got)
+	}
 
 	w.up() // a second up changes nothing
 	if err := w.sys.Remove(nil); err != nil {

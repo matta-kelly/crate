@@ -27,11 +27,11 @@ func Of(o Options) (image, hash string, err error) {
 // Held is the hash of each of image's tags that this machine's store holds and Local put there (the ledger). It asks
 // the store about each one by name (podman image exists) and never lists it: a listing waits for any write to the
 // store, a prune or a build's commit, past its limit (ledger.go). A tag the store no longer holds leaves the ledger.
-func Held(image string) ([]string, error) {
+func Held(ctx context.Context, image string) ([]string, error) {
 	var hashes []string
 	for _, hash := range noted(image) {
 		tag := image + ":" + hash
-		held, err := InStore(tag)
+		held, err := InStore(ctx, tag)
 		if err != nil {
 			return nil, err
 		}

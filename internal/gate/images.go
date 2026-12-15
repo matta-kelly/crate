@@ -12,7 +12,6 @@ import (
 
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
-	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/ship"
 )
@@ -47,7 +46,7 @@ func (r *Repo) buildImages(ctx context.Context, dir, base string, decl declarati
 			return err
 		}
 		kept := r.keptImage(img, hash)
-		held, err := devimage.InStore(kept)
+		held, err := devimage.InStore(ctx, kept)
 		if err != nil {
 			return err
 		}
@@ -160,7 +159,7 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 		return fail(step, err)
 	}
 	kept := r.keptImage(img, hash)
-	held, err := devimage.InStore(kept)
+	held, err := devimage.InStore(context.Background(), kept)
 	if err != nil {
 		return fail(step, err)
 	}
@@ -221,4 +220,4 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 }
 
 // dropImage takes a build that failed its test out of this machine's store, so no later run takes it as kept.
-func (r *Repo) dropImage(tag string) { _, _ = podman(limit.Podman(), "image", "rm", "-f", tag) }
+func (r *Repo) dropImage(tag string) { _, _ = lookup("image", "rm", "-f", tag) }

@@ -31,6 +31,17 @@ func run(ctx context.Context, c call, stdout, stderr io.Writer) error {
 		Stdin: c.stdin, Stdout: stdout, Stderr: stderr})
 }
 
+// lookup runs a call that only reads this machine's store or moves a name in it (image exists, tag, image rm), and asks
+// again each time the store is busy and the ask passes limit.Podman (process.Await): a busy store is not a failure.
+// It asks for as long as ctx lives, and no longer than limit.Busy. Its stdout is the answer; stderr goes to stderr.
+func lookup(ctx context.Context, c call, stderr io.Writer) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit.Busy())
+	defer cancel()
+	prog, args, env := c.in.Command(c.prog, c.args...)
+	return process.Await(ctx, process.Call{Name: c.name, Prog: prog, Args: args, Env: env, Dir: c.dir, Limit: limit.Podman(),
+		Stderr: stderr})
+}
+
 // git runs git in dir and gives its stdout as it is. A failure gives git's own message.
 func git(dir string, args ...string) (string, error) {
 	var out, errb strings.Builder
