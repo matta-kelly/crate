@@ -370,7 +370,7 @@ func (s *System) remove(keep []string, release bool) error {
 		serviceVolumes = append(serviceVolumes, volumesOf(service.Document)...)
 	}
 
-	if err := s.removeApps(ctx, decl.Apps); err != nil {
+	if err := s.removeApps(ctx, decl.Apps, kept); err != nil {
 		return err
 	}
 	for _, service := range services {
