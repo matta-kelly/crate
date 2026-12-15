@@ -791,5 +791,16 @@ func TestAPlacementPutsMembersAndServicesUnderTheSlice(t *testing.T) {
 		if !strings.Contains(string(data), slice) {
 			t.Errorf("%s: expected its cgroup under %s, got %q", row.what, slice, string(data))
 		}
+		// the limits, read from the container's own cgroup as the kernel keeps it: the member has podman's own, and the
+		// service, which podman puts no cgroup on, has its scope's (MemoryMax, no swap, TasksMax)
+		dir := "/sys/fs/cgroup" + strings.TrimPrefix(strings.TrimSpace(string(data)), "0::")
+		for file, want := range map[string]string{"pids.max": "2048", "memory.swap.max": "0"} {
+			if got, err := os.ReadFile(dir + "/" + file); err != nil || strings.TrimSpace(string(got)) != want {
+				t.Errorf("%s: %s expected %s, got %q, %v", row.what, file, want, got, err)
+			}
+		}
+		if got, err := os.ReadFile(dir + "/memory.max"); err != nil || strings.TrimSpace(string(got)) == "max" {
+			t.Errorf("%s: memory.max expected a limit, got %q, %v", row.what, got, err)
+		}
 	}
 }
