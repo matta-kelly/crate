@@ -151,8 +151,8 @@ func buildTree(ctx context.Context, root, rev string, args []string, placement m
 }
 
 // InStore says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no"; any other failure is
-// podman's, with its own message. A store that is busy is waited for (lookup), until ctx ends or limit.Busy passes, and
-// then the answer is process.ErrNotKnown.
+// podman's, with its own message. A store that is busy is waited for (lookup), until ctx ends or the caller's budget
+// of waiting (process.EnsureBudget) is spent, and then the answer is process.ErrNotKnown.
 func InStore(ctx context.Context, tag string) (bool, error) {
 	var errb bytes.Buffer
 	_, err := lookup(ctx, call{name: "podman image exists", prog: "podman", args: []string{"image", "exists", tag}}, &errb)

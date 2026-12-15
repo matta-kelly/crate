@@ -81,7 +81,7 @@ func TestUpPastItsLimitLeavesOnlyTheKeptVolumes(t *testing.T) {
 	if err := w.sys.Hold(); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
-	if err := w.sys.Image(); err != nil {
+	if err := w.sys.Image(context.Background()); err != nil {
 		t.Fatalf("Image: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -203,7 +203,7 @@ func TestAFailedAskFailsUpAndLeavesNothing(t *testing.T) {
 			if err := w.sys.Hold(); err != nil {
 				t.Fatalf("Hold: %v", err)
 			}
-			if err := w.sys.Image(); err != nil {
+			if err := w.sys.Image(context.Background()); err != nil {
 				t.Fatalf("Image: %v", err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -262,7 +262,7 @@ func TestAFailedImageReturnsItsCallErrorAndKeepsTheSlotUntilRemove(t *testing.T)
 		t.Fatalf("Hold: %v", err)
 	}
 	places := 0
-	err := w.sys.Image()
+	err := w.sys.Image(context.Background())
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "build") {
 		t.Fatalf("Image with a failed build: expected the call's error, got %v", err)
 	}
@@ -314,7 +314,7 @@ func TestTheSmokeOfANewImageIsSetupWithNoNetwork(t *testing.T) {
 			if err := w.sys.Hold(); err != nil {
 				t.Fatalf("Hold: %v", err)
 			}
-			err = w.sys.Image()
+			err = w.sys.Image(context.Background())
 			if row.pass && err != nil {
 				t.Fatalf("Image: expected the smoke to pass, got %v", err)
 			}

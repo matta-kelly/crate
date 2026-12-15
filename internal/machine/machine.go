@@ -6,6 +6,7 @@ package machine
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -67,6 +68,20 @@ func (p Placement) Command(prog string, args ...string) (string, []string, []str
 	}
 	argv := append([]string{"--user", "--scope", "--quiet", "--collect", "--slice=" + string(p), "--", prog}, args...)
 	return "systemd-run", argv, managerEnv()
+}
+
+// CommandBound is Command with limits on the scope itself, for all that runs in it: MemoryMax of memory bytes, no swap
+// beyond it, and TasksMax of tasks. A podman kube play runs its pod's containers with cgroups disabled (they stay in the
+// scope, in the slice), so podman's own limits of a container (resources, pids_limit) are not applied to them, and this
+// is the limit they have: the pod's containers together. The same as Command for the placement "".
+func (p Placement) CommandBound(memory uint64, tasks int, prog string, args ...string) (string, []string, []string) {
+	if p == "" {
+		return prog, args, nil
+	}
+	argv := []string{"--user", "--scope", "--quiet", "--collect", "--slice=" + string(p),
+		"--property=MemoryMax=" + strconv.FormatUint(memory, 10), "--property=MemorySwapMax=0",
+		"--property=TasksMax=" + strconv.Itoa(tasks), "--", prog}
+	return "systemd-run", append(argv, args...), managerEnv()
 }
 
 // Slot is a system's claim on the machine. Bind says its network exists; Release frees it.

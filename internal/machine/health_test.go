@@ -4,6 +4,7 @@ package machine
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,7 +78,21 @@ func TestABusyStoreIsNoSignThatTheMachineIsSick(t *testing.T) {
 	if err := Probe(context.Background()); err != nil {
 		t.Errorf("expected a busy store to pass the probe, got %v", err)
 	}
-	if free := (&ceiling{}).free(record{System: "busy", Bound: true}); free {
+	// the slot stays held, and nothing is said: the old code said "crate: ... the slot of busy stays held" of an error
+	saved := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	free := (&ceiling{}).free(record{System: "busy", Bound: true})
+	os.Stderr = saved
+	_ = w.Close()
+	said, _ := io.ReadAll(r)
+	if free {
 		t.Errorf("expected a slot whose network is not known yet to stay held")
+	}
+	if len(said) != 0 {
+		t.Errorf("expected a busy store to be no error to say, got %q", said)
 	}
 }

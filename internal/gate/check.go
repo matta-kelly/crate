@@ -201,7 +201,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 	if err := s.Hold(); err != nil {
 		return refuse(err)
 	}
-	if err := s.Image(); err != nil {
+	if err := s.Image(ctx); err != nil {
 		s.Remove(keep)
 		return refuse(err)
 	}

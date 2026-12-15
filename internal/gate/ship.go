@@ -64,6 +64,7 @@ func (r *Repo) shipWork(ctx context.Context) (main string, todo []shipped, err e
 	if main == "" {
 		return "", nil, nil
 	}
+	ctx = process.EnsureBudget(ctx, limit.Busy()) // all the apps' lookups wait within one budget
 	decl := r.declarationAt(main)
 	published, _ := r.publishedRefs(decl)
 	for _, a := range decl.Apps {
@@ -177,9 +178,11 @@ func (r *Repo) shipAll(out io.Writer) (string, error) {
 	if err := r.migratePublished(); err != nil {
 		return "", err
 	}
+	// every lookup of this run waits for a busy store within one budget
+	ctx := process.EnsureBudget(context.Background(), limit.Busy())
 	defer r.dropKept(out)
 	for {
-		main, todo, err := r.shipWork(context.Background())
+		main, todo, err := r.shipWork(ctx)
 		if err != nil {
 			fmt.Fprintf(out, "crate: the apps to publish: %v\n", err)
 			return main, ErrRefused
@@ -188,7 +191,7 @@ func (r *Repo) shipAll(out io.Writer) (string, error) {
 			return "", nil
 		}
 		for _, w := range todo {
-			if err := r.publishApp(main, w, out); err != nil {
+			if err := r.publishApp(ctx, main, w, out); err != nil {
 				if r.greenMain() == main {
 					return main, ErrRefused
 				}
@@ -201,7 +204,7 @@ func (r *Repo) shipAll(out io.Writer) (string, error) {
 // publishApp pushes the app's kept image as <publish>:<tag>, then its run files, stamped with that tag, as
 // <publish>-quadlets:<tag>, and prints and records the pin line a node's releases file takes. The run files are the
 // green main's; their revision and time are the commit the kept image was built from, as the image's own are.
-func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
+func (r *Repo) publishApp(ctx context.Context, main string, w shipped, out io.Writer) error {
 	a := w.app
 	image := a.Publish + ":" + w.tag
 	rec := r.begin(record.LayerRelease, "", main, nil)
@@ -218,7 +221,7 @@ func (r *Repo) publishApp(main string, w shipped, out io.Writer) error {
 		return fail(step, err)
 	}
 	kept := r.keptApp(a.Name, w.hash)
-	commit, err := lookup("image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, kept)
+	commit, err := lookup(ctx, "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, kept)
 	if err != nil {
 		return fail(step, err)
 	}
@@ -317,13 +320,17 @@ func (r *Repo) runFiles(commit, folder string, only, may []string) ([]ship.File,
 // those of a commit after the green main, which wait for their own turn (a newer main in postsubmit, a run that
 // passed behind the head); the commit is the one the image names as its revision. So what was published goes, and so
 // does what never will be: a build a newer one superseded, a run that never landed.
+//
+// It is clean-up, so it asks the store once (process.Once). A store that is busy has not said what an image is, and an
+// image it has not said anything of stays: never removed on a "not known yet", for the next run to ask again.
 func (r *Repo) dropKept(out io.Writer) {
-	refs, err := lookup("images", "--filter", "reference="+r.keptApps()+"*", "--format", "{{.Repository}}:{{.Tag}}")
+	ctx := process.Once(context.Background())
+	refs, err := lookup(ctx, "images", "--filter", "reference="+r.keptApps()+"*", "--format", "{{.Repository}}:{{.Tag}}")
 	if err != nil {
 		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
 		return
 	}
-	main, todo, err := r.shipWork(context.Background())
+	main, todo, err := r.shipWork(ctx)
 	if err != nil {
 		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
 		return
@@ -332,23 +339,24 @@ func (r *Repo) dropKept(out io.Writer) {
 		if slices.ContainsFunc(todo, func(w shipped) bool { return ref == r.keptApp(w.app.Name, w.hash) }) {
 			continue // not yet published: the next start pushes it
 		}
-		commit, err := lookup("image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, ref)
+		commit, err := lookup(ctx, "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, ref)
+		if errors.Is(err, process.ErrNotKnown) {
+			continue // the store has not said what it is: it stays, and the next run asks again
+		}
 		if err == nil && main != "" && commitID.MatchString(commit) && commit != main {
 			if _, err := r.git("merge-base", "--is-ancestor", main, commit); err == nil {
 				continue // after the green main: its turn comes
 			}
 		}
-		if _, err := lookup("image", "rm", ref); err != nil {
+		if _, err := lookup(ctx, "image", "rm", ref); err != nil && !errors.Is(err, process.ErrNotKnown) {
 			fmt.Fprintf(out, "crate: the kept image %s is still there: %v\n", ref, err)
 		}
 	}
 }
 
 // lookup is a podman call that only reads this machine's store or moves a name in it (inspect, images, image rm). A
-// store that is busy is waited for, as long as limit.Busy (process.Await).
-func lookup(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), limit.Busy())
-	defer cancel()
+// store that is busy is waited for within the caller's budget (process.Await, process.EnsureBudget).
+func lookup(ctx context.Context, args ...string) (string, error) {
 	return process.Await(ctx, process.Call{Prog: "podman", Args: args, Limit: limit.Podman()})
 }
 

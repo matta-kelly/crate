@@ -58,3 +58,31 @@ func TestAStoreBusyPastTheCallersTimeIsNotKnownYet(t *testing.T) {
 		t.Errorf("expected not known yet, got %v", err)
 	}
 }
+
+// Made asks the store within a budget of its own, and waits for a store that is busy: it is no failure, and no "no".
+func TestMadeWaitsForABusyStore(t *testing.T) {
+	lock, _ := busyStore(t)
+	t.Setenv("CRATE_LIMIT_SCALE", "30") // an ask is 1 s
+	go func() { time.Sleep(2500 * time.Millisecond); _ = os.Remove(lock) }()
+	made, err := (&System{spec: Spec{Name: "w"}}).Made()
+	if err != nil || made {
+		t.Errorf("expected the answer no once the store was free, got %v, %v", made, err)
+	}
+}
+
+// engineRemote keeps only an answer: a store that is busy for good is not remembered as "not remote".
+func TestTheEngineIsNeverRememberedAsNotRemoteOnAnAskThatGotNoAnswer(t *testing.T) {
+	remoteMu.Lock()
+	remoteKnown, remoteIs = false, false
+	remoteMu.Unlock()
+	t.Setenv("CONTAINER_HOST", "")
+	_, _ = busyStore(t)
+	t.Setenv("CRATE_LIMIT_SCALE", "900") // an ask is 1 s, and the budget is 1 s
+	_ = engineRemote()
+	remoteMu.Lock()
+	known := remoteKnown
+	remoteMu.Unlock()
+	if known {
+		t.Errorf("expected no answer kept from an ask that got none")
+	}
+}

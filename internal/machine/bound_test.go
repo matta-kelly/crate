@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -179,4 +180,20 @@ func (f *fixture) machineWith(lines string) string {
 		f.t.Fatal(err)
 	}
 	return path
+}
+
+// A scope made for a kube play carries its own limits, for the pod's containers together; with no placement there is none.
+func TestACommandBoundCarriesTheScopesLimits(t *testing.T) {
+	prog, args, _ := machine.Placement("crate-check-x.slice").CommandBound(8<<30, 2048, "podman", "kube", "play", "f.yaml")
+	if prog != "systemd-run" {
+		t.Fatalf("the program: expected systemd-run, got %s", prog)
+	}
+	for _, want := range []string{"--scope", "--slice=crate-check-x.slice", "--property=MemoryMax=8589934592", "--property=MemorySwapMax=0", "--property=TasksMax=2048"} {
+		if !slices.Contains(args, want) {
+			t.Errorf("expected %s, got %v", want, args)
+		}
+	}
+	if prog, args, env := machine.Placement("").CommandBound(8<<30, 2048, "podman", "ps"); prog != "podman" || len(args) != 1 || env != nil {
+		t.Errorf("a command with no placement: expected podman as it is, got %s %v %v", prog, args, env)
+	}
 }

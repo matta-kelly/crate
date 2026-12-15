@@ -56,11 +56,12 @@ func GitHub() time.Duration { return scaled(30 * time.Second) }
 
 // Podman is one ask of the engine that only reads or moves a name: image exists, tag, image rm. A store that is busy
 // (a build's commit, an image's removal or a prune holds its lock) may not answer in this time. That is not a failure:
-// the ask is "not known yet" (process.ErrNotKnown), and its caller asks again for as long as Busy.
+// the ask is "not known yet" (process.ErrNotKnown), and its caller asks again within its budget, Busy.
 func Podman() time.Duration { return scaled(30 * time.Second) }
 
-// Busy is how long a caller that needs a store's answer asks again for it, each ask within Podman. A store that has not
-// answered in this time is stuck, not busy: the longest a write holds its lock is a prune or an image's removal.
+// Busy is the budget of one caller (a check's image, an up, a run of the ship) for waiting for a busy store, all its asks
+// together, each ask within Podman, and only the time of asks that got no answer is spent (process.EnsureBudget). A store
+// that has not answered in this time is stuck, not busy: the longest a write holds its lock is a prune or an image's removal.
 func Busy() time.Duration { return scaled(15 * time.Minute) }
 
 // Check is the release's check: go vet, go test and the shell tests.

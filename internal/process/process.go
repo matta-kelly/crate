@@ -11,6 +11,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -201,16 +202,49 @@ type onceKey struct{}
 // busy. That caller leaves the work for its next start.
 func Once(ctx context.Context) context.Context { return context.WithValue(ctx, onceKey{}, true) }
 
-// Await is Lookup that asks again each time the answer is not known yet, until it is, or until ctx ends. A ctx that
-// ends while the answer is still not known gives ErrNotKnown (and the context's error), with the ask it waited for. Every
-// ask is a call of its own, so a busy store never holds a caller longer than its context says. Under Once it asks once.
+type budgetKey struct{}
+
+// budget is the time a caller has to wait for a busy store, all its asks together.
+type budget struct {
+	mu   sync.Mutex
+	left time.Duration
+}
+
+func (b *budget) spend(d time.Duration) (left time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.left -= d
+	return b.left
+}
+
+// EnsureBudget gives ctx the one budget of waiting for a busy store that a caller has, total, for every Await under
+// it, unless ctx has one already. A caller that asks the store more than once (a check's image, an up, a run of the
+// ship) takes one at its start, so many asks never wait longer than one. Only the time of asks that were not
+// answered is spent: a build, a pull or a check that runs between them costs the budget nothing.
+func EnsureBudget(ctx context.Context, total time.Duration) context.Context {
+	if ctx.Value(budgetKey{}) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, budgetKey{}, &budget{left: total})
+}
+
+// Await is Lookup that asks again each time the answer is not known yet, until it is, until the caller's budget of
+// waiting (EnsureBudget; limit.Busy for a caller that took none) is spent, or until ctx ends. A budget spent, or a ctx that
+// ends while the answer is still not known, gives ErrNotKnown (and the context's error), with the ask it waited for.
+// Every ask is a call of its own, so a busy store never holds a caller longer than its budget and its context say.
+// Under Once it asks once.
 func Await(ctx context.Context, c Call) (string, error) {
+	b, _ := ctx.Value(budgetKey{}).(*budget)
+	if b == nil {
+		b = &budget{left: limit.Busy()}
+	}
 	for {
+		start := time.Now()
 		out, err := Lookup(ctx, c)
 		var failed *Error
 		switch {
 		case errors.Is(err, ErrNotKnown):
-			if ctx.Value(onceKey{}) != nil || ctx.Err() != nil {
+			if ctx.Value(onceKey{}) != nil || ctx.Err() != nil || b.spend(time.Since(start)) <= 0 {
 				return "", err
 			}
 		case errors.As(err, &failed) && failed.Stopped != nil && errors.Is(failed.Stopped, context.DeadlineExceeded):

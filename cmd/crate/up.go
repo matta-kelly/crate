@@ -59,7 +59,7 @@ func upRecorded(s *system.System) error {
 	if err := s.Hold(); err != nil {
 		return err
 	}
-	if err := s.Image(); err != nil {
+	if err := s.Image(context.Background()); err != nil {
 		_ = s.Remove(nil)
 		return err
 	}

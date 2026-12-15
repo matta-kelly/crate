@@ -86,12 +86,29 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
   never sees the login, so code in a change never holds a credential
 - the confinement: the tools member (and the setup's prime, the smoke of a dev image, an image's `test`, the dev server
   and the workspace router) runs as container root with no user namespace, so its uid 0 is the account's own uid and
-  its files are the account's, to delete with a plain `rm`. crate takes from it what it does not need: every capability
-  but `DAC_OVERRIDE` and `FOWNER` (a root that writes and chmods in the image's `node`-owned home, cache and tool
-  folders) and `SETFCAP` (`unshare -r`, which maps uid 0 in a new user namespace), `no-new-privileges`, at most 2048
-  tasks (the router: `NET_BIND_SERVICE` alone, which Caddy's binary carries as a file capability), and the memory of crate.slice's line
-  (`[slice] memory` of the machine file, a quarter of the machine's by default) with no swap beyond it. The apps and
-  services a definition plays keep the definition's own `securityContext`
+  its files are the account's, to delete with a plain `rm`. crate takes from it what it does not need:
+  - every capability but `DAC_OVERRIDE` and `FOWNER` (a root that writes and chmods in the image's `node`-owned home,
+    cache and tool folders) and `SETFCAP` (`unshare -r`, which maps uid 0 in a new user namespace). The router keeps
+    `NET_BIND_SERVICE` alone, which Caddy's binary carries as a file capability
+  - `no-new-privileges`, so a setuid or file-capability binary gains nothing by being run
+  - at most 2048 tasks and the memory of crate.slice's line (`[slice] memory` of the machine file, a quarter of the
+    machine's by default), with no swap beyond it. These are podman's own limits on the tools member, the prime, the
+    smoke, the test and the router. The dev server and the services and apps a definition plays are put in a scope of
+    their own by crate with no cgroup of podman's (so they stay in crate's slice), and podman then applies none of a
+    container's limits to them, neither the definition's `resources` nor a pids limit (tried: `memory.max` stays `max`).
+    So crate puts the same two limits, 2048 tasks and the memory line, on that scope (systemd's `TasksMax` and
+    `MemoryMax`), for the pod's containers together, not one container. On a remote engine there is no scope, so no limit
+  - what this breaks, for a repo's own scripts in the tools member and the dev server: `sudo`, `su` and `gosu` to
+    another user (no `SETUID`, `SETGID`, and no privilege to gain); `chown` or `chgrp` to a uid other than the account's
+    (no `CHOWN`); `tar -x` as root that restores the archive's owners (it tries `chown`; use `--no-same-owner`); a
+    binary that needs a file capability or the setuid bit, such as `ping` or `newuidmap` (no new privileges); binding a
+    port below 1024 where the kernel's `ip_unprivileged_port_start` does not allow it (no `NET_BIND_SERVICE`); a
+    signal to a process of another uid (no `KILL`); a chroot (no `SYS_CHROOT`); `mknod`. The checks of the 14 repos of crate's own runs
+    pass without any of these
+  - the dev server's Pod is refused (`crate up` says so) when its definition sets `hostNetwork`, `hostPID`, `hostIPC`,
+    `shareProcessNamespace`, `hostUsers`, the Pod's own `securityContext`, or an `io.podman.annotations.*` annotation
+    (`io.containers.sdnotify` stays, and three repos have it). No repo of the 14 sets any other. A definition in a check or
+    a postsubmit is the one production runs, and is not refused
 - the tools member's volumes: `<name>-<folder>`, the folder's leading dots taken away and each other character not
   `a-z` or `0-9` made `-`
 - `[[apps]]`: the repo's apps, each its own Pod, built, played and shipped on its own
@@ -232,9 +249,13 @@ pushes what the ledger holds and the store has, and `local` removes the repo's o
 `image rm`, a build's commit), and a call of crate that only wanted a name waited with it, past its limit
 (`podman images did not finish within 30s`, on a machine that runs many builds). A lookup by name waits as well, and
 the rule for every lookup of the store (`image exists`, `network exists`, `inspect`, `tag`, `image rm`) is one: an ask that
-passes `limit.Podman` (30 s) is "not known yet", never a failure and never a "no". A check, a build or an up asks again
-until its own time ends (`limit.Busy`, 15 min, at most), so a busy store fails none of them; the starts of the side
-jobs (the cache, the publish) ask once, start nothing and record nothing, and the next start asks again; a slot whose
+passes `limit.Podman` (30 s) is "not known yet", never a failure and never a "no". A caller has one budget of waiting for a busy
+store, `limit.Busy` (15 min), for all its asks together, and spends only the time of asks that got no answer. A check's
+image (`crate`'s `Image`, with the check's own context), an up, a down, a run of the cache, of the ship or of the images
+each take one at their start, ask again until it is spent, and are stopped by the end of their context; so a busy store
+fails none of them and holds none longer than the budget. The starts of the side jobs (the cache, the publish) and
+every clean-up (the older dev images, the kept images of the ship) ask once, start or remove nothing on a "not known
+yet" and record nothing, and the next start asks again; a slot whose
 network is not known yet stays held; the probe of a paused machine counts a busy store as an answer. A real failure of
 the ask is an error as before. A
 tag the store lost leaves the ledger when the cache next asks for it. An image of a version before the ledger is not in

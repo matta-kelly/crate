@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/matta-kelly/crate/internal/devimage"
+	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/ship"
@@ -101,8 +102,9 @@ func (r *Repo) Cache(out io.Writer) error {
 		return err
 	}
 	defer unlock()
+	ctx := process.EnsureBudget(context.Background(), limit.Busy()) // every lookup of this run waits within one budget
 	for {
-		image, push, point, err := r.cacheWork(context.Background())
+		image, push, point, err := r.cacheWork(ctx)
 		if errors.Is(err, process.ErrNotKnown) {
 			fmt.Fprintf(out, "crate: the store did not answer: %v; the next start tries again\n", err)
 			return nil

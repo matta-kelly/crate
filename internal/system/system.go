@@ -78,7 +78,7 @@ func New(m machine.Machine, spec Spec) *System { return &System{m: m, spec: spec
 
 // Made says whether the system's network exists, so the caller made it at least once.
 func (s *System) Made() (bool, error) {
-	return s.networkExists(context.Background())
+	return s.networkExists(process.EnsureBudget(context.Background(), limit.Busy()))
 }
 
 // Hold waits for the system's slot on its machine, bounded by limit.Hold.
@@ -117,9 +117,9 @@ func (s *System) Hold() (err error) {
 	}
 }
 
-// Image puts the system's dev image on the machine, placed through its machine's Place. A Spec that names an image
-// takes that one.
-func (s *System) Image() error {
+// Image puts the system's dev image on the machine, placed through its machine's Place, until ctx ends: the check's own,
+// so a stop of the check stops it. A Spec that names an image takes that one.
+func (s *System) Image(ctx context.Context) error {
 	if s.spec.Image != "" {
 		s.image = s.spec.Image
 		return nil
@@ -130,7 +130,7 @@ func (s *System) Image() error {
 		step.End(err)
 		return err
 	}
-	tag, _, err := devimage.Local(context.Background(), devimage.Options{Root: s.spec.Checkout, Stderr: s.out()}, placement)
+	tag, _, err := devimage.Local(ctx, devimage.Options{Root: s.spec.Checkout, Stderr: s.out()}, placement)
 	step.End(err)
 	if err != nil {
 		return err
@@ -141,6 +141,7 @@ func (s *System) Image() error {
 
 // Up makes the network, the services, the tools member, the setup and the app, all by ctx.
 func (s *System) Up(ctx context.Context) (err error) {
+	ctx = process.EnsureBudget(ctx, limit.Busy()) // every lookup of the store in this up waits within one budget
 	decl, services, err := s.read()
 	if err != nil {
 		return err
@@ -324,7 +325,7 @@ func (s *System) remove(keep []string, release bool) error {
 		}
 		s.release = nil
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
+	ctx, cancel := context.WithTimeout(process.EnsureBudget(context.Background(), limit.Busy()), limit.Up())
 	defer cancel()
 	kept := map[string]bool{}
 	for _, name := range keep {
@@ -439,7 +440,7 @@ func (s *System) removeNamed(ctx context.Context) error {
 		{[]string{"pod", "ls", "--format", "{{.Name}}"}, []string{"pod", "rm", "-f"}},
 		{[]string{"ps", "-a", "--format", "{{.Names}}"}, []string{"rm", "-f", "-t", "0"}},
 	} {
-		out, err := ask(ctx, list.ask...)
+		out, err := lookup(ctx, list.ask...)
 		if err != nil {
 			return err
 		}
@@ -559,7 +560,7 @@ func (s *System) tools(ctx context.Context, decl declaration.Declaration, folder
 		return false, err
 	}
 	if made {
-		label, err := ask(ctx, "inspect", spec.Name, "--format", `{{index .Config.Labels "`+specLabel+`"}}`)
+		label, err := lookup(ctx, "inspect", spec.Name, "--format", `{{index .Config.Labels "`+specLabel+`"}}`)
 		if err != nil {
 			return false, err
 		}

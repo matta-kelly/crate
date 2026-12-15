@@ -201,7 +201,7 @@ func TestTwoAppsThatShareAPortNameAreRefused(t *testing.T) {
 	if err := w.sys.Hold(); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.sys.Image(); err != nil {
+	if err := w.sys.Image(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	err := w.sys.Up(context.Background())
@@ -220,7 +220,7 @@ func TestAnAppThatNeverPassesItsHealthFailsUpWithItsLog(t *testing.T) {
 	if err := w.sys.Hold(); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.sys.Image(); err != nil {
+	if err := w.sys.Image(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()

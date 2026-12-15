@@ -141,6 +141,9 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 		renameSecretRefs(volumes, renamed)
 	}
 	if dev != nil {
+		if err := refuseHost(root, spec); err != nil {
+			return Render{}, err
+		}
 		devVolumes(spec, dev)
 		for _, c := range all {
 			devContainer(c, dev)
@@ -184,6 +187,34 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 	return out, nil
 }
 
+// refuseHost refuses what a definition says of the Pod that would let the change's code, run in the dev image, reach
+// further than the confinement of devContainer gives it: the host's network, process ids, IPC or users, a process
+// namespace shared between containers, the Pod's own securityContext (its sysctls, its seccomp profile, its user), and a
+// podman annotation (io.podman.annotations.*, which set a container's seccomp profile, privileged mode, user namespace,
+// ulimits and the like). The sdnotify annotation (io.containers.sdnotify) stays: no repo's definition has any other, and
+// it only says when systemd calls the unit ready. A definition in a check or a postsubmit is the one production runs,
+// and is not refused.
+func refuseHost(root, spec *yaml.Node) error {
+	for _, key := range []string{"hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"} {
+		if f := field(spec, key); f != nil && f.Value != "false" {
+			return fmt.Errorf("%s: a workspace refuses %s: the dev server runs the change's code, and the host is not its own", DefinitionFile, key)
+		}
+	}
+	for _, key := range []string{"hostUsers", "securityContext"} {
+		if field(spec, key) != nil {
+			return fmt.Errorf("%s: a workspace refuses the Pod's %s: the dev server runs the change's code, confined as the tools member is", DefinitionFile, key)
+		}
+	}
+	if annotations := field(field(root, "metadata"), "annotations"); annotations != nil {
+		for i := 0; i+1 < len(annotations.Content); i += 2 {
+			if key := annotations.Content[i].Value; strings.HasPrefix(key, "io.podman.annotations.") {
+				return fmt.Errorf("%s: a workspace refuses the annotation %s: it would change what the dev server may do", DefinitionFile, key)
+			}
+		}
+	}
+	return nil
+}
+
 // devVolumes adds the workspace's volumes to the Pod: the checkout, each caller's mount, and each named volume.
 func devVolumes(spec *yaml.Node, dev *Dev) {
 	volumes := ensureSeq(spec, "volumes")
@@ -207,7 +238,9 @@ func devVolumes(spec *yaml.Node, dev *Dev) {
 }
 
 // devContainer makes one container run the checkout: the dev image, the checkout as its working folder, its mounts,
-// the tools member's user and HOME, and no security context, which the built image's run alone holds.
+// the tools member's user (container root) and HOME, and a security context of crate's own that replaces the definition's:
+// every capability dropped but member.Caps, and no privilege escalation. The definition's own (a read-only root, its
+// user) is the built image's, and the dev server writes into the checkout.
 func devContainer(c *yaml.Node, dev *Dev) {
 	setScalar(c, "image", dev.Image)
 	setScalar(c, "imagePullPolicy", "IfNotPresent")

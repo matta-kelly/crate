@@ -20,6 +20,7 @@ const podmanStub = `#!/usr/bin/env bash
 echo "podman $*" >>"$T/calls"
 # the store's lock: while $T/lock is there, a call that reads the store or moves a name in it waits, as podman does
 case $1$2 in imageexists|imagerm|tag*) while [ -e "$T/lock" ]; do sleep 0.1; done ;; esac
+case $1$2 in imagerm) while [ "$3" = "$LOCKRM" ] && [ -e "$T/lockrm" ]; do sleep 0.1; done ;; esac
 case $1 in
 build) tag=; while [ $# -gt 0 ]; do [ "$1" = -t ] && tag=$2; shift; done; echo "$tag" >>"$T/local" ;;
 tag) echo "$3" >>"$T/local" ;;

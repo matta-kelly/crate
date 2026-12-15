@@ -5,6 +5,7 @@ package devimage_test
 // caller asks again, and records no error. The stand-in podman holds the lock while $T/lock is there.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -91,5 +92,71 @@ func TestAStoreThatFailsIsAnErrorAndNotUnknown(t *testing.T) {
 	_, err := devimage.InStore(context.Background(), "ghcr.io/matta-kelly/x-dev:0123456789abcdef")
 	if err == nil || errors.Is(err, process.ErrNotKnown) || !strings.Contains(err.Error(), "cannot open the store") {
 		t.Errorf("expected podman's own error, got %v", err)
+	}
+}
+
+// A caller has one budget of waiting for a busy store, whatever the number of its asks: a Local that finds the store
+// busy for good is not known yet after the budget, about 3 s here, and not after a budget for each of its asks.
+func TestABusyStoreCannotHoldALocalPastItsOneBudget(t *testing.T) {
+	root, calls := given(t)
+	t.Setenv("CRATE_LIMIT_SCALE", "300") // an ask is 1 s, and the budget is 3 s
+	release := lock(t)
+	defer release()
+	start := time.Now()
+	_, _, err := devimage.Local(context.Background(), devimage.Options{Root: root, Stderr: &bytes.Buffer{}}, "")
+	took := time.Since(start)
+	if !errors.Is(err, process.ErrNotKnown) {
+		t.Fatalf("expected not known yet, got %v", err)
+	}
+	if took < 2*time.Second || took > 8*time.Second {
+		t.Errorf("expected the wait of one budget, about 3 s, got %v", took)
+	}
+	if n := asks(t, calls); n < 2 || n > 5 {
+		t.Errorf("expected a few asks within the budget, got %d", n)
+	}
+}
+
+// The end of the check's context stops the Local that waits for the store, well before its budget.
+func TestTheEndOfTheChecksContextStopsALocalThatWaitsForTheStore(t *testing.T) {
+	root, _ := given(t)
+	t.Setenv("CRATE_LIMIT_SCALE", "30") // an ask is 1 s, and the budget is 30 s
+	release := lock(t)
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, _, err := devimage.Local(ctx, devimage.Options{Root: root, Stderr: &bytes.Buffer{}}, "")
+	if err == nil || time.Since(start) > 6*time.Second {
+		t.Errorf("expected the end of the context to stop it within seconds, got %v after %v", err, time.Since(start))
+	}
+}
+
+// The clean-up of the older images asks the store once: a store that is busy for their removal leaves them for the next
+// run, holds the Local no longer than one ask, and the ledger keeps them.
+func TestTheCleanUpOfOlderImagesAsksOnceAndLeavesWhatTheStoreHasNotAnswered(t *testing.T) {
+	root, calls := given(t)
+	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
+	image, _, err := devimage.Of(o)
+	must(t, err)
+	old := image + ":0123456789abcdef"
+	ledger := filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images")
+	must(t, os.MkdirAll(filepath.Dir(ledger), 0o755))
+	must(t, os.WriteFile(ledger, []byte(old+"\n"), 0o644))
+	holds(t, old)
+	must(t, os.WriteFile(filepath.Join(os.Getenv("T"), "lockrm"), nil, 0o644))
+	t.Setenv("LOCKRM", old)             // only the removal of the older image waits for the store
+	t.Setenv("CRATE_LIMIT_SCALE", "30") // an ask is 1 s
+	start := time.Now()
+	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
+		t.Fatalf("expected the Local to go on, got %v", err)
+	}
+	if took := time.Since(start); took > 6*time.Second {
+		t.Errorf("expected one ask of the removal, got %v", took)
+	}
+	if n := strings.Count(read(t, calls), "podman image rm "+old+"\n"); n != 1 {
+		t.Errorf("expected the removal asked once, got %d\n%s", n, read(t, calls))
+	}
+	if !strings.Contains(read(t, ledger), old) {
+		t.Errorf("expected the ledger to keep %s, got %q", old, read(t, ledger))
 	}
 }

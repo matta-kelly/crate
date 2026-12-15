@@ -247,7 +247,7 @@ func (w *world) up() {
 	if err := w.sys.Hold(); err != nil {
 		w.t.Fatalf("Hold: expected a slot, got %v", err)
 	}
-	if err := w.sys.Image(); err != nil {
+	if err := w.sys.Image(context.Background()); err != nil {
 		w.t.Fatalf("Image: expected the dev image on this machine, got %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -574,7 +574,7 @@ func TestAFailedSetupFailsUpAndLeavesNothing(t *testing.T) {
 	if err := w.sys.Hold(); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
-	if err := w.sys.Image(); err != nil {
+	if err := w.sys.Image(context.Background()); err != nil {
 		t.Fatalf("Image: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

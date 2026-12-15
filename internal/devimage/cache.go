@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/ship"
 )
 
@@ -28,6 +29,7 @@ func Of(o Options) (image, hash string, err error) {
 // the store about each one by name (podman image exists) and never lists it: a listing waits for any write to the
 // store, a prune or a build's commit, past its limit (ledger.go). A tag the store no longer holds leaves the ledger.
 func Held(ctx context.Context, image string) ([]string, error) {
+	ctx = process.EnsureBudget(ctx, limit.Busy()) // one budget of waiting for a busy store for all the asks
 	var hashes []string
 	for _, hash := range noted(image) {
 		tag := image + ":" + hash

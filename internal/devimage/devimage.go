@@ -94,7 +94,8 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 	if err != nil {
 		return "", "", err
 	}
-	p.ctx = ctx
+	// the stored, the tag and the clean-up all ask the store: one budget of waiting for a busy store, whatever their number
+	p.ctx = process.EnsureBudget(ctx, limit.Busy())
 	tag := p.image + ":" + hash
 	present, err := p.stored(tag)
 	if err != nil {
@@ -125,15 +126,17 @@ var hashTag = regexp.MustCompile(`^[0-9a-f]{16}$`)
 // dropOlder removes from this machine's store the repo's dev images of every other hash, once a new one is here, so
 // the store keeps one per repo. It takes them from the ledger, never from a listing of the store (ledger.go). An image
 // a container still uses, a workspace's made from an older commit, stays: podman refuses to remove it, and that
-// refusal is no error. What the store no longer holds leaves the ledger.
+// refusal is no error. What the store no longer holds leaves the ledger. It is clean-up, so it asks the store once
+// (process.Once): a store that is busy leaves the image for the next run, and holds nobody.
 func (p *plan) dropOlder(hash string) {
+	once := process.Once(p.ctx)
 	for _, other := range noted(p.image) {
 		if other == hash {
 			continue
 		}
 		ref := p.image + ":" + other
-		_, _ = lookup(p.ctx, call{name: "podman image rm", dir: p.root, prog: "podman", args: []string{"image", "rm", ref}}, io.Discard)
-		if held, err := p.stored(ref); err == nil && !held {
+		_, _ = lookup(once, call{name: "podman image rm", dir: p.root, prog: "podman", args: []string{"image", "rm", ref}}, io.Discard)
+		if held, err := p.storedIn(once, ref); err == nil && !held {
 			_ = forget(ref)
 		}
 	}
@@ -177,8 +180,10 @@ func digestOf(ref, authfile string, deniedIsMissing bool) (digest string, found 
 }
 
 // stored says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no".
-func (p *plan) stored(tag string) (bool, error) {
-	_, err := lookup(p.ctx, call{name: "podman image exists", dir: p.root, prog: "podman", args: []string{"image", "exists", tag}}, io.Discard)
+func (p *plan) stored(tag string) (bool, error) { return p.storedIn(p.ctx, tag) }
+
+func (p *plan) storedIn(ctx context.Context, tag string) (bool, error) {
+	_, err := lookup(ctx, call{name: "podman image exists", dir: p.root, prog: "podman", args: []string{"image", "exists", tag}}, io.Discard)
 	if process.ExitCode(err) == 1 {
 		return false, nil
 	}

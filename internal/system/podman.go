@@ -14,14 +14,31 @@ import (
 	"github.com/matta-kelly/crate/internal/process"
 )
 
-// engineRemote says podman is a client of a remote engine (podman-remote, or CONTAINER_HOST), asked once.
-var engineRemote = sync.OnceValue(func() bool {
+var (
+	remoteMu    sync.Mutex
+	remoteKnown bool
+	remoteIs    bool
+)
+
+// engineRemote says podman is a client of a remote engine (podman-remote, or CONTAINER_HOST). The engine answers once,
+// and crate keeps the answer; an ask that got none (a busy store that is not known yet within the budget, or a podman that
+// fails) is not kept: this call says "not remote", and the next call asks again.
+func engineRemote() bool {
 	if os.Getenv("CONTAINER_HOST") != "" {
 		return true
 	}
-	out, err := ask(context.Background(), "info", "--format", "{{.Host.ServiceIsRemote}}")
-	return err == nil && out == "true"
-})
+	remoteMu.Lock()
+	defer remoteMu.Unlock()
+	if remoteKnown {
+		return remoteIs
+	}
+	out, err := lookup(context.Background(), "info", "--format", "{{.Host.ServiceIsRemote}}")
+	if err != nil {
+		return false
+	}
+	remoteKnown, remoteIs = true, out == "true"
+	return remoteIs
+}
 
 func (s *System) isRemote() bool {
 	if s.remote != nil {
@@ -74,19 +91,17 @@ func (s *System) run(ctx context.Context, prog string, env []string, args ...str
 	return text, err
 }
 
-// ask runs a podman call that reads nothing of the store, within limit.Podman, and gives its stdout. Its output is not
-// the caller's.
+// ask runs a podman call that is no lookup of the store (a container's own health check), within limit.Podman, and gives
+// its stdout. Its output is not the caller's.
 func ask(ctx context.Context, args ...string) (string, error) {
 	return process.Output(ctx, process.Call{Name: "podman " + strings.Join(args, " "), Prog: "podman", Args: args,
 		Limit: limit.Podman()})
 }
 
 // lookup is a podman ask that only reads the store, and waits for a store that is busy (process.Await): a build's commit
-// or an image's removal holds the lock, the ask passes limit.Podman, and it is asked again until ctx ends or limit.Busy
-// passes. A busy store is no failure and no "no".
+// or an image's removal holds the lock, the ask passes limit.Podman, and it is asked again until ctx ends or the caller's
+// budget of waiting (process.EnsureBudget) is spent. A busy store is no failure and no "no".
 func lookup(ctx context.Context, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, limit.Busy())
-	defer cancel()
 	return process.Await(ctx, process.Call{Name: "podman " + strings.Join(args, " "), Prog: "podman", Args: args,
 		Limit: limit.Podman()})
 }
@@ -223,7 +238,13 @@ func (s *System) playDocument(ctx context.Context, text string, args []string, p
 	if err := conf.Close(); err != nil {
 		return err
 	}
-	prog, argv, env := placement.Command("podman", args...)
+	// podman puts no cgroup of its own on them, so no limit of podman's reaches them: the scope's own does, for the pod's
+	// containers together (the memory of crate.slice's line, and the tasks of a tools member)
+	memory, err := machine.MemoryLine()
+	if err != nil {
+		return err
+	}
+	prog, argv, env := placement.CommandBound(memory, member.Pids, "podman", args...)
 	_, err = s.run(ctx, prog, append(env, "CONTAINERS_CONF_OVERRIDE="+conf.Name()), argv...)
 	return err
 }
@@ -234,8 +255,12 @@ func (s *System) startPod(ctx context.Context, name string, placement machine.Pl
 		_, err := s.call(ctx, "pod", "start", name)
 		return err
 	}
-	prog, argv, env := placement.Command("podman", "pod", "start", name)
-	_, err := s.run(ctx, prog, env, argv...)
+	memory, err := machine.MemoryLine()
+	if err != nil {
+		return err
+	}
+	prog, argv, env := placement.CommandBound(memory, member.Pids, "podman", "pod", "start", name)
+	_, err = s.run(ctx, prog, env, argv...)
 	return err
 }
 

@@ -165,3 +165,35 @@ func TestAwaitAsksAgainUntilTheStoreAnswers(t *testing.T) {
 		t.Errorf("expected not known yet and the caller's time, got %v", err)
 	}
 }
+
+// A caller has one budget of waiting for a busy store for all its asks (EnsureBudget). The first ask waits 2 of the 3
+// seconds and is answered; the second finds the store busy for good and has only the 1 s that is left, not 3 s of its own.
+func TestACallersAsksShareOneBudgetOfWaiting(t *testing.T) {
+	t.Setenv("CRATE_LIMIT_SCALE", "3600")
+	flag := filepath.Join(t.TempDir(), "busy")
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := process.EnsureBudget(context.Background(), 3*time.Second)
+	// busy while the flag is there: every ask waits for it, as podman waits for the lock
+	call := process.Call{Prog: "sh", Args: []string{"-c", `while [ -e ` + flag + ` ]; do sleep 0.1; done; echo held`}, Limit: time.Second}
+	go func() { time.Sleep(1500 * time.Millisecond); _ = os.Remove(flag) }()
+	start := time.Now()
+	if out, err := process.Await(ctx, call); err != nil || out != "held" {
+		t.Fatalf("the first ask: expected the answer, got %q, %v", out, err)
+	}
+	spent := time.Since(start)
+	if err := os.WriteFile(flag, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second := time.Now()
+	if _, err := process.Await(ctx, call); !errors.Is(err, process.ErrNotKnown) {
+		t.Fatalf("the second ask: expected not known yet, got %v", err)
+	}
+	if got := time.Since(second); got > 2*time.Second+(3*time.Second-spent) {
+		t.Errorf("the second ask: expected it to wait for what was left of the budget (3 s less %v), waited %v", spent, got)
+	}
+	if total := time.Since(start); total > 6*time.Second {
+		t.Errorf("both asks: expected one budget of 3 s plus an ask, got %v", total)
+	}
+}

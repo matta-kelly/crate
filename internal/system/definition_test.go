@@ -149,6 +149,23 @@ func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T
 		t.Errorf("the dev server's security options: expected no-new-privileges, got %s", got)
 	}
 
+	// podman puts no cgroup of its own on the dev server, so the limits are the scope's: read from the container's own
+	// cgroup, as the kernel keeps it
+	pid := strings.TrimSpace(w.podmanOK("inspect", "-f", "{{.State.Pid}}", w.name+"-hello-web"))
+	cg, err := os.ReadFile("/proc/" + pid + "/cgroup")
+	if err != nil {
+		t.Fatalf("the dev server's cgroup: %v", err)
+	}
+	dir := "/sys/fs/cgroup" + strings.TrimPrefix(strings.TrimSpace(string(cg)), "0::")
+	for file, want := range map[string]string{"pids.max": "2048", "memory.swap.max": "0"} {
+		if got, err := os.ReadFile(dir + "/" + file); err != nil || strings.TrimSpace(string(got)) != want {
+			t.Errorf("the dev server's %s: expected %s, got %q, %v", file, want, got, err)
+		}
+	}
+	if got, err := os.ReadFile(dir + "/memory.max"); err != nil || strings.TrimSpace(string(got)) == "max" {
+		t.Errorf("the dev server's memory.max: expected a limit, got %q, %v", got, err)
+	}
+
 	w.up() // a second up changes nothing
 	if err := w.sys.Remove(nil); err != nil {
 		t.Fatalf("Remove: %v", err)
@@ -166,7 +183,7 @@ func TestADeployThatLacksAKeyTheDefinitionNamesFailsUpAndNamesIt(t *testing.T) {
 	if err := w.sys.Hold(); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
-	if err := w.sys.Image(); err != nil {
+	if err := w.sys.Image(context.Background()); err != nil {
 		t.Fatalf("Image: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
