@@ -354,7 +354,9 @@ func (r *Repo) dropKept(out io.Writer) {
 	}
 }
 
-// busyBudget gives ctx the one budget of waiting for a busy store that a run has, unless it has one (process.EnsureBudget).
+// busyBudget gives ctx the one budget of waiting for a busy store that a check has, unless it has one (process.EnsureBudget).
+// The queue's check (checkRun) takes it at its top, so its run and the builds after it share it; a postsubmit calls run
+// directly, and run takes its own.
 func busyBudget(ctx context.Context) context.Context { return process.EnsureBudget(ctx, limit.Busy()) }
 
 // lookup is a podman call that only reads this machine's store or moves a name in it (inspect, images, image rm). A

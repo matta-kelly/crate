@@ -7,7 +7,7 @@ package gate
 import (
 	"context"
 	"errors"
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,23 +81,94 @@ func TestAKeptImageTheStoreHasNotSaidAnythingOfIsNeverRemoved(t *testing.T) {
 	}
 }
 
-// The end of the change's own limit is the change's fault, but never when the step under way was waiting for a store that
-// did not answer: that time is not the change's, and the run is an error, never a fail.
-func TestAStoreThatDidNotAnswerIsNeverTheChangesFault(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+// stoppedAfter plays a run: a limit of 3 s on its context, the asks of the run that waited for a store that did not answer
+// (a stand-in that answers after wait, each ask passing at 1 s), and then the run's own work until the limit. It gives
+// what the run says of its end.
+func stoppedAfter(t *testing.T, wait time.Duration, lateAsk bool) error {
+	t.Helper()
+	t.Setenv("CRATE_LIMIT_SCALE", "3600") // the grace is 1 s
+	ctx := process.EnsureBudget(context.Background(), time.Hour)
+	limit := 3 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	began, spent0 := time.Now(), process.BudgetOf(ctx).Spent()
+	if wait > 0 {
+		busy := filepath.Join(t.TempDir(), "busy")
+		if err := os.WriteFile(busy, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		go func() { time.Sleep(wait); _ = os.Remove(busy) }()
+		call := process.Call{Prog: "sh", Args: []string{"-c", "while [ -e " + busy + " ]; do sleep 0.05; done"}, Limit: time.Second}
+		if _, err := process.Await(ctx, call); err != nil {
+			t.Fatalf("the store was to answer, got %v", err)
+		}
+	}
+	if lateAsk { // an ask that is in flight at the limit, and has waited a moment
+		time.Sleep(limit - 20*time.Millisecond - time.Since(began))
+		_, _ = process.Await(ctx, process.Call{Prog: "sleep", Args: []string{"30"}, Limit: time.Second})
+	}
 	<-ctx.Done()
-	refuse := func(err error) error { return err }
-	waited := fmt.Errorf("podman network exists did not get its turn: %w (%w)", process.ErrNotKnown, context.DeadlineExceeded)
+	own := time.Since(began) - (process.BudgetOf(ctx).Spent() - spent0)
+	return stoppedBy(ctx, "check", limit, own, func(err error) error { return err })
+}
 
-	if err := stoppedBy(ctx, waited, "check", 30*time.Second, refuse); fault.IsChange(err) || !errors.Is(err, process.ErrNotKnown) {
-		t.Errorf("a wait for the store: expected an error that is not the change's, got %v (change %v)", err, fault.IsChange(err))
+// At the end of the change's own limit the change failed only if its own time, the time less what its asks waited for a store
+// that did not answer, reached the limit. A run that waited two of its three seconds and then ran out of time is an error,
+// whatever the store did after; one that ran all its time is a fail; and one with a moment's ask in flight at the limit is
+// still a fail: a real run over does not hide as an error.
+func TestAStoreThatTookTheChangesTimeIsAnErrorAndARunOverIsAFail(t *testing.T) {
+	err := stoppedAfter(t, 2200*time.Millisecond, false)
+	if fault.IsChange(err) || !errors.Is(err, process.ErrNotKnown) {
+		t.Errorf("a store that answered late: expected an error that is not the change's, got %v (change %v)", err, fault.IsChange(err))
 	}
-	if err := stoppedBy(ctx, errors.New("setup was slow"), "check", 30*time.Second, refuse); !fault.IsChange(err) {
-		t.Errorf("a step that was slow: expected the change's own limit, got %v", err)
+	if err := stoppedAfter(t, 0, false); !fault.IsChange(err) {
+		t.Errorf("a run that took all its own time: expected the change's fail, got %v", err)
 	}
-	if err := stoppedBy(ctx, nil, "check", 30*time.Second, refuse); !fault.IsChange(err) {
-		t.Errorf("the run's own end: expected the change's own limit, got %v", err)
+	if err := stoppedAfter(t, 0, true); !fault.IsChange(err) {
+		t.Errorf("a run over with an ask in flight at the limit: expected the change's fail, got %v", err)
+	}
+}
+
+// A stop that is not the limit is the caller's, and no one's fault.
+func TestAStopThatIsNotTheLimitIsNoOnesFault(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := stoppedBy(ctx, "check", time.Second, 0, func(err error) error { return err }); !errors.Is(err, context.Canceled) || fault.IsChange(err) {
+		t.Errorf("expected the context's own stop, got %v", err)
+	}
+}
+
+// The builds after a check's run take the run's budget, not one of their own: with the budget spent, buildImages gives up
+// after one ask, where a budget of its own would have been asked three times.
+func TestTheBuildsAfterARunShareItsBudgetOfWaiting(t *testing.T) {
+	f := newFixture(t, "name = \"repo\"\n\n[[images]]\npublish = \"localhost:5000/o/img\"\ncontainerfile = \"img/Containerfile\"\ninputs = [\"img\"]\n")
+	base := f.git(f.client, "rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Join(f.client, "img"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write("img/Containerfile", "FROM scratch\n")
+	f.git(f.client, "add", "-A")
+	f.git(f.client, "commit", "-qm", "the image")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte("#!/bin/sh\nexec sleep 600\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CRATE_LIMIT_SCALE", "300") // an ask is 1 s, and a budget is 3 s
+
+	ctx := busyBudget(context.Background())
+	_, _ = process.Await(ctx, process.Call{Prog: "sleep", Args: []string{"30"}, Limit: 3 * time.Second}) // the run spent it all
+	decl, err := readDeclaration(f.client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	err = f.repo.buildImages(ctx, f.client, base, decl, f.repo.begin("check", "sys", "tip", nil), io.Discard)
+	if !errors.Is(err, process.ErrNotKnown) {
+		t.Fatalf("expected not known yet, got %v", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("expected one ask of 1 s on the spent budget of the run, got %v", took)
 	}
 }
 

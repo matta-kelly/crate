@@ -55,6 +55,7 @@ type Render struct {
 	Ports     []Port   // the app's container's ports, by name
 	Health    bool     // the app's container has a livenessProbe, which podman runs as its health check
 	Secrets   []string // the podman secrets the play makes, one per Secret: <system>-<app>-<its name>
+	Claims    []string // the volumes of the definition's own persistentVolumeClaims, as a workspace's play makes them: <system>-<app>-<claim>
 	Values    []string // each value of those Secrets, as the check will hold it: crate masks them in the run's output
 }
 
@@ -140,8 +141,15 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 	if volumes := field(spec, "volumes"); volumes != nil {
 		renameSecretRefs(volumes, renamed)
 	}
+	out.Claims = definedClaims(spec, out.Pod)
 	if dev != nil {
 		if err := refuseHost(root, spec); err != nil {
+			return Render{}, err
+		}
+		// what the definition names that is the account's, and not this workspace's, is this workspace's own: its claims
+		// and the secrets it does not make (an optional one stays absent) take the Pod's name, as the secrets it makes do
+		privatize(spec, out.Pod, renamed)
+		if err := refuseForeign(spec, all, out.Pod, dev); err != nil {
 			return Render{}, err
 		}
 		devVolumes(spec, dev)
@@ -240,6 +248,74 @@ func refuseHost(root, spec *yaml.Node) error {
 			if key := annotations.Content[i].Value; !allowedAnnotations[key] {
 				return fmt.Errorf("%s: a workspace refuses the annotation %s: only %s is allowed, and any other could change what the dev server may do", DefinitionFile, key, "io.containers.sdnotify")
 			}
+		}
+	}
+	return nil
+}
+
+// refuseForeign is the safety net of privatize: it refuses what a definition still names that is another system's, a
+// persistentVolumeClaim or a secret that is not the Pod's own (another repo's volume, read-write, or a secret podman would
+// resolve from the account's whole store), and an imagePullSecrets, which names one too. It also refuses a
+// resources key but cpu and memory: podman 5.4.2's kube play reads the keys of resources.limits as device names (a CDI
+// device, "vendor.com/class=name", is set up for the container, and one it cannot resolve fails the start: tried), so a
+// definition could pass a device through. A definition in a check or a postsubmit is the one production runs.
+func refuseForeign(spec *yaml.Node, containers []*yaml.Node, pod string, dev *Dev) error {
+	own := func(name string) bool { return strings.HasPrefix(name, pod+"-") }
+	claims := map[string]bool{}
+	for _, v := range dev.Volumes {
+		claims[v.Name] = true
+	}
+	if field(spec, "imagePullSecrets") != nil {
+		return fmt.Errorf("%s: a workspace refuses imagePullSecrets: it names a secret of the account's own store", DefinitionFile)
+	}
+	if err := refuseNames(spec, own, claims); err != nil {
+		return err
+	}
+	for _, c := range containers {
+		resources := field(c, "resources")
+		for _, kind := range []string{"limits", "requests"} {
+			m := field(resources, kind)
+			if m == nil {
+				continue
+			}
+			for i := 0; i+1 < len(m.Content); i += 2 {
+				if key := m.Content[i].Value; key != "cpu" && key != "memory" {
+					return fmt.Errorf("%s: a workspace refuses the resource %s of %s: podman reads such a key as a device, and only cpu and memory are allowed", DefinitionFile, key, scalar(c, "name"))
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// refuseNames walks n for a secret or a claim that is not this workspace's own: a name that begins with the Pod's, or a claim
+// crate made for it (dev.Volumes).
+func refuseNames(n *yaml.Node, own func(string) bool, claims map[string]bool) error {
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i].Value, n.Content[i+1]
+			if value.Kind != yaml.MappingNode {
+				continue
+			}
+			switch key {
+			case "secretKeyRef", "secretRef":
+				if name := scalar(value, "name"); !own(name) {
+					return fmt.Errorf("%s: a workspace refuses the secret %q: it is not one of this workspace's own (%s)", DefinitionFile, name, DevValuesFile)
+				}
+			case "secret":
+				if name := scalar(value, "secretName"); !own(name) {
+					return fmt.Errorf("%s: a workspace refuses the secret %q: it is not one of this workspace's own (%s)", DefinitionFile, name, DevValuesFile)
+				}
+			case "persistentVolumeClaim":
+				if name := scalar(value, "claimName"); !own(name) && !claims[name] {
+					return fmt.Errorf("%s: a workspace refuses the volume claim %q: it is not one crate made for this workspace", DefinitionFile, name)
+				}
+			}
+		}
+	}
+	for _, child := range n.Content {
+		if err := refuseNames(child, own, claims); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -417,7 +493,7 @@ func ensureSeq(n *yaml.Node, key string) *yaml.Node {
 }
 
 // removeDefined removes an app's Pod, the secrets its play made and their volumes, if they are there.
-func (s *System) removeDefined(ctx context.Context, pod string, secrets []string) error {
+func (s *System) removeDefined(ctx context.Context, pod string, secrets, claims []string) error {
 	made, err := s.podExists(ctx, pod)
 	if err != nil {
 		return err
@@ -425,6 +501,17 @@ func (s *System) removeDefined(ctx context.Context, pod string, secrets []string
 	if made {
 		if _, err := s.call(ctx, "pod", "rm", "-f", "-t", "0", pod); err != nil {
 			return fmt.Errorf("app: the pod %s is still there: %w", pod, err)
+		}
+	}
+	for _, claim := range claims { // a workspace's own volume of a claim of the definition: it goes with the workspace
+		vol, err := s.exists(ctx, "volume", "exists", claim)
+		if err != nil {
+			return err
+		}
+		if vol {
+			if _, err := s.call(ctx, "volume", "rm", "-f", claim); err != nil {
+				return fmt.Errorf("app: the volume %s is still there: %w", claim, err)
+			}
 		}
 	}
 	for _, secret := range secrets {
@@ -469,4 +556,53 @@ func secretValues(secret *yaml.Node) []string {
 		}
 	}
 	return values
+}
+
+// definedClaims are the volumes the definition's persistentVolumeClaims make in a workspace: <pod>-<claim>.
+func definedClaims(spec *yaml.Node, pod string) []string {
+	var claims []string
+	if volumes := field(spec, "volumes"); volumes != nil {
+		for _, v := range volumes.Content {
+			if name := scalar(field(v, "persistentVolumeClaim"), "claimName"); name != "" {
+				claims = append(claims, pod+"-"+name)
+			}
+		}
+	}
+	return claims
+}
+
+// privatize gives the Pod's name to each persistentVolumeClaim and each secret the definition names that the play did not
+// already rename: a claim is a volume of the workspace's own, made empty and removed with it, and a secret it does not make
+// is one that is absent (an optional one stays so), never one of the account's own store.
+func privatize(n *yaml.Node, pod string, renamed map[string]string) {
+	made := map[string]bool{}
+	for _, to := range renamed {
+		made[to] = true
+	}
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key, value := n.Content[i].Value, n.Content[i+1]
+			if value.Kind != yaml.MappingNode {
+				continue
+			}
+			name := ""
+			switch key {
+			case "secretKeyRef", "secretRef":
+				name = "name"
+			case "secret":
+				name = "secretName"
+			case "persistentVolumeClaim":
+				name = "claimName"
+			}
+			if name == "" {
+				continue
+			}
+			if old := scalar(value, name); old != "" && !made[old] && !strings.HasPrefix(old, pod+"-") {
+				setScalar(value, name, pod+"-"+old)
+			}
+		}
+	}
+	for _, child := range n.Content {
+		privatize(child, pod, renamed)
+	}
 }

@@ -96,3 +96,18 @@ func TestABusyStoreIsNoSignThatTheMachineIsSick(t *testing.T) {
 		t.Errorf("expected a busy store to be no error to say, got %q", said)
 	}
 }
+
+// Only the image lookup counts a busy store as an answer: a podman that does not answer `info` in time is an error of the
+// probe, so a machine whose podman is stuck stays paused.
+func TestAProbeWhosePodmanDoesNotAnswerInfoIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	stub := "#!/bin/sh\ncase \"$1\" in info) exec sleep 600;; esac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CRATE_LIMIT_SCALE", "900")
+	if err := Probe(context.Background()); err == nil {
+		t.Errorf("expected an error from a podman that does not answer info")
+	}
+}

@@ -210,7 +210,7 @@ func (s *System) playApp(ctx context.Context, app string, r Render, dev bool) er
 		}
 	}
 	if !running || len(s.spec.Pass) > 0 {
-		if err := s.removeDefined(ctx, r.Pod, r.Secrets); err != nil {
+		if err := s.removeDefined(ctx, r.Pod, r.Secrets, nil); err != nil {
 			return err
 		}
 		placement, err := s.place()
@@ -311,11 +311,11 @@ func (s *System) removeApps(ctx context.Context, apps []declaration.App) error {
 		apps = appendApp(apps, a)
 	}
 	for _, a := range apps {
-		var secrets []string
+		var secrets, claims []string
 		if r, err := s.shape(a, "", nil); err == nil {
-			secrets = r.Secrets
+			secrets, claims = r.Secrets, r.Claims
 		}
-		if err := s.removeDefined(ctx, s.appPod(a.Name), secrets); err != nil {
+		if err := s.removeDefined(ctx, s.appPod(a.Name), secrets, claims); err != nil {
 			return fmt.Errorf("down: %w", err)
 		}
 		image, err := s.exists(ctx, "image", "exists", s.appPod(a.Name))

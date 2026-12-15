@@ -206,8 +206,20 @@ type budgetKey struct{}
 
 // Budget is the time a caller has to wait for a busy store, all its asks together.
 type Budget struct {
-	mu   sync.Mutex
-	left time.Duration
+	mu     sync.Mutex
+	left   time.Duration
+	waited time.Duration // all the time asks waited unanswered, whatever the total
+}
+
+// Spent is all the time the asks under this budget waited for a store that did not answer. A caller that has a limit of its
+// own takes it from its time: what the store took was not the caller's.
+func (b *Budget) Spent() time.Duration {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.waited
 }
 
 // BudgetOf is the budget ctx carries, or nil. A part of a run that has its own context (a down that must go on when the
@@ -226,6 +238,7 @@ func (b *Budget) spend(d time.Duration) (left time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.left -= d
+	b.waited += d
 	return b.left
 }
 
@@ -256,11 +269,12 @@ func Await(ctx context.Context, c Call) (string, error) {
 		var failed *Error
 		switch {
 		case errors.Is(err, ErrNotKnown):
-			if ctx.Value(onceKey{}) != nil || ctx.Err() != nil || b.spend(time.Since(start)) <= 0 {
+			if left := b.spend(time.Since(start)); ctx.Value(onceKey{}) != nil || ctx.Err() != nil || left <= 0 {
 				return "", err
 			}
 		case errors.As(err, &failed) && failed.Stopped != nil && errors.Is(failed.Stopped, context.DeadlineExceeded):
-			// the caller's time passed with the ask under way: the store had not answered
+			// the caller's time passed with the ask under way: the store had not answered, and the time it had waited is spent
+			b.spend(time.Since(start))
 			return "", fmt.Errorf("%s did not get its turn at the store, asked every %v, before its caller's time was out: %w (%w)",
 				failed.Name, c.Limit, ErrNotKnown, failed.Stopped)
 		default:

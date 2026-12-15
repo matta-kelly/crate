@@ -7,6 +7,8 @@ package system
 import (
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func podWith(extraSpec, extraMeta string) string {
@@ -68,5 +70,95 @@ func TestAWorkspaceRefusesAHostPortAndKeepsAContainerPort(t *testing.T) {
 	}
 	if _, err := render(pod("{ name: web, containerPort: 8080 }"), nil, "sys", "hello", "img", dev); err != nil {
 		t.Errorf("expected a containerPort kept, got %v", err)
+	}
+}
+
+const ownSecret = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: mine\nstringData:\n  WORD: w\n"
+
+func foreignPod(volumes, container string) []byte {
+	return []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: hello\nspec:\n" + volumes +
+		"  containers:\n    - name: web\n      image: example.test/hello:VERSION\n      command: [\"true\"]\n" + container)
+}
+
+// What names another system's objects is made the workspace's own: another repo's volume and a secret of the account's store
+// take the Pod's name, so the play makes an empty volume of its own and finds no secret, and nothing of the account's is
+// read. What can only be refused is: an image pull secret, and a resource that podman reads as a device.
+func TestAWorkspaceTakesWhatNamesAnotherSystemsObjectsAsItsOwn(t *testing.T) {
+	dev := &Dev{Image: "dev:1", Checkout: "/r", Command: "true", Volumes: []DevVolume{{Name: "sys-node-modules", Path: "/r/node_modules"}}}
+	for _, row := range []struct {
+		name, volumes, container, was, now string
+	}{
+		{"another repo's volume", "  volumes:\n    - name: v\n      persistentVolumeClaim: { claimName: other-repo-data }\n", "", "claimName: other-repo-data", "claimName: sys-hello-other-repo-data"},
+		{"a secret key of the account's store", "", "      env:\n        - { name: W, valueFrom: { secretKeyRef: { name: the-accounts, key: K } } }\n", "name: the-accounts,", "name: sys-hello-the-accounts,"},
+		{"a secret envFrom of the account's store", "", "      envFrom:\n        - secretRef: { name: the-accounts }\n", "name: the-accounts}", "name: sys-hello-the-accounts}"},
+		{"a secret volume of the account's store", "  volumes:\n    - name: s\n      secret: { secretName: the-accounts }\n", "", "secretName: the-accounts", "secretName: sys-hello-the-accounts"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := render(foreignPod(row.volumes, row.container), []byte(ownSecret), "sys", "hello", "img", dev)
+			if err != nil {
+				t.Fatalf("expected it taken as its own, got %v", err)
+			}
+			if strings.Contains(got.Document, row.was) || !strings.Contains(got.Document, row.now) {
+				t.Errorf("expected %q made %q, got\n%s", row.was, row.now, got.Document)
+			}
+			plain, err := render(foreignPod(row.volumes, row.container), []byte(ownSecret), "sys", "hello", "img", nil)
+			if err != nil || !strings.Contains(plain.Document, row.was) {
+				t.Errorf("expected a check to keep %q, got %v", row.was, err)
+			}
+		})
+	}
+}
+
+func TestAWorkspaceRefusesAnImagePullSecretAndADeviceInTheResources(t *testing.T) {
+	dev := &Dev{Image: "dev:1", Checkout: "/r", Command: "true"}
+	for _, row := range []struct{ name, volumes, container, refuses string }{
+		{"an image pull secret", "  imagePullSecrets:\n    - name: mine\n", "", "imagePullSecrets"},
+		{"a device in the limits", "", "      resources:\n        limits: { example.com/dev=all: \"1\" }\n", "example.com/dev=all"},
+		{"a device in the requests", "", "      resources:\n        requests: { nvidia.com/gpu: \"1\" }\n", "nvidia.com/gpu"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := render(foreignPod(row.volumes, row.container), []byte(ownSecret), "sys", "hello", "img", dev)
+			if err == nil || !strings.Contains(err.Error(), row.refuses) {
+				t.Errorf("expected the workspace to refuse %s, got %v", row.refuses, err)
+			}
+			if _, err := render(foreignPod(row.volumes, row.container), []byte(ownSecret), "sys", "hello", "img", nil); err != nil {
+				t.Errorf("expected a check to refuse nothing, got %v", err)
+			}
+		})
+	}
+}
+
+// The safety net: a name that is neither the Pod's own nor a claim crate made is refused, if privatize ever missed it.
+func TestTheSafetyNetRefusesAClaimOrASecretThatIsNotTheWorkspacesOwn(t *testing.T) {
+	var pod yaml.Node
+	if err := yaml.Unmarshal(foreignPod("  volumes:\n    - name: v\n      persistentVolumeClaim: { claimName: other-repo-data }\n", ""), &pod); err != nil {
+		t.Fatal(err)
+	}
+	spec := field(documentRoot(&pod), "spec")
+	if err := refuseForeign(spec, nil, "sys-hello", &Dev{}); err == nil || !strings.Contains(err.Error(), "other-repo-data") {
+		t.Errorf("expected the claim refused, got %v", err)
+	}
+	if err := refuseForeign(spec, nil, "sys-hello", &Dev{Volumes: []DevVolume{{Name: "other-repo-data"}}}); err != nil {
+		t.Errorf("expected a claim crate made kept, got %v", err)
+	}
+}
+
+// What the workspace made stays as it is, and cpu and memory stay.
+func TestAWorkspaceKeepsItsOwnSecretsAndVolumesAndCPUAndMemory(t *testing.T) {
+	dev := &Dev{Image: "dev:1", Checkout: "/r", Command: "true", Volumes: []DevVolume{{Name: "sys-node-modules", Path: "/r/node_modules"}}}
+	got, err := render(foreignPod("  volumes:\n    - name: s\n      secret: { secretName: mine }\n    - name: v\n      persistentVolumeClaim: { claimName: sys-node-modules }\n",
+		"      env:\n        - { name: W, valueFrom: { secretKeyRef: { name: mine, key: WORD } } }\n      resources:\n        limits: { cpu: \"1\", memory: 512Mi }\n"),
+		[]byte(ownSecret), "sys", "hello", "img", dev)
+	if err != nil {
+		t.Fatalf("expected it kept, got %v", err)
+	}
+	// its own secret as the play renamed it, the definition's claim as its own volume, and the claim crate adds for the checkout's folder
+	for _, want := range []string{"secretName: sys-hello-mine", "claimName: sys-hello-sys-node-modules", "claimName: sys-node-modules\n"} {
+		if !strings.Contains(got.Document, want) {
+			t.Errorf("expected %q, got\n%s", want, got.Document)
+		}
+	}
+	if want := []string{"sys-hello-sys-node-modules"}; len(got.Claims) != 1 || got.Claims[0] != want[0] {
+		t.Errorf("expected the claims %v, got %v", want, got.Claims)
 	}
 }

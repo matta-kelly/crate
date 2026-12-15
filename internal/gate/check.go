@@ -41,6 +41,9 @@ func (r *Repo) postsubmitSystem() string { return "crate-" + r.Name() + "-postsu
 // CHECK_BASE the run's base, so a check plans its sets from what the run's changes touch. Its output goes to each
 // change's log, and it is a run on the record.
 func (r *Repo) checkRun(ctx context.Context, rn *run) error {
+	// one budget of waiting for a busy store for the whole check of the queue: its run (image, up, down), and the builds of
+	// its images and artifacts after it
+	ctx = busyBudget(ctx)
 	changeLogs, closeLogs := r.entryLogs(rn.shas())
 	defer closeLogs()
 	rec := r.begin(record.LayerCheck, r.slotSystem(rn.slot), rn.tip, changeLogs)
@@ -134,15 +137,22 @@ func changedApps(dir, base string, decl declaration.Declaration) ([]string, erro
 	return names, nil
 }
 
-// stoppedBy says why a run's context ended, as an error. The end of the change's own limit is the change's fault, unless
-// the step it ended in was waiting for a store that did not answer (process.ErrNotKnown): time spent waiting for a busy
-// store is never the change's time, so that is an error of the machine and never a verdict on the change. Any other
-// stop is the caller's, and no one's fault. cause is the error of the step that was under way, nil when there is none.
-func stoppedBy(ctx context.Context, cause error, kind string, limit time.Duration, refuse func(error) error) error {
-	if errors.Is(cause, process.ErrNotKnown) {
-		return refuse(fmt.Errorf("the %s waited for a store that did not answer, and ran out of its time: %w", kind, cause))
-	}
+// ownSlack is how far short of its limit a change's own time may fall, and still be the change's: the ask that was in
+// flight when the limit passed may have waited a moment, and that moment is the store's, but not enough to say the
+// change had time to spare.
+const ownSlack = 100 * time.Millisecond
+
+// stoppedBy says why a run's context ended, as an error. At the end of the change's own limit, the change failed only if
+// its own time reached the limit: own is the time the run took since its limit began, less the time its asks waited
+// for a store that did not answer (process.Budget.Spent), because time spent waiting for a busy store is never the
+// change's. A run whose own time is short of its limit was stopped by the store, and that is an error of the machine, never
+// a verdict on the change. Any other stop is the caller's, and no one's fault.
+func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refuse func(error) error) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if own+ownSlack < limit {
+			return refuse(fmt.Errorf("the %s ran out of its time of %ds, and %ds of it went to waiting for a store that did not answer, so it had only %ds of its own: %w (%w)",
+				kind, int(limit.Seconds()), int((limit - own).Seconds()), int(own.Seconds()), process.ErrNotKnown, ctx.Err()))
+		}
 		return refuse(fault.Change(fmt.Errorf("the %s ran past its limit of %ds, and was stopped", kind, int(limit.Seconds()))))
 	}
 	return ctx.Err()
@@ -156,7 +166,8 @@ func stoppedBy(ctx context.Context, cause error, kind string, limit time.Duratio
 // (internal/fault): the change's own (its declaration, its build, its setup, its app, its check, its limit), or else
 // crate's machine's.
 func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string, decl declaration.Declaration, apps []string, limit time.Duration, env, args []string, out io.Writer) error {
-	// one budget of waiting for a busy store for the whole run: its image, its up, its images and its down together
+	// one budget of waiting for a busy store for the whole run: its image, its up and its down together (the queue's check
+	// has taken it already, so the builds after the run share it; a postsubmit takes its own here)
 	ctx = busyBudget(ctx)
 	refuse := func(err error) error {
 		fmt.Fprintf(out, "crate: %v\n", err)
@@ -235,17 +246,21 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 	}()
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	// The limit is the change's own (crate.toml's timeout); a stop is the caller's, and no one's fault.
-	stopped := func() error { return stoppedBy(ctx, nil, kind, limit, refuse) }
+	// The limit is the change's own (crate.toml's timeout), less the time its asks wait for a store that does not answer;
+	// a stop is the caller's, and no one's fault.
+	began, spent0 := time.Now(), process.BudgetOf(ctx).Spent()
+	stopped := func() error {
+		return stoppedBy(ctx, kind, limit, time.Since(began)-(process.BudgetOf(ctx).Spent()-spent0), refuse)
+	}
 	if err := s.Up(ctx); err != nil {
 		if ctx.Err() != nil {
-			return stoppedBy(ctx, err, kind, limit, refuse)
+			return stopped()
 		}
 		return refuse(err)
 	}
 	if err := s.Fetch(ctx, out); err != nil {
 		if ctx.Err() != nil {
-			return stoppedBy(ctx, err, kind, limit, refuse)
+			return stopped()
 		}
 		return refuse(err)
 	}
@@ -306,7 +321,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		if decl.Ship == ShipNpm {
 			if err := r.packNpm(ctx, s, dir, decl, rec, out); err != nil {
 				if ctx.Err() != nil {
-					return stoppedBy(ctx, err, kind, limit, refuse)
+					return stopped()
 				}
 				return err
 			}
