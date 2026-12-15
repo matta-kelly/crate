@@ -210,7 +210,7 @@ func (s *System) playApp(ctx context.Context, app string, r Render, dev bool) er
 		}
 	}
 	if !running || len(s.spec.Pass) > 0 {
-		if err := s.removeDefined(ctx, r.Pod, r.Secrets, nil); err != nil {
+		if err := s.removeDefined(ctx, r.Pod, r.Secrets); err != nil {
 			return err
 		}
 		placement, err := s.place()
@@ -299,10 +299,9 @@ func lastOutput(name string) string {
 	return text
 }
 
-// removeApps takes the routes away, then each app's Pod, the secrets its play made, the volumes of its claims (but those the caller
-// keeps, as with the tools member's) and its built image, if they are
+// removeApps takes the routes away, then each app's Pod, the secrets its play made and its built image, if they are
 // there: the apps crate.toml names, and those this system played, so an app taken out of crate.toml goes too.
-func (s *System) removeApps(ctx context.Context, apps []declaration.App, kept map[string]bool) error {
+func (s *System) removeApps(ctx context.Context, apps []declaration.App) error {
 	if s.spec.Kind == Work && s.spec.Router != nil {
 		if err := s.spec.Router.Remove(s.spec.Name, s.spec.Name); err != nil {
 			return fmt.Errorf("down: the routes of %s are still there: %w", s.spec.Name, err)
@@ -312,17 +311,11 @@ func (s *System) removeApps(ctx context.Context, apps []declaration.App, kept ma
 		apps = appendApp(apps, a)
 	}
 	for _, a := range apps {
-		var secrets, claims []string
+		var secrets []string
 		if r, err := s.shape(a, "", nil); err == nil {
 			secrets = r.Secrets
-			// a claim's volume has the life of the workspace's own volumes: it goes with the down, and a volume the caller keeps stays
-			for _, claim := range r.Claims {
-				if !kept[claim] {
-					claims = append(claims, claim)
-				}
-			}
 		}
-		if err := s.removeDefined(ctx, s.appPod(a.Name), secrets, claims); err != nil {
+		if err := s.removeDefined(ctx, s.appPod(a.Name), secrets); err != nil {
 			return fmt.Errorf("down: %w", err)
 		}
 		image, err := s.exists(ctx, "image", "exists", s.appPod(a.Name))
