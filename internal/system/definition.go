@@ -187,13 +187,19 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 	return out, nil
 }
 
+// allowedAnnotations are the annotations a definition's Pod may carry in a workspace: those the repos' definitions use.
+// io.containers.sdnotify only says when systemd calls the unit ready. Any other is refused, whichever its name: a
+// podman annotation sets a container's seccomp profile, privileged mode, user namespace or ulimits, and a Kubernetes
+// seccomp one (seccomp.security.alpha.kubernetes.io/pod, container.seccomp.security.alpha.kubernetes.io/<name>) sets its
+// profile too.
+var allowedAnnotations = map[string]bool{"io.containers.sdnotify": true}
+
 // refuseHost refuses what a definition says of the Pod that would let the change's code, run in the dev image, reach
 // further than the confinement of devContainer gives it: the host's network, process ids, IPC or users, a process
-// namespace shared between containers, the Pod's own securityContext (its sysctls, its seccomp profile, its user), and a
-// podman annotation (io.podman.annotations.*, which set a container's seccomp profile, privileged mode, user namespace,
-// ulimits and the like). The sdnotify annotation (io.containers.sdnotify) stays: no repo's definition has any other, and
-// it only says when systemd calls the unit ready. A definition in a check or a postsubmit is the one production runs,
-// and is not refused.
+// namespace shared between containers, the Pod's own securityContext (its sysctls, its seccomp profile, its user), a
+// hostPath volume (the account's podman socket or home would be a way past every flag; crate adds its own, the checkout
+// and the mounts, after this), a hostPort on a container, and any annotation but the allowed ones. A definition in a
+// check or a postsubmit is the one production runs, and is not refused.
 func refuseHost(root, spec *yaml.Node) error {
 	for _, key := range []string{"hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"} {
 		if f := field(spec, key); f != nil && f.Value != "false" {
@@ -205,10 +211,34 @@ func refuseHost(root, spec *yaml.Node) error {
 			return fmt.Errorf("%s: a workspace refuses the Pod's %s: the dev server runs the change's code, confined as the tools member is", DefinitionFile, key)
 		}
 	}
+	if volumes := field(spec, "volumes"); volumes != nil {
+		for _, v := range volumes.Content {
+			if field(v, "hostPath") != nil {
+				return fmt.Errorf("%s: a workspace refuses the hostPath volume %s: the dev server runs the change's code, and the host's folders are not its own", DefinitionFile, scalar(v, "name"))
+			}
+		}
+	}
+	for _, list := range []string{"initContainers", "containers"} {
+		containers := field(spec, list)
+		if containers == nil {
+			continue
+		}
+		for _, c := range containers.Content {
+			ports := field(c, "ports")
+			if ports == nil {
+				continue
+			}
+			for _, p := range ports.Content {
+				if hp := field(p, "hostPort"); hp != nil && hp.Value != "" && hp.Value != "0" {
+					return fmt.Errorf("%s: a workspace refuses a hostPort (%s of %s): the dev server is reached through crate's router", DefinitionFile, hp.Value, scalar(c, "name"))
+				}
+			}
+		}
+	}
 	if annotations := field(field(root, "metadata"), "annotations"); annotations != nil {
 		for i := 0; i+1 < len(annotations.Content); i += 2 {
-			if key := annotations.Content[i].Value; strings.HasPrefix(key, "io.podman.annotations.") {
-				return fmt.Errorf("%s: a workspace refuses the annotation %s: it would change what the dev server may do", DefinitionFile, key)
+			if key := annotations.Content[i].Value; !allowedAnnotations[key] {
+				return fmt.Errorf("%s: a workspace refuses the annotation %s: only %s is allowed, and any other could change what the dev server may do", DefinitionFile, key, "io.containers.sdnotify")
 			}
 		}
 	}

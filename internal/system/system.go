@@ -67,14 +67,33 @@ type System struct {
 	image  string
 	played []Service
 	// the apps it played, so its down removes one that crate.toml no longer names
-	playedApps []declaration.App
-	placed     machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
-	remote     func() bool       // whether podman is a client of a remote engine; engineRemote when nil
-	release    []func()          // lets go of the Secrets held as the run's (secrets.Hold), when the system is down
+	playedApps            []declaration.App
+	placed                machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
+	remote                func() bool       // whether podman is a client of a remote engine; engineRemote when nil
+	engineKnown, engineIs bool              // the answer of engineRemote, kept by resolveEngine
+	budget                *process.Budget   // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its down
+	release               []func()          // lets go of the Secrets held as the run's (secrets.Hold), when the system is down
 }
 
 // New makes a system on m. It starts nothing.
 func New(m machine.Machine, spec Spec) *System { return &System{m: m, spec: spec} }
+
+// keepBudget is ctx with the budget of waiting for a busy store of the run it belongs to, made now when it has none, and
+// keeps it, so the down of this system waits within the same one and not within a budget of its own.
+func (s *System) keepBudget(ctx context.Context) context.Context {
+	ctx = process.EnsureBudget(ctx, limit.Busy())
+	s.budget = process.BudgetOf(ctx)
+	return ctx
+}
+
+// storeCtx is base with the run's budget of waiting for a busy store (keepBudget), or a new one for a system that was
+// not made by a run.
+func (s *System) storeCtx(base context.Context) context.Context {
+	if s.budget != nil {
+		return process.WithBudget(base, s.budget)
+	}
+	return process.EnsureBudget(base, limit.Busy())
+}
 
 // Made says whether the system's network exists, so the caller made it at least once.
 func (s *System) Made() (bool, error) {
@@ -130,7 +149,7 @@ func (s *System) Image(ctx context.Context) error {
 		step.End(err)
 		return err
 	}
-	tag, _, err := devimage.Local(ctx, devimage.Options{Root: s.spec.Checkout, Stderr: s.out()}, placement)
+	tag, _, err := devimage.Local(s.keepBudget(ctx), devimage.Options{Root: s.spec.Checkout, Stderr: s.out()}, placement)
 	step.End(err)
 	if err != nil {
 		return err
@@ -141,7 +160,8 @@ func (s *System) Image(ctx context.Context) error {
 
 // Up makes the network, the services, the tools member, the setup and the app, all by ctx.
 func (s *System) Up(ctx context.Context) (err error) {
-	ctx = process.EnsureBudget(ctx, limit.Busy()) // every lookup of the store in this up waits within one budget
+	ctx = s.keepBudget(ctx) // every lookup of the store in this up waits within one budget
+	s.resolveEngine(ctx)    // whether the engine is remote: asked here, within the budget, and never inside runArgs
 	decl, services, err := s.read()
 	if err != nil {
 		return err
@@ -325,7 +345,7 @@ func (s *System) remove(keep []string, release bool) error {
 		}
 		s.release = nil
 	}()
-	ctx, cancel := context.WithTimeout(process.EnsureBudget(context.Background(), limit.Busy()), limit.Up())
+	ctx, cancel := context.WithTimeout(s.storeCtx(context.Background()), limit.Up())
 	defer cancel()
 	kept := map[string]bool{}
 	for _, name := range keep {

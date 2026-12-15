@@ -20,6 +20,7 @@ import (
 	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
+	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/ship"
 	"github.com/matta-kelly/crate/internal/system"
@@ -133,6 +134,20 @@ func changedApps(dir, base string, decl declaration.Declaration) ([]string, erro
 	return names, nil
 }
 
+// stoppedBy says why a run's context ended, as an error. The end of the change's own limit is the change's fault, unless
+// the step it ended in was waiting for a store that did not answer (process.ErrNotKnown): time spent waiting for a busy
+// store is never the change's time, so that is an error of the machine and never a verdict on the change. Any other
+// stop is the caller's, and no one's fault. cause is the error of the step that was under way, nil when there is none.
+func stoppedBy(ctx context.Context, cause error, kind string, limit time.Duration, refuse func(error) error) error {
+	if errors.Is(cause, process.ErrNotKnown) {
+		return refuse(fmt.Errorf("the %s waited for a store that did not answer, and ran out of its time: %w", kind, cause))
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return refuse(fault.Change(fmt.Errorf("the %s ran past its limit of %ds, and was stopped", kind, int(limit.Seconds()))))
+	}
+	return ctx.Err()
+}
+
 // run runs the repo's scripts/check.sh with args in a system of kind and name, made from the checkout dir as a
 // person's workspace is: its network, its services, its tools member on the repo's image, and the apps it names,
 // each built. The tools
@@ -141,6 +156,8 @@ func changedApps(dir, base string, decl declaration.Declaration) ([]string, erro
 // (internal/fault): the change's own (its declaration, its build, its setup, its app, its check, its limit), or else
 // crate's machine's.
 func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string, decl declaration.Declaration, apps []string, limit time.Duration, env, args []string, out io.Writer) error {
+	// one budget of waiting for a busy store for the whole run: its image, its up, its images and its down together
+	ctx = busyBudget(ctx)
 	refuse := func(err error) error {
 		fmt.Fprintf(out, "crate: %v\n", err)
 		return err
@@ -219,21 +236,16 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	// The limit is the change's own (crate.toml's timeout); a stop is the caller's, and no one's fault.
-	stopped := func() error {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return refuse(fault.Change(fmt.Errorf("the %s ran past its limit of %ds, and was stopped", kind, int(limit.Seconds()))))
-		}
-		return ctx.Err()
-	}
+	stopped := func() error { return stoppedBy(ctx, nil, kind, limit, refuse) }
 	if err := s.Up(ctx); err != nil {
 		if ctx.Err() != nil {
-			return stopped()
+			return stoppedBy(ctx, err, kind, limit, refuse)
 		}
 		return refuse(err)
 	}
 	if err := s.Fetch(ctx, out); err != nil {
 		if ctx.Err() != nil {
-			return stopped()
+			return stoppedBy(ctx, err, kind, limit, refuse)
 		}
 		return refuse(err)
 	}
@@ -294,7 +306,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		if decl.Ship == ShipNpm {
 			if err := r.packNpm(ctx, s, dir, decl, rec, out); err != nil {
 				if ctx.Err() != nil {
-					return stopped()
+					return stoppedBy(ctx, err, kind, limit, refuse)
 				}
 				return err
 			}

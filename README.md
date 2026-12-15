@@ -106,9 +106,11 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
     signal to a process of another uid (no `KILL`); a chroot (no `SYS_CHROOT`); `mknod`. The checks of the 14 repos of crate's own runs
     pass without any of these
   - the dev server's Pod is refused (`crate up` says so) when its definition sets `hostNetwork`, `hostPID`, `hostIPC`,
-    `shareProcessNamespace`, `hostUsers`, the Pod's own `securityContext`, or an `io.podman.annotations.*` annotation
-    (`io.containers.sdnotify` stays, and three repos have it). No repo of the 14 sets any other. A definition in a check or
-    a postsubmit is the one production runs, and is not refused
+    `shareProcessNamespace`, `hostUsers`, the Pod's own `securityContext`, a `hostPath` volume (crate adds its own, the
+    checkout and the mounts), a `hostPort`, or any annotation but `io.containers.sdnotify` (an allow-list: a podman or a
+    Kubernetes seccomp annotation is refused with the rest). The 14 repos' definitions set none of these, and three
+    have `io.containers.sdnotify`. A definition in a check or a postsubmit is the one production runs, and is not
+    refused
 - the tools member's volumes: `<name>-<folder>`, the folder's leading dots taken away and each other character not
   `a-z` or `0-9` made `-`
 - `[[apps]]`: the repo's apps, each its own Pod, built, played and shipped on its own
@@ -250,10 +252,13 @@ pushes what the ledger holds and the store has, and `local` removes the repo's o
 (`podman images did not finish within 30s`, on a machine that runs many builds). A lookup by name waits as well, and
 the rule for every lookup of the store (`image exists`, `network exists`, `inspect`, `tag`, `image rm`) is one: an ask that
 passes `limit.Podman` (30 s) is "not known yet", never a failure and never a "no". A caller has one budget of waiting for a busy
-store, `limit.Busy` (15 min), for all its asks together, and spends only the time of asks that got no answer. A check's
-image (`crate`'s `Image`, with the check's own context), an up, a down, a run of the cache, of the ship or of the images
-each take one at their start, ask again until it is spent, and are stopped by the end of their context; so a busy store
-fails none of them and holds none longer than the budget. The starts of the side jobs (the cache, the publish) and
+store, `limit.Busy` (15 min), for all its asks together, and spends only the time of asks that got no answer. A run of
+the gate takes one at its top, and its image, its up, its images and its down all wait within it; the cache, the ship
+and the images each take one for a run. They ask again until it is spent, and are stopped by the end of their context;
+so a busy store fails none of them and holds none longer than the budget. A "not known yet" is an error of the machine,
+never a verdict on the change: a check whose time ran out while its step waited for the store is recorded as an error,
+not a fail. Whether the engine is remote is asked at the start of an up, within that budget, and never while another
+caller waits for the answer. The starts of the side jobs (the cache, the publish) and
 every clean-up (the older dev images, the kept images of the ship) ask once, start or remove nothing on a "not known
 yet" and record nothing, and the next start asks again; a slot whose
 network is not known yet stays held; the probe of a paused machine counts a busy store as an answer. A real failure of

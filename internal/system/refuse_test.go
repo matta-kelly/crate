@@ -23,6 +23,10 @@ func TestAWorkspaceRefusesWhatLetsTheDevServerReachTheHost(t *testing.T) {
 		{"shareProcessNamespace", "  shareProcessNamespace: true\n", "", "shareProcessNamespace"},
 		{"hostUsers", "  hostUsers: false\n", "", "hostUsers"},
 		{"the Pod's securityContext", "  securityContext:\n    sysctls:\n      - { name: net.ipv4.ip_forward, value: \"1\" }\n", "", "securityContext"},
+		{"a hostPath volume", "  volumes:\n    - name: sock\n      hostPath: { path: /run/user/1000/podman/podman.sock }\n", "", "hostPath volume sock"},
+		{"a Kubernetes seccomp annotation on the Pod", "", "  annotations:\n    seccomp.security.alpha.kubernetes.io/pod: unconfined\n", "seccomp.security.alpha.kubernetes.io/pod"},
+		{"a Kubernetes seccomp annotation on a container", "", "  annotations:\n    container.seccomp.security.alpha.kubernetes.io/web: unconfined\n", "container.seccomp.security.alpha.kubernetes.io/web"},
+		{"an annotation nobody allowed", "", "  annotations:\n    example.test/anything: x\n", "example.test/anything"},
 		{"a seccomp annotation", "", "  annotations:\n    io.podman.annotations.seccomp/container/web: unconfined\n", "io.podman.annotations.seccomp/container/web"},
 		{"a privileged annotation", "", "  annotations:\n    io.podman.annotations.privileged/web: \"true\"\n", "io.podman.annotations.privileged/web"},
 	} {
@@ -51,5 +55,18 @@ func TestAWorkspaceKeepsWhatTheReposDefinitionsUse(t *testing.T) {
 				t.Errorf("expected it kept, got %v", err)
 			}
 		})
+	}
+}
+
+func TestAWorkspaceRefusesAHostPortAndKeepsAContainerPort(t *testing.T) {
+	dev := &Dev{Image: "dev:1", Checkout: "/r", Command: "true"}
+	pod := func(port string) []byte {
+		return []byte("apiVersion: v1\nkind: Pod\nmetadata:\n  name: hello\nspec:\n  containers:\n    - name: web\n      image: example.test/hello:VERSION\n      command: [\"true\"]\n      ports:\n        - " + port + "\n")
+	}
+	if _, err := render(pod("{ name: web, containerPort: 8080, hostPort: 80 }"), nil, "sys", "hello", "img", dev); err == nil || !strings.Contains(err.Error(), "hostPort") {
+		t.Errorf("expected the workspace to refuse a hostPort, got %v", err)
+	}
+	if _, err := render(pod("{ name: web, containerPort: 8080 }"), nil, "sys", "hello", "img", dev); err != nil {
+		t.Errorf("expected a containerPort kept, got %v", err)
 	}
 }

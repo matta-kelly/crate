@@ -20,31 +20,50 @@ var (
 	remoteIs    bool
 )
 
-// engineRemote says podman is a client of a remote engine (podman-remote, or CONTAINER_HOST). The engine answers once,
-// and crate keeps the answer; an ask that got none (a busy store that is not known yet within the budget, or a podman that
-// fails) is not kept: this call says "not remote", and the next call asks again.
-func engineRemote() bool {
+// engineRemote says podman is a client of a remote engine (podman-remote, or CONTAINER_HOST), and whether it knows. The
+// engine answers once, and crate keeps the answer; an ask that got none (a busy store that is not known yet within the
+// caller's budget, or a podman that fails) is not kept and is not known: the next call asks again. The ask is made
+// outside the lock, so no caller waits for another's ask.
+func engineRemote(ctx context.Context) (remote, known bool) {
 	if os.Getenv("CONTAINER_HOST") != "" {
-		return true
+		return true, true
 	}
 	remoteMu.Lock()
-	defer remoteMu.Unlock()
-	if remoteKnown {
-		return remoteIs
+	remote, known = remoteIs, remoteKnown
+	remoteMu.Unlock()
+	if known {
+		return remote, true
 	}
-	out, err := lookup(context.Background(), "info", "--format", "{{.Host.ServiceIsRemote}}")
+	out, err := lookup(ctx, "info", "--format", "{{.Host.ServiceIsRemote}}")
 	if err != nil {
-		return false
+		return false, false
 	}
+	remoteMu.Lock()
 	remoteKnown, remoteIs = true, out == "true"
-	return remoteIs
+	remoteMu.Unlock()
+	return out == "true", true
 }
 
+// resolveEngine asks whether the engine is remote, within ctx and its budget, and keeps the answer in the system, so
+// the run arguments of an up (runArgs, which has no context) read it and never ask.
+func (s *System) resolveEngine(ctx context.Context) {
+	if s.remote != nil || s.engineKnown {
+		return
+	}
+	s.engineIs, s.engineKnown = engineRemote(ctx)
+}
+
+// isRemote is the answer resolveEngine kept; a system that has none asks once, and an ask that got no answer says "not
+// remote" for this call alone.
 func (s *System) isRemote() bool {
 	if s.remote != nil {
 		return s.remote()
 	}
-	return engineRemote()
+	if s.engineKnown {
+		return s.engineIs
+	}
+	remote, _ := engineRemote(process.Once(context.Background()))
+	return remote
 }
 
 // place is the system's slice on its machine, kept for the podman calls that write the store (call).

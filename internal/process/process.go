@@ -204,13 +204,25 @@ func Once(ctx context.Context) context.Context { return context.WithValue(ctx, o
 
 type budgetKey struct{}
 
-// budget is the time a caller has to wait for a busy store, all its asks together.
-type budget struct {
+// Budget is the time a caller has to wait for a busy store, all its asks together.
+type Budget struct {
 	mu   sync.Mutex
 	left time.Duration
 }
 
-func (b *budget) spend(d time.Duration) (left time.Duration) {
+// BudgetOf is the budget ctx carries, or nil. A part of a run that has its own context (a down that must go on when the
+// run is stopped) takes the run's budget from it, and puts it on its own with WithBudget.
+func BudgetOf(ctx context.Context) *Budget {
+	b, _ := ctx.Value(budgetKey{}).(*Budget)
+	return b
+}
+
+// WithBudget is ctx with the budget b, the one of another context.
+func WithBudget(ctx context.Context, b *Budget) context.Context {
+	return context.WithValue(ctx, budgetKey{}, b)
+}
+
+func (b *Budget) spend(d time.Duration) (left time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.left -= d
@@ -225,7 +237,7 @@ func EnsureBudget(ctx context.Context, total time.Duration) context.Context {
 	if ctx.Value(budgetKey{}) != nil {
 		return ctx
 	}
-	return context.WithValue(ctx, budgetKey{}, &budget{left: total})
+	return context.WithValue(ctx, budgetKey{}, &Budget{left: total})
 }
 
 // Await is Lookup that asks again each time the answer is not known yet, until it is, until the caller's budget of
@@ -234,9 +246,9 @@ func EnsureBudget(ctx context.Context, total time.Duration) context.Context {
 // Every ask is a call of its own, so a busy store never holds a caller longer than its budget and its context say.
 // Under Once it asks once.
 func Await(ctx context.Context, c Call) (string, error) {
-	b, _ := ctx.Value(budgetKey{}).(*budget)
+	b := BudgetOf(ctx)
 	if b == nil {
-		b = &budget{left: limit.Busy()}
+		b = &Budget{left: limit.Busy()}
 	}
 	for {
 		start := time.Now()

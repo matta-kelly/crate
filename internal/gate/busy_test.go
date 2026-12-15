@@ -6,11 +6,15 @@ package gate
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
@@ -74,5 +78,45 @@ func TestAKeptImageTheStoreHasNotSaidAnythingOfIsNeverRemoved(t *testing.T) {
 	f.repo.dropKept(&out)
 	if data, _ := os.ReadFile(removed); len(data) != 0 {
 		t.Errorf("expected the kept image to stay, but these were removed:\n%s", data)
+	}
+}
+
+// The end of the change's own limit is the change's fault, but never when the step under way was waiting for a store that
+// did not answer: that time is not the change's, and the run is an error, never a fail.
+func TestAStoreThatDidNotAnswerIsNeverTheChangesFault(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	<-ctx.Done()
+	refuse := func(err error) error { return err }
+	waited := fmt.Errorf("podman network exists did not get its turn: %w (%w)", process.ErrNotKnown, context.DeadlineExceeded)
+
+	if err := stoppedBy(ctx, waited, "check", 30*time.Second, refuse); fault.IsChange(err) || !errors.Is(err, process.ErrNotKnown) {
+		t.Errorf("a wait for the store: expected an error that is not the change's, got %v (change %v)", err, fault.IsChange(err))
+	}
+	if err := stoppedBy(ctx, errors.New("setup was slow"), "check", 30*time.Second, refuse); !fault.IsChange(err) {
+		t.Errorf("a step that was slow: expected the change's own limit, got %v", err)
+	}
+	if err := stoppedBy(ctx, nil, "check", 30*time.Second, refuse); !fault.IsChange(err) {
+		t.Errorf("the run's own end: expected the change's own limit, got %v", err)
+	}
+}
+
+// A run has one budget of waiting for a busy store: what the run takes at its top is the budget its image, its up and
+// its images find in their context, and the one a stop's own context is given.
+func TestARunTakesOneBudgetOfWaiting(t *testing.T) {
+	top := busyBudget(context.Background())
+	if process.BudgetOf(top) == nil {
+		t.Fatal("expected a budget")
+	}
+	inner, cancel := context.WithTimeout(top, time.Hour)
+	defer cancel()
+	for name, ctx := range map[string]context.Context{
+		"shipWork":      inner,
+		"the run again": busyBudget(inner),
+		"an image":      process.EnsureBudget(inner, time.Hour),
+	} {
+		if process.BudgetOf(ctx) != process.BudgetOf(top) {
+			t.Errorf("%s: expected the run's budget, got another", name)
+		}
 	}
 }
