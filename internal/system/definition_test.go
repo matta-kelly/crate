@@ -139,8 +139,8 @@ func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T
 	}
 	through(t, p, w.name+".localhost", want)
 	through(t, p, "web."+w.name+".localhost", want)
-	if got := w.podmanOK("inspect", "-f", "{{.Config.User}}", w.name+"-hello-web"); got != "1000:1000" {
-		t.Errorf("the dev server's user: expected the tools member's, 1000:1000, got %s", got)
+	if got := w.podmanOK("inspect", "-f", "{{.Config.User}}", w.name+"-hello-web"); got != "0:0" {
+		t.Errorf("the dev server's user: expected the tools member's, 0:0, got %s", got)
 	}
 
 	w.up() // a second up changes nothing

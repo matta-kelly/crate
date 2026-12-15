@@ -559,8 +559,8 @@ func TestSetupRunsInTheToolsMemberAndItsMarkStays(t *testing.T) {
 	if got := w.mustRun("cat", "node_modules/pwd"); strings.TrimSpace(got) != w.root {
 		t.Errorf("setup's folder: expected %q, got %q", w.root, strings.TrimSpace(got))
 	}
-	if got := w.mustRun("cat", "node_modules/user"); strings.TrimSpace(got) != "1000" {
-		t.Errorf("setup's user: expected 1000, got %q", strings.TrimSpace(got))
+	if got := w.mustRun("cat", "node_modules/user"); strings.TrimSpace(got) != "0" {
+		t.Errorf("setup's user: expected 0, got %q", strings.TrimSpace(got))
 	}
 	if !strings.Contains(w.out.String(), "setup-output") {
 		t.Errorf("up's output: expected the setup's output, got %q", w.out.String())

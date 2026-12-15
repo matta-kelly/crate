@@ -218,9 +218,6 @@ func (s *System) playApp(ctx context.Context, app string, r Render, dev bool) er
 			return err
 		}
 		args := []string{"--network", s.spec.Name + ":alias=" + app + ",alias=" + s.appPod(app)}
-		if dev {
-			args = append(args, "--userns=keep-id:uid=1000,gid=1000")
-		}
 		if err := s.playDocument(ctx, r.Document, args, placement); err != nil {
 			return err
 		}

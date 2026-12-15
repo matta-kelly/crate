@@ -213,7 +213,7 @@ func devContainer(c *yaml.Node, dev *Dev) {
 	setScalar(c, "workingDir", dev.Checkout)
 	deleteField(c, "securityContext")
 	var sc yaml.Node
-	_ = sc.Encode(map[string]int{"runAsUser": 1000, "runAsGroup": 1000})
+	_ = sc.Encode(map[string]int{"runAsUser": 0, "runAsGroup": 0})
 	setField(c, "securityContext", &sc)
 	mounts := ensureSeq(c, "volumeMounts")
 	add := func(name, path string, readOnly bool) {

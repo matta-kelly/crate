@@ -57,7 +57,7 @@ type ToolsOptions struct {
 // DefaultFolder is the tools member's volume, and the dev server's, when [tools] volumes is absent.
 const DefaultFolder = "node_modules"
 
-// Tools makes the tools member of a system: the dev image, the checkout at its host path, keep-id, HOME,
+// Tools makes the tools member of a system: the dev image, the checkout at its host path, container root (the account itself on the host), HOME,
 // the checkout's volumes and its [tools] env, and no limit of its own.
 func Tools(o ToolsOptions) Spec {
 	folders := o.Folders
@@ -80,8 +80,7 @@ func Tools(o ToolsOptions) Spec {
 	return Spec{
 		Name:      o.System + "-tools",
 		Image:     o.Image,
-		User:      "1000:1000",
-		Userns:    "keep-id:uid=1000,gid=1000",
+		User:      "0:0",
 		Command:   []string{"sleep", "infinity"},
 		Env:       env,
 		Mounts:    []Mount{{Source: o.Root, Target: o.Root}},

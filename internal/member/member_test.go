@@ -26,7 +26,7 @@ func TestAVolumeIsTheSystemAndTheFoldersSlug(t *testing.T) {
 	}
 }
 
-// The tools member: the dev image, the checkout at its host path, keep-id and its user, HOME, the volumes,
+// The tools member: the dev image, the checkout at its host path, container root and no user namespace, HOME, the volumes,
 // the alias, the placement, and no limit of its own.
 func TestToolsGivesTheToolsMemberItsSpec(t *testing.T) {
 	root := "/srv/checkouts/stateball"
@@ -46,8 +46,8 @@ func TestToolsGivesTheToolsMemberItsSpec(t *testing.T) {
 	}{
 		{"the name", spec.Name, "stateball-stateball-tools"},
 		{"the image", spec.Image, "ghcr.io/matta-kelly/stateball-dev:5408977388ce524d"},
-		{"the user", spec.User, "1000:1000"},
-		{"the user namespace", spec.Userns, "keep-id:uid=1000,gid=1000"},
+		{"the user", spec.User, "0:0"},
+		{"the user namespace", spec.Userns, ""},
 		{"the network", spec.Network, "stateball-stateball"},
 		{"the alias", spec.Aliases, []string{"stateball-stateball-tools"}},
 		{"the placement", string(spec.Placement), "crate-check-1.slice"},

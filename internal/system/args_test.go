@@ -48,12 +48,11 @@ func TestRunArgsCarryTheMembersLimits(t *testing.T) {
 			name: "the tools member sets no limit",
 			spec: tools,
 			want: [][]string{
-				{"--user", "1000:1000"},
-				{"--userns=keep-id:uid=1000,gid=1000"},
+				{"--user", "0:0"},
 				{"--network", "stateball-stateball"},
 				{"--network-alias", "stateball-stateball-tools"},
 			},
-			not: []string{"--cpus", "--memory"},
+			not: []string{"--cpus", "--memory", "--userns"},
 		},
 	}
 	for _, row := range rows {
