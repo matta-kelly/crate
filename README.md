@@ -225,7 +225,7 @@ A key crate does not know is an error that names it.
 | `crate` | refused | `"5"`. Any other value is refused |
 | `name` | refused | The repo's name: its workspace's and its dev image's |
 | `services` | no services | The services file |
-| `image` | the check cannot run (`crate.toml names no image`) | The image the check's tools member runs: `"dev"`, the repo's dev image, or an image ref |
+| `image` | the change fails (`crate.toml names no image`) | The image the check's tools member runs: `"dev"`, the repo's dev image, or an image ref |
 | `timeout` | 900 | The check's limit, in seconds |
 | `batch` | 4 | The most changes one run of the queue checks |
 | `ship` | no versions | How a version ships: `npm` or `source` ([The merge queue](#the-merge-queue)) |
