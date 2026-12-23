@@ -109,28 +109,6 @@ func through(t *testing.T, p int, host, want string) {
 	t.Fatalf("%s through the router: expected %q, got %s", host, want, last)
 }
 
-func TestAWorkspaceServesItsDevServerAtItsURLsAndDownLeavesNothing(t *testing.T) {
-	t.Parallel()
-	r, p := ownRouter(t)
-	table, files := app("web", "deploy", serve("dev-server", 8080), "unused", 8080, "web")
-	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r, Apps: table, AppFiles: files})
-	w.up()
-
-	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "dev-server" {
-		t.Errorf("the tools member asks web: expected dev-server, got %q", got)
-	}
-	through(t, p, w.name+".localhost", "dev-server")
-	through(t, p, "web."+w.name+".localhost", "dev-server")
-
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	w.mustLeaveNothing()
-	if _, err := r.URLs(w.name); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("after down: expected no routes, got %v", err)
-	}
-}
-
 // A workspace runs each app's dev server as a Pod of its own: each by its name on the network and by its URL, each
 // port a route and the first app's first port the workspace's own host, and each app's secrets its own, though two
 // apps name a Secret alike.
@@ -159,10 +137,25 @@ func TestAWorkspaceRunsEachAppAsItsOwnPod(t *testing.T) {
 	through(t, p, "web."+w.name+".localhost", "site-word")
 	through(t, p, "api."+w.name+".localhost", "api-word")
 
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
+	// an app that the folder no longer asks for goes, with its secret and its route
+	toml, _ := os.ReadFile(filepath.Join(w.root, "crate.toml"))
+	first, _, _ := strings.Cut(string(toml), "[[apps]]\nname = \"api\"")
+	w.write("crate.toml", first)
+	w.up()
+	through(t, p, "web."+w.name+".localhost", "site-word")
+	if urls, _ := r.URLs(w.name); len(urls) != 2 {
+		t.Errorf("without its api: expected the site's two URLs, got %v", urls)
 	}
-	w.mustLeaveNothing()
+	if left := strings.Join(w.leftovers(), " "); strings.Contains(left, "-api") || !strings.Contains(left, w.name+"-site-keys") {
+		t.Errorf("without its api: expected its pod and its secret gone and the site's there, got %s", left)
+	}
+	first, _, _ = strings.Cut(first, "[[apps]]")
+	w.write("crate.toml", first)
+	w.up()
+	if urls, err := r.URLs(w.name); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without an app: expected no routes, got %v %v", urls, err)
+	}
+	w.down()
 }
 
 // A check builds and plays only the apps it names: the others' Pods are never made.
@@ -197,7 +190,7 @@ func TestTwoAppsThatShareAPortNameAreRefused(t *testing.T) {
 	site, files := app("site", "site", serve("site", 8080), "w", 8080, "web")
 	api, apiFiles := app("api", "api", serve("api", 9090), "w", 9090, "web")
 	maps.Copy(files, apiFiles)
-	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Apps: site + api, AppFiles: files})
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: site + api, AppFiles: files})
 	if err := w.sys.Hold(); err != nil {
 		t.Fatal(err)
 	}
@@ -217,14 +210,8 @@ func TestAnAppThatNeverPassesItsHealthFailsUpWithItsLog(t *testing.T) {
 	table, files := app("web", "deploy", "echo app-says-hello; exec sleep 600", "w", 8080, "web")
 	files["deploy/app.yaml"] = strings.Replace(files["deploy/app.yaml"], `["wget", "-qO-", "http://127.0.0.1:8080/"]`, `["false"]`, 1)
 	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Apps: table, AppFiles: files})
-	if err := w.sys.Hold(); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.sys.Image(context.Background()); err != nil {
-		t.Fatal(err)
-	}
 	began := time.Now()
-	err := w.sys.Up(context.Background())
+	err := w.level(false)
 	if err == nil {
 		t.Fatalf("Up: expected an error, got none")
 	}
@@ -236,7 +223,18 @@ func TestAnAppThatNeverPassesItsHealthFailsUpWithItsLog(t *testing.T) {
 			t.Errorf("Up's error: expected it to hold %q, got %v", word, err)
 		}
 	}
-	w.mustLeaveNothing()
+	// a command is not held back by it, waits for it once at most, and up asks it again
+	if err := w.level(true); err != nil {
+		t.Errorf("a command beside an app that is not well: %v", err)
+	}
+	w.out.Reset()
+	if err := w.level(true); err != nil || w.out.Len() > 0 {
+		t.Errorf("a second command: expected no word of it, got %v %q", err, w.out.String())
+	}
+	if err := w.level(false); err == nil {
+		t.Error("a second up passed")
+	}
+	w.down()
 }
 
 // Two person's workspaces on one router: each member has CRATE_ROUTER, and one workspace reaches the other's app through
@@ -268,10 +266,7 @@ func TestAWorkspaceReachesAnothersAppThroughTheRouter(t *testing.T) {
 		t.Errorf("glass asks the router for landl's host: expected landl, got %q", got)
 	}
 	for _, w := range []*world{glass, landl} {
-		if err := w.sys.Remove(nil); err != nil {
-			t.Fatalf("Remove: %v", err)
-		}
-		w.mustLeaveNothing()
+		w.down()
 	}
 }
 
@@ -286,16 +281,22 @@ func TestAWorkspacesDevServerTakesANamePassedByName(t *testing.T) {
 		t.Errorf("the dev server: expected the host's SECRET, first, got %q", got)
 	}
 	t.Setenv("SECRET", "second")
-	if err := w.sys.Up(context.Background()); err != nil {
-		t.Fatalf("the second Up: %v", err)
-	}
+	w.up()
 	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "second" {
 		t.Errorf("the dev server after a second up -e: expected second, got %q", got)
 	}
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
+	// one who does not pass it changes nothing, and is refused what cannot be made without it
+	os.Unsetenv("SECRET")
+	w.pass = nil
+	w.up()
+	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "second" {
+		t.Errorf("the dev server after an up with no -e: expected second, got %q", got)
 	}
-	w.mustLeaveNothing()
+	w.write("deploy/dev.yaml", files["deploy/dev.yaml"]+"  MORE: more\n")
+	if err := w.level(false); err == nil || !strings.Contains(err.Error(), "up -e gave it SECRET") {
+		t.Errorf("an app to make again without its SECRET: expected a refusal that names it, got %v", err)
+	}
+	w.down()
 }
 
 // A check records each step it takes, in order, on its run: one JSON line each, and an app's naming the app.

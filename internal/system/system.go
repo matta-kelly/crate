@@ -50,7 +50,8 @@ type Spec struct {
 	Pass        []string // names the dev server takes from the caller's env by name alone (crate up -e); nil for none
 	Keep        []string
 	Out         io.Writer
-	Router      Router            // a person's workspace's routes; nil for none
+	Router      Router            // the machine's router, of a person's workspace and an attempt
+	Command     bool              // Level is for a command, which an app that does not run well does not hold back
 	Image       string            // the tools member's image when the caller has one; "" for the repo's dev image
 	Record      *record.Run       // the run that records Hold's, Image's and Up's steps; nil for none
 	Annotations map[string]string // each built app's image annotations (ship.Annotations); nil for none
@@ -70,6 +71,7 @@ type System struct {
 	playedApps            []declaration.App
 	placed                machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
 	remote                func() bool       // whether podman is a client of a remote engine; engineRemote when nil
+	passed, again         string            // when names were passed now (up -e) with each, and when the services were asked for again
 	engineKnown, engineIs bool              // the answer of engineRemote, kept by resolveEngine
 	budget                *process.Budget   // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its down
 	release               []func()          // lets go of the Secrets held as the run's (secrets.Hold), when the system is down
@@ -95,18 +97,18 @@ func (s *System) storeCtx(base context.Context) context.Context {
 	return process.EnsureBudget(base, limit.Busy())
 }
 
-// Made says whether the system's network exists, so the caller made it at least once.
-func (s *System) Made() (bool, error) {
-	return s.networkExists(process.EnsureBudget(context.Background(), limit.Busy()))
-}
-
 // Hold waits for the system's slot on its machine, bounded by limit.Hold.
-func (s *System) Hold() (err error) {
+func (s *System) Hold() error {
 	if err := CheckName(s.spec.Name); err != nil {
 		return err
 	}
 	step := s.spec.Record.Step(record.Hold)
-	defer func() { step.End(err) }()
+	err := s.turn()
+	step.End(err)
+	return err
+}
+
+func (s *System) turn() error {
 	type held struct {
 		slot machine.Slot
 		err  error
@@ -158,7 +160,8 @@ func (s *System) Image(ctx context.Context) error {
 	return nil
 }
 
-// Up makes the network, the services, the tools member, the setup and the app, all by ctx.
+// Up makes a check's or postsubmit's system anew: the network, the services, the tools member, the setup and the apps, all
+// by ctx. A person's workspace and an attempt are made by Level.
 func (s *System) Up(ctx context.Context) (err error) {
 	ctx = s.keepBudget(ctx) // every lookup of the store in this up waits within one budget
 	s.resolveEngine(ctx)    // whether the engine is remote: asked here, within the budget, and never inside runArgs
@@ -174,23 +177,8 @@ func (s *System) Up(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if s.spec.Kind == Attempt {
-		made, err := s.Made()
-		if err != nil {
-			return err
-		}
-		if made {
-			if s.slot != nil {
-				s.slot.Release()
-				s.slot = nil
-			}
-			return fmt.Errorf("this checkout's workspace %s is up: an attempt runs in a worktree of its own, so run crate down first", s.spec.Name)
-		}
-	}
-	if s.spec.Kind == Check || s.spec.Kind == Postsubmit {
-		if err := s.remove(s.spec.Keep, false); err != nil {
-			return err
-		}
+	if err := s.remove(s.spec.Keep, false); err != nil {
+		return err
 	}
 	defer func() {
 		if err != nil {
@@ -207,7 +195,7 @@ func (s *System) Up(ctx context.Context) (err error) {
 		s.slot.Bind()
 		s.bound = true
 	}
-	err = s.play(ctx, services, false)
+	err = s.play(ctx, services)
 	if len(services) > 0 || err != nil {
 		step.End(err)
 	}
@@ -218,7 +206,7 @@ func (s *System) Up(ctx context.Context) (err error) {
 	// A check's and postsubmit's setup runs once per key (warm.go). Readying the bases is the setup step, unless the
 	// label already sent setup to the tools member: then that is.
 	readied := ""
-	if s.gate() && decl.Tools.Setup != "" {
+	if decl.Tools.Setup != "" {
 		step = s.spec.Record.Step(record.Setup)
 		readied, err = s.warm(ctx, decl, folders)
 		if err != nil || readied != run {
@@ -231,12 +219,12 @@ func (s *System) Up(ctx context.Context) (err error) {
 	overlay := readied == kept || readied == primed
 
 	step = s.spec.Record.Step(record.Tools)
-	created, err := s.tools(ctx, decl, folders, apps, overlay)
+	err = s.tools(ctx, decl, folders, apps, overlay)
 	step.End(err)
 	if err != nil {
 		return err
 	}
-	if created && decl.Tools.Setup != "" && !overlay {
+	if decl.Tools.Setup != "" && !overlay {
 		step = s.spec.Record.Step(record.Setup)
 		err := s.setup(ctx, decl.Tools.Setup)
 		step.End(err)
@@ -244,22 +232,17 @@ func (s *System) Up(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	return s.apps(ctx, folders, apps)
+	return s.apps(ctx, apps)
 }
 
-// network makes the system's network when it is not there. An attempt's has no way out.
+// network makes the system's network when it is not there.
 func (s *System) network(ctx context.Context) error {
 	made, err := s.networkExists(ctx)
 	if err != nil {
 		return err
 	}
 	if !made {
-		args := []string{"network", "create", "--opt", "isolate=strict"}
-		if s.spec.Kind == Attempt {
-			args = append(args, "--internal")
-		}
-		args = append(args, s.spec.Name)
-		if _, err := s.call(ctx, args...); err != nil {
+		if _, err := s.call(ctx, "network", "create", "--opt", "isolate=strict", s.spec.Name); err != nil {
 			return err
 		}
 	}
@@ -295,17 +278,6 @@ func (s *System) Run(ctx context.Context, argv, env []string, stdin io.Reader, s
 		return code, nil
 	}
 	return 0, err
-}
-
-// Services makes the services again, with the tools member left running.
-func (s *System) Services() error {
-	_, services, err := s.read()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
-	defer cancel()
-	return s.play(ctx, services, true)
 }
 
 // Logs writes a member's output to out: the tools member's, an app's by its name, or a service's.
@@ -387,10 +359,8 @@ func (s *System) remove(keep []string, release bool) error {
 
 	// what is left of a run that was killed: pods and containers of this system's name that its own declaration does not
 	// name (a service of another commit, an app since removed)
-	if s.gate() {
-		if err := s.removeNamed(ctx); err != nil {
-			return err
-		}
+	if err := s.removeNamed(ctx); err != nil {
+		return err
 	}
 
 	// the tools member, and a prime a stopped run left (warm.go)
@@ -430,7 +400,7 @@ func (s *System) remove(keep []string, release bool) error {
 			return fmt.Errorf("down: the network %s is still there: %w", s.spec.Name, err)
 		}
 	}
-	if err := os.RemoveAll(s.fetchedDir()); err != nil {
+	if err := os.RemoveAll(fetchedDir(s.spec.Name)); err != nil {
 		return fmt.Errorf("down: the fetched layout is still there: %w", err)
 	}
 	// Its members are gone, so its own slice goes too.
@@ -476,29 +446,14 @@ func (s *System) removeNamed(ctx context.Context) error {
 	return nil
 }
 
-// play makes each service a pod of its own. One that is there is started, with its data, unless remake is true:
-// then it is made again.
-func (s *System) play(ctx context.Context, services []Service, remake bool) error {
+// play makes each service a pod of its own.
+func (s *System) play(ctx context.Context, services []Service) error {
 	for _, service := range services {
-		made, err := s.podExists(ctx, service.Name)
-		if err != nil {
-			return err
-		}
-		if made && remake {
-			if _, err := s.call(ctx, "pod", "rm", "-f", service.Name); err != nil {
-				return err
-			}
-		}
 		placement, err := s.place()
 		if err != nil {
 			return err
 		}
-		if made && !remake {
-			err = s.startPod(ctx, service.Name, placement)
-		} else {
-			err = s.playOne(ctx, service, placement)
-		}
-		if err != nil {
+		if err := s.playOne(ctx, service, placement); err != nil {
 			return err
 		}
 	}
@@ -526,7 +481,7 @@ func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (memb
 		spec.Mounts = append(spec.Mounts, member.Mount{Source: mount.Path, Target: mount.Path, ReadOnly: true})
 	}
 	if decl.Tools.Fetch != "" {
-		dir := s.fetchedDir()
+		dir := fetchedDir(s.spec.Name)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return member.Spec{}, err
 		}
@@ -544,87 +499,38 @@ func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (memb
 	return spec, nil
 }
 
-// tools makes or starts the tools member, with the env it reaches the apps by, and says whether it is new, so setup
-// runs once. With overlay, its volumes are the kept ones as overlays (warm.go).
-func (s *System) tools(ctx context.Context, decl declaration.Declaration, folders []string, apps []shaped, overlay bool) (bool, error) {
+// tools makes the tools member, with the env it reaches the apps by. With overlay, its volumes are the kept ones as
+// overlays (warm.go).
+func (s *System) tools(ctx context.Context, decl declaration.Declaration, folders []string, apps []shaped, overlay bool) error {
 	spec, err := s.toolsSpec(decl, folders)
 	if err != nil {
-		return false, err
+		return err
 	}
 	appEnv, err := s.appEnv(apps)
 	if err != nil {
-		return false, err
+		return err
 	}
 	spec.Env = append(spec.Env, appEnv...)
 	for i := range spec.Volumes {
 		spec.Volumes[i].Overlay = overlay
 	}
-
 	for _, volume := range spec.Volumes {
 		made, err := s.volumeExists(ctx, volume.Name)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if !made {
 			if _, err := s.call(ctx, "volume", "create", volume.Name); err != nil {
-				return false, err
+				return err
 			}
 		}
 	}
-
-	// The member as this up would make it, before its placement, which each start chooses again: an existing member
-	// made another way (a new dev image, a mount, an env) is made again, its volumes kept, so setup runs once more.
-	key := specKey(s.runArgs(spec))
-	made, err := s.containerExists(ctx, spec.Name)
-	if err != nil {
-		return false, err
+	if spec.Placement, err = s.place(); err != nil {
+		return err
 	}
-	if made {
-		label, err := lookup(ctx, "inspect", spec.Name, "--format", `{{index .Config.Labels "`+specLabel+`"}}`)
-		if err != nil {
-			return false, err
-		}
-		if label != key {
-			if _, err := s.call(ctx, "rm", "-f", spec.Name); err != nil {
-				return false, err
-			}
-			made = false
-		}
-	}
-	if made {
-		running, err := s.running(ctx, spec.Name)
-		if err != nil {
-			return false, err
-		}
-		if running {
-			return false, nil
-		}
-		placement, err := s.place()
-		if err != nil {
-			return false, err
-		}
-		spec.Placement = placement
-		if _, err := s.call(ctx, "start", spec.Name); err != nil {
-			return false, err
-		}
-		return false, nil
-	}
-
-	placement, err := s.place()
-	if err != nil {
-		return false, err
-	}
-	spec.Placement = placement
-	args := s.runArgs(spec)
-	args = append(args[:4:4], append([]string{"--label", specLabel + "=" + key}, args[4:]...)...)
-	if _, err := s.call(ctx, args...); err != nil {
-		return false, err
-	}
-	return true, nil
+	_, err = s.call(ctx, s.runArgs(spec)...)
+	return err
 }
-
-// specLabel is the label on a tools member that holds specKey of the run that made it.
-const specLabel = "crate.spec"
 
 // specKey is a short hash of a member's run arguments: two runs with the same key make the same member.
 func specKey(args []string) string {

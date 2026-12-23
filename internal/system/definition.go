@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/matta-kelly/crate/internal/member"
@@ -55,6 +56,7 @@ type Render struct {
 	Ports     []Port   // the app's container's ports, by name
 	Health    bool     // the app's container has a livenessProbe, which podman runs as its health check
 	Secrets   []string // the podman secrets the play makes, one per Secret: <system>-<app>-<its name>
+	Files     []string // those of them that the Pod mounts as files: podman makes a volume of the same name for each
 	Values    []string // each value of those Secrets, as the check will hold it: crate masks them in the run's output
 }
 
@@ -139,6 +141,11 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 	}
 	if volumes := field(spec, "volumes"); volumes != nil {
 		renameSecretRefs(volumes, renamed)
+		for _, v := range volumes.Content {
+			if name := scalar(field(v, "secret"), "secretName"); slices.Contains(out.Secrets, name) {
+				out.Files = append(out.Files, name)
+			}
+		}
 	}
 	if dev != nil {
 		if err := refuseHost(root, spec); err != nil {

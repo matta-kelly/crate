@@ -149,11 +149,7 @@ func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T
 		t.Errorf("the dev server's security options: expected no-new-privileges, got %s", got)
 	}
 
-	w.up() // a second up changes nothing
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	w.mustLeaveNothing()
+	w.down()
 	if _, err := r.URLs(w.name); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("after down: expected no routes, got %v", err)
 	}

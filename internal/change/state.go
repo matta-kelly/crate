@@ -9,53 +9,57 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/matta-kelly/crate/internal/machine"
+	"github.com/matta-kelly/crate/internal/state"
 )
 
-// dir is the state crate keeps of a change for as long as it owns anything: its lock, whose time is the change's last
-// use, and its notes. It is outside the folder, since crate still acts on a change whose folder is gone.
-func dir(id ID) string { return filepath.Join(machine.StateHome(), "crate", "changes", string(id)) }
+// dir is the notes crate keeps of a change for as long as it owns anything. It is outside the folder, since crate still
+// acts on a change whose folder is gone. Beside it is the lock of each name, whose time is the name's last use.
+func dir(id ID) string {
+	home, _ := state.Home()
+	return filepath.Join(home, "crate", "changes", string(id))
+}
 
-// Held is a change's one lock, held. The commands that run in the change share it. Whoever makes, starts, stops or removes
-// anything of the change is alone, so nothing changes under a command.
+func lockFile(name string) string { return dir(ID(name)) + ".lock" }
+
+// Held is a change's name, locked. A slice, a network, its DNS file and routes are all by name, so one lock holds the name,
+// whoever has it. The commands that run in the change share it. Whoever makes, starts, stops or removes anything is alone.
 type Held struct {
 	ID    ID
+	Name  string
 	file  *os.File
 	alone bool
 }
 
-// Hold takes the lock, alone or beside others that are not, and waits for it until ctx ends.
-func Hold(ctx context.Context, id ID, alone bool) (*Held, error) {
-	if id == "" {
-		return nil, errors.New("a change with no id has no lock")
+// Hold takes the lock of the name for the change, alone or beside others that are not, and waits for it until ctx ends.
+func Hold(ctx context.Context, id ID, name string, alone bool) (*Held, error) {
+	if id == "" || name == "" {
+		return nil, errors.New("a change with no id or no name has no lock")
 	}
 	how := map[bool]int{false: syscall.LOCK_SH, true: syscall.LOCK_EX}[alone]
 	for {
 		if err := os.MkdirAll(dir(id), 0o755); err != nil {
 			return nil, err
 		}
-		f, err := os.OpenFile(filepath.Join(dir(id), "lock"), os.O_CREATE|os.O_RDWR, 0o644)
-		if missing(err) {
-			continue // the change ended in between
-		} else if err != nil {
+		f, err := os.OpenFile(lockFile(name), os.O_CREATE|os.O_RDWR, 0o644)
+		if err != nil {
 			return nil, err
 		}
 		if err = syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err == nil {
-			// the file may have gone with the change since it was opened: a lock of that one holds nobody
+			// the file may have gone with a change since it was opened: a lock of that one holds nobody
 			mine, _ := f.Stat()
 			if now, err := os.Stat(f.Name()); err == nil && os.SameFile(mine, now) {
-				return &Held{ID: id, file: f, alone: alone}, nil
+				return &Held{ID: id, Name: name, file: f, alone: alone}, nil
 			}
 		}
 		f.Close()
 		if time.Sleep(20 * time.Millisecond); ctx.Err() != nil {
-			return nil, fmt.Errorf("change %s is in use: %w", id, ctx.Err())
+			return nil, fmt.Errorf("%s is in use: %w", name, ctx.Err())
 		}
 	}
 }
 
-// Share turns the lock into a command's, and says that the change is used now: a command says it again at its end. The
-// kernel does it in one step, so nobody comes between.
+// Share turns the lock into a command's, and notes its use: a command does it again at its end. The kernel does it in one
+// step, so nobody comes between.
 func (h *Held) Share() error {
 	h.alone = false
 	_ = os.Chtimes(h.file.Name(), time.Now(), time.Now())
@@ -71,9 +75,12 @@ func Note(id ID, name string) string {
 	return string(data)
 }
 
-// SetNote writes a note.
+// SetNote writes a note. Only one who is alone in the change writes one.
 func (h *Held) SetNote(name, text string) error {
-	return write(filepath.Join(dir(h.ID), name), text, os.Rename)
+	if !h.alone {
+		return fmt.Errorf("the note %s of %s is not written by one who is not alone in it", name, h.Name)
+	}
+	return state.Write(filepath.Join(dir(h.ID), name), []byte(text))
 }
 
 // While does some work with its note away, and writes the note only once the work has passed: a step that did not finish,
@@ -89,15 +96,36 @@ func (h *Held) While(name, text string, do func() error) error {
 	return err
 }
 
-// Forget takes the change's state away, once crate owns nothing of it.
-func (h *Held) Forget() error { return os.RemoveAll(dir(h.ID)) }
+// The notes of where a change was: the folder it was last used from with its git directory, a line each, and the first
+// and the last look that found no folder.
+const folderNote, absentNote = "folder", "absent"
 
-// write puts a whole file in place at once, by a rename or a link.
-func write(path, text string, place func(from, to string) error) error {
-	next := fmt.Sprintf("%s.%d", path, os.Getpid())
-	defer os.Remove(next)
-	if err := os.WriteFile(next, []byte(text), 0o644); err != nil {
+// At is what the note of the folder holds for the change.
+func (h Home) At() string { return h.Folder + "\n" + h.Admin }
+
+// Moved says that the note of the change's folder is of another one, or none.
+func (h Home) Moved() bool { return Note(h.ID, folderNote) != h.At() }
+
+// Settle notes the change's folder.
+func (h *Held) Settle(home *Home) error { return h.SetNote(folderNote, home.At()) }
+
+// Seen says that somebody uses the change now, so it is there: a week with no folder begins again.
+func Seen(id ID) error {
+	if err := os.Remove(filepath.Join(dir(id), absentNote)); !missing(err) {
 		return err
 	}
-	return place(next, path)
+	return nil
+}
+
+// Looked keeps what Decide found of the folder, for the next look.
+func (h *Held) Looked(a Action) error {
+	if a.Absent.IsZero() {
+		return Seen(h.ID)
+	}
+	return h.SetNote(absentNote, a.Absent.Format(time.RFC3339)+" "+a.Looked.Format(time.RFC3339))
+}
+
+// Forget takes the change's state away, once crate owns nothing of it.
+func (h *Held) Forget() error {
+	return errors.Join(os.RemoveAll(dir(h.ID)), os.Remove(h.file.Name()))
 }

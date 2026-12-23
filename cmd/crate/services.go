@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 
 	"github.com/matta-kelly/crate/internal/system"
@@ -22,5 +23,9 @@ func servicesVerb(args []string) error {
 	if err != nil {
 		return err
 	}
-	return w.system(system.Work, os.Stderr, nil, nil).Services()
+	held, err := w.system(system.Spec{Kind: system.Work, Out: os.Stderr}).Services(context.Background(), &w.home)
+	if err == nil {
+		held.Release()
+	}
+	return err
 }

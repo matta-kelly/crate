@@ -3,7 +3,9 @@ package system
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,7 +105,12 @@ func writes(args []string) bool {
 
 // run runs one program by the runner (internal/process), its output to the caller and its error naming the step.
 func (s *System) run(ctx context.Context, prog string, env []string, args ...string) (string, error) {
-	text, err := process.Combined(ctx, process.Call{Name: prog + " " + strings.Join(args, " "), Prog: prog, Args: args, Env: env})
+	return s.runIn(ctx, nil, prog, env, args...)
+}
+
+// runIn is run with a stdin.
+func (s *System) runIn(ctx context.Context, stdin io.Reader, prog string, env []string, args ...string) (string, error) {
+	text, err := process.Combined(ctx, process.Call{Name: prog + " " + strings.Join(args, " "), Prog: prog, Args: args, Env: env, Stdin: stdin})
 	if text != "" {
 		fmt.Fprintln(s.out(), text)
 	}
@@ -225,24 +232,12 @@ func (s *System) playOne(ctx context.Context, service Service, placement machine
 	return s.playDocument(ctx, service.Document, []string{"--network", s.spec.Name + ":alias=" + service.Alias}, placement)
 }
 
-// playDocument writes a document to a file of its own, readable by crate alone, as it may hold a secret, and plays it
-// with args, in placement.
+// playDocument plays a document with args, in placement. podman reads it from its stdin: it may hold a secret, and a file
+// of it would stay when crate is killed.
 func (s *System) playDocument(ctx context.Context, text string, args []string, placement machine.Placement) error {
-	document, err := os.CreateTemp("", "crate-play-*.yaml")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(document.Name())
-	if _, err := document.WriteString(text); err != nil {
-		document.Close()
-		return err
-	}
-	if err := document.Close(); err != nil {
-		return err
-	}
-	args = append(append([]string{"kube", "play"}, args...), document.Name())
+	args = slices.Concat([]string{"kube", "play"}, args, []string{"-"})
 	if placement == "" {
-		_, err := s.call(ctx, args...)
+		_, err := s.runIn(ctx, strings.NewReader(text), "podman", nil, args...)
 		return err
 	}
 	// The pods' containers stay in the scope, in the slice: podman makes no cgroup of its own for them.
@@ -265,7 +260,7 @@ func (s *System) playDocument(ctx context.Context, text string, args []string, p
 		return err
 	}
 	prog, argv, env := placement.CommandBound(memory, member.Pids, "podman", args...)
-	_, err = s.run(ctx, prog, append(env, "CONTAINERS_CONF_OVERRIDE="+conf.Name()), argv...)
+	_, err = s.runIn(ctx, strings.NewReader(text), prog, append(env, "CONTAINERS_CONF_OVERRIDE="+conf.Name()), argv...)
 	return err
 }
 

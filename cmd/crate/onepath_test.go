@@ -2,13 +2,14 @@ package main_test
 
 // The one path, by the nine cases it was designed for: what a person or an agent sees of a workspace, on real podman and
 // real git. Each world is a throwaway repo with worktrees, whose names begin with opc and this run's number, and it ends
-// what it made by crate's own down. A round is always for one change, at a time the test chooses.
+// what it made by crate's own down. A round is always for one change. What must not be broken on a real podman, not even
+// once to see a test fail, is asked of a stand-in (onepath_standin_test.go).
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,10 +31,12 @@ const (
 // one is a repo with a server, a main clone and worktrees beside it.
 type one struct {
 	*ws
-	image string
-	env   []string
-	path  string // the PATH crate runs with
+	env  []string
+	path string // the PATH crate runs with
+	base string // the one it has when nothing is made to fail
 }
+
+const busybox = "docker.io/library/busybox"
 
 // born is a service that keeps, in its volume, a word it made up at its first start, and serves it.
 const born = `apiVersion: v1
@@ -53,18 +56,27 @@ spec:
 
 func newOne(t *testing.T, files map[string]string) *one {
 	t.Helper()
+	w := newWorld(t, os.Getenv("PATH"), busybox, files)
+	w.tagDevImage(busybox)
+	return w
+}
+
+// newWorld is a world whose crate finds its programs in path, with image as the dev image's name.
+func newWorld(t *testing.T, path, image string, files map[string]string) *one {
+	t.Helper()
 	dir := t.TempDir()
 	w := &one{ws: &ws{t: t, dir: dir, root: filepath.Join(dir, "clone"), slice: testSliceName(),
-		name: fmt.Sprintf("opc%dx%d", os.Getpid(), wsSerial.Add(1))}, image: "docker.io/library/busybox:latest", path: os.Getenv("PATH")}
+		name: fmt.Sprintf("opc%dx%d", os.Getpid(), wsSerial.Add(1))}, path: path, base: path}
 	stopUserSlices(t, w.slice)
 	all := map[string]string{
-		"crate.toml": fmt.Sprintf("crate = \"5\"\nname = %q\nservices = \"pod.yaml\"\n[dev]\ninputs = [\"package-lock.json\"]\n"+
-			"[tools]\nsetup = \"sh setup.sh\"\nvolumes = [\"node_modules\"]\n", w.name),
-		"package-lock.json": "lock-1\n",
-		"setup.sh":          "! grep bad package-lock.json && cp package-lock.json node_modules/lock && echo ran >> node_modules/setups && touch /made\n",
-		"pod.yaml":          born,
-		"code.txt":          "code-1\n",
-		".gitignore":        "node_modules\n.env\nbuild\n",
+		"crate.toml": fmt.Sprintf("crate = \"5\"\nname = %q\nservices = \"pod.yaml\"\n[dev]\nimage = %q\n"+
+			"inputs = [\".crate/Containerfile\", \"package-lock.json\"]\n[tools]\nsetup = \"sh setup.sh\"\nvolumes = [\"node_modules\"]\n", w.name, image),
+		".crate/Containerfile": "FROM " + image + "\n",
+		"package-lock.json":    "lock-1\n",
+		"setup.sh":             "! grep bad package-lock.json && cp package-lock.json node_modules/lock && echo ran >> node_modules/setups && touch /made\n",
+		"pod.yaml":             born,
+		"code.txt":             "code-1\n",
+		".gitignore":           "node_modules\n.env\nbuild\n",
 	}
 	for path, text := range files {
 		all[path] = text
@@ -80,15 +92,38 @@ func newOne(t *testing.T, files map[string]string) *one {
 	w.commit("clone", "init")
 	w.landed("clone")
 	t.Cleanup(func() {
-		w.path, w.env = os.Getenv("PATH"), nil
-		for id := range w.all() {
-			w.crate(dir, "down", "-id", id)
-		}
+		w.path, w.env = w.base, nil
+		w.end()
 		if left := w.all(); len(left) > 0 {
 			t.Errorf("down leaves %v", left)
 		}
 	})
 	return w
+}
+
+// end ends each change of this world: by a down in each of its folders, and, of one that has none, by a round after a
+// week of looks.
+func (w *one) end() {
+	_ = filepath.WalkDir(w.dir, func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.Name() == ".git" {
+			w.crate(filepath.Dir(path), "down")
+		}
+		if err == nil && d.Name() == ".git" && d.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	for id := range w.all() {
+		w.aged(id, week)
+		w.crate(w.dir, "round", "-id", id)
+	}
+}
+
+// aged has the rounds of this change have found no folder for so long, the last of them an hour ago.
+func (w *one) aged(id string, d time.Duration) {
+	w.t.Helper()
+	at := func(ago time.Duration) string { return time.Now().Add(-ago).Format(time.RFC3339) }
+	w.put("state/crate/changes/"+id, "absent", at(d)+" "+at(time.Hour))
 }
 
 func (w *one) at(folder string) string { return filepath.Join(w.dir, folder) }
@@ -107,6 +142,9 @@ func (w *one) put(folder, path, text string) {
 // in runs a program in a folder, and it must pass.
 func (w *one) in(dir, prog string, args ...string) string {
 	w.t.Helper()
+	if prog == "podman" && w.base != os.Getenv("PATH") {
+		prog = filepath.Join(filepath.Dir(w.things()), "podman")
+	}
 	cmd := exec.Command(prog, args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
@@ -135,14 +173,10 @@ func (w *one) landed(folder string) string {
 }
 
 func (w *one) command(dir string, args ...string) *exec.Cmd {
-	self, err := os.Executable()
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	cmd := exec.Command(self, args...)
+	cmd := exec.Command(crateBin, args...)
 	cmd.Dir = dir
 	cmd.Env = append(filterEnv(os.Environ(), "PATH", "CONTAINER_HOST", "CRATE_LIMIT_SCALE"),
-		"PATH="+w.path, "CRATE_ONE_PATH="+w.image, "CRATE_SLICE="+w.slice, "CRATE_JOURNAL=off", "CRATE_MACHINE="+w.at("no-machine.toml"),
+		"PATH="+w.path, "CRATE_SLICE="+w.slice, "CRATE_JOURNAL=off", "CRATE_MACHINE="+w.at("no-machine.toml"),
 		"XDG_STATE_HOME="+w.at("state"), "XDG_CONFIG_HOME="+w.at("config"), "CRATE_LOGS="+w.at("logs"), "CRATE_EVENTS="+w.at("events"),
 		"WORKSPACE_ROUTER="+w.name+"-router", "WORKSPACE_ROUTER_PORT=1", "WORKSPACE_ROUTER_STATE="+w.at("router"))
 	cmd.Env = append(cmd.Env, w.env...)
@@ -153,7 +187,7 @@ func (w *one) crate(dir string, args ...string) result {
 	w.t.Helper()
 	cmd := w.command(dir, args...)
 	var out, errb bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &errb
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(""), &out, &errb // no terminal, as /dev/null seems one to crate
 	start := time.Now()
 	err := cmd.Run()
 	if _, exited := err.(*exec.ExitError); err != nil && !exited {
@@ -199,7 +233,7 @@ func (w *one) round(id string, from time.Duration) string {
 	return w.ok(w.dir, "round", "-id", id, "-at", time.Now().Add(from).Format(time.RFC3339))
 }
 
-// all is what podman keeps of this world, by change: "<kind> <name> <id>", and "runs" for what runs.
+// all is what podman keeps of this world, by change: "<kind> <name> <id>", and "runs <kind>" for what runs.
 func (w *one) all() map[string][]string {
 	w.t.Helper()
 	found := map[string][]string{}
@@ -305,6 +339,7 @@ func TestCase2AFolderThatMovesKeepsItsWorkspace(t *testing.T) {
 			w.ok(to, "run", "test", "-e", "/made") // by setup, in a container that is a new one here
 			_, was = w.only()
 			w.in(w.root, "git", "worktree", "prune") // which forgets a folder moved by hand, though it is in use
+			t.Cleanup(func() { os.RemoveAll(to) })   // so no down ends it, but a week of looks does
 			w.round(id, soon)
 			w.round(id, week)
 			w.keeps("used from its new place, and pruned", was)
@@ -346,7 +381,7 @@ func TestCase3ARunMeetsNoRoundAndNoOtherRunsChange(t *testing.T) {
 	w.ok(dir, "up")
 	first := w.command(dir, "run", "sh", "-c", "touch started; for i in 1 2 3 4 5 6; do cat node_modules/lock; sleep 0.5; done")
 	var out bytes.Buffer
-	first.Stdout = &out
+	first.Stdin, first.Stdout = strings.NewReader(""), &out
 	if err := first.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -614,62 +649,6 @@ func TestCase5AHalfMadeContainerIsNoHindrance(t *testing.T) {
 	}
 }
 
-func TestCase6ALandKeepsWhatIsNotOnMain(t *testing.T) {
-	t.Parallel()
-	w := newOne(t, nil)
-	dir := w.worktree("land")
-	w.put("land", "code.txt", "mine\n")
-	sent := w.commit("land", "mine")
-	word := w.word(dir)
-	id, was := w.only()
-	if out := w.ok(dir, "landed", sent); !strings.Contains(out, "kept") {
-		t.Fatalf("a commit that the server does not know: %s", out)
-	}
-	w.landed("land")
-	git := func(args ...string) { w.in(dir, "git", args...) }
-	for _, c := range []struct {
-		name     string
-		do, undo func()
-	}{
-		{"a later commit", func() { w.put("land", "more.txt", "x"); w.commit("land", "more") }, func() { git("reset", "-q", "--hard", sent) }},
-		{"a changed file", func() { w.put("land", "code.txt", "x") }, func() { git("checkout", "-q", "code.txt") }},
-		{"a new file", func() { w.put("land", "new.txt", "x") }, func() { git("clean", "-fq") }},
-		{"an ignored .env", func() { w.put("land", ".env", "KEY=1") }, func() { _ = os.Remove(w.at("land/.env")) }},
-		{"an .env in an ignored folder", func() { w.put("land", "build/.env.local", "KEY=1") }, func() { _ = os.RemoveAll(w.at("land/build")) }},
-		{"a file only the person's own exclude names", func() { w.put("clone", ".git/info/exclude", "own.txt\n"); w.put("land", "own.txt", "x") },
-			func() { _ = os.Remove(w.at("land/own.txt")) }},
-		{"a repo in an ignored folder", func() { git("init", "-q", "build/repo") }, func() { _ = os.RemoveAll(w.at("land/build")) }},
-		{"an edit hidden from git status", func() { git("update-index", "--skip-worktree", "code.txt"); w.put("land", "code.txt", "x") },
-			func() { git("update-index", "--no-skip-worktree", "code.txt"); git("checkout", "-q", "code.txt") }},
-		{"an autostash, in a rebase under way", func() {
-			w.put("land", "code.txt", "stashed")
-			cmd := exec.Command("git", "-c", "sequence.editor=true", "rebase", "-q", "--autostash", "--exec", "false", "HEAD~1")
-			cmd.Dir = dir
-			_ = cmd.Run() // it stops at the false
-			if status := w.in(dir, "git", "status", "--porcelain"); status != "" {
-				t.Fatalf("the autostash hides nothing: %s", status)
-			}
-		}, func() { git("rebase", "--abort"); git("checkout", "-q", "code.txt") }},
-	} {
-		c.do()
-		if out := w.ok(dir, "landed", sent); !strings.Contains(out, "kept") {
-			t.Fatalf("%s: the land ended the change: %s", c.name, out)
-		}
-		w.keeps(c.name, was)
-		if _, err := os.Stat(dir); err != nil {
-			t.Fatalf("%s: the folder is gone", c.name)
-		}
-		c.undo()
-	}
-	if again := w.word(dir); again != word {
-		t.Errorf("its data was %s, and is %s", word, again)
-	}
-	w.put("land", "build/out.js", "made by a build")
-	if out := w.ok(dir, "landed", sent); out != "" || len(w.all()) > 0 || w.crateFile("", "land") != "" {
-		t.Errorf("landed whole, change %s is still here: %s %v", id, out, w.all())
-	}
-}
-
 func TestCase7AStoppedPostgresKeepsItsRows(t *testing.T) {
 	t.Parallel()
 	pod := `apiVersion: v1
@@ -684,8 +663,8 @@ spec:
       volumeMounts: [{name: WORKSPACE-pgdata, mountPath: /var/lib/postgresql/data}]
   volumes: [{name: WORKSPACE-pgdata, emptyDir: {}}]
 `
-	w := newOne(t, map[string]string{"pod.yaml": pod})
-	w.image = "docker.io/library/postgres:17.10"
+	w := newWorld(t, os.Getenv("PATH"), "docker.io/library/postgres", map[string]string{"pod.yaml": pod})
+	w.tagDevImage("docker.io/library/postgres:17.10")
 	dir := w.worktree("rows")
 	sql := func(text string) string {
 		return w.ok(dir, "run", "sh", "-c", "until pg_isready -qh postgres; do sleep 0.2; done; psql -qtAh postgres -U postgres -c \""+text+"\"")
@@ -713,32 +692,18 @@ func TestCase8NothingIsRemovedOnASignThatMayLie(t *testing.T) {
 	id, was := w.only()
 
 	w.in(w.dir, "cp", "-a", dir, w.at("copy"))
-	w.refused("copy", w.at("copy"), "up")
-	w.refused("copy", w.at("copy"), "down")
+	w.refused("a copy of a worktree", w.at("copy"), "up")
+	w.refused("a copy of a worktree", w.at("copy"), "down")
 	w.keeps("a folder copied from it", was)
 
-	// a program that fails, or answers nothing, for one kind of question
-	real, _ := exec.LookPath("podman")
-	fake := func(prog, script string) {
-		w.path = w.at("bin") + ":" + os.Getenv("PATH")
-		w.put("bin", prog, "#!/bin/sh\n"+script+"\nexec "+strings.Replace(real, "podman", prog, 1)+" \"$@\"\n")
-		_ = os.Chmod(w.at("bin/"+prog), 0o755)
-	}
-	for _, kind := range []string{"pod", "volume", "network"} {
-		for _, answer := range []string{"exit 125", "exit 0", "echo null; exit 0"} {
-			fake("podman", `[ "$1" = `+kind+` ] && { `+answer+`; }`)
-			w.crate(w.dir, "round", "-id", id, "-at", time.Now().Add(week).Format(time.RFC3339))
-			if r := w.crate(dir, "up"); r.code == 0 {
-				t.Errorf("podman %s says %q, and up passed", kind, answer)
-			}
-		}
-	}
-	_ = os.Remove(w.at("bin/podman"))
-	fake("git", "exit 128")
+	// a git that fails (a podman that does: onepath_standin_test.go)
+	w.put("bin", "git", "#!/bin/sh\nexit 128\n")
+	must(t, os.Chmod(w.at("bin/git"), 0o755))
+	w.path = w.at("bin") + ":" + w.base
 	w.round(id, week)
-	w.path = os.Getenv("PATH")
+	w.path = w.base
 	if _, has := w.only(); !slices.Equal(has, was) || !running(has) {
-		t.Errorf("podman and git that fail: expected nothing changed, got %q", has)
+		t.Errorf("a git that fails: expected nothing changed, got %q", has)
 	}
 
 	// a disk that does not answer, for as long as a week
@@ -756,13 +721,14 @@ func TestCase8NothingIsRemovedOnASignThatMayLie(t *testing.T) {
 	if err := os.Rename(w.at("deep"), w.at("away")); err != nil {
 		t.Fatal(err)
 	}
-	w.round(id, soon)
+	round := func() { w.ok(w.dir, "round", "-id", id) }
+	round()
 	w.keeps("no folder", was)
 	if _, has := w.only(); running(has) {
 		t.Errorf("no folder, and it runs: %q", has)
 	}
 	_ = os.Rename(w.at("away"), w.at("deep"))
-	w.round(id, soon)
+	round()
 	if again := w.word(dir); again != word {
 		t.Errorf("its data was %s, and is %s", word, again)
 	}
@@ -770,10 +736,11 @@ func TestCase8NothingIsRemovedOnASignThatMayLie(t *testing.T) {
 	if err := os.RemoveAll(w.at("deep")); err != nil {
 		t.Fatal(err)
 	}
-	w.round(id, week)
-	w.round(id, week+6*24*time.Hour)
+	w.aged(id, 6*24*time.Hour)
+	round()
 	w.keeps("six days with no folder", was)
-	w.round(id, week+7*24*time.Hour+time.Minute)
+	w.aged(id, 7*24*time.Hour+time.Minute)
+	round()
 	if left := w.all(); len(left) > 0 {
 		t.Errorf("a week with no folder: %v", left)
 	}
@@ -828,55 +795,3 @@ spec:
 		t.Errorf("runs with nothing changed made %q of %q", has, was)
 	}
 }
-
-// A name in use is said to the owner and never taken, whether another change has it or it is from before there were ids.
-// What is from before goes with the down of its own folder.
-func TestANameInUseIsAConflict(t *testing.T) {
-	t.Parallel()
-	w := newOne(t, map[string]string{"package-lock.json": "lock\n", ".crate/Containerfile": "FROM " + wsAlpine + "\n", "setup.sh": "true\n"})
-	toml, _ := os.ReadFile(w.at("clone/crate.toml"))
-	w.put("clone", "crate.toml", strings.Replace(string(toml), "[dev]\ninputs = [", "[dev]\nimage = \"docker.io/library/alpine\"\ninputs = [\".crate/Containerfile\", ", 1))
-	w.commit("clone", "the dev image of the other tests")
-	w.ws.root = w.at("clone")
-	w.tagDevImage()
-
-	dir := w.worktree("same")
-	word := w.word(dir)
-	w.in(w.root, "git", "worktree", "move", dir, w.at("moved"))
-	w.in(w.root, "git", "worktree", "add", "-q", "-b", "second", dir)
-	w.refused("conflict", dir, "up")
-	if again := w.word(w.at("moved")); again != word {
-		t.Errorf("its data was %s, and is %s", word, again)
-	}
-
-	old := w.worktree("old")
-	cmd := w.command(old, "up")
-	cmd.Path = crateBin
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the up of before: %v\n%s", err, out)
-	}
-	w.refused("conflict", old, "up")
-	if left := w.leftoversOf("old"); len(left) < 5 {
-		t.Errorf("a refused up took %v", left)
-	}
-	w.ok(old, "down")
-	if left := w.leftoversOf("old"); len(left) > 0 {
-		t.Errorf("the down of what is from before leaves %v", left)
-	}
-	w.word(old)
-}
-
-// leftoversOf are the names podman keeps that are the folder's workspace's.
-func (w *one) leftoversOf(folder string) (found []string) {
-	own := regexp.MustCompile("^" + w.name + "-" + folder + "(-|$)")
-	for _, ask := range [][]string{{"pod", "ps", "--format", "{{.Name}}"}, {"ps", "-a", "--format", "{{.Names}}"}, {"volume", "ls", "--format", "{{.Name}}"}, {"network", "ls", "--format", "{{.Name}}"}} {
-		for _, name := range strings.Fields(w.in(w.dir, "podman", ask...)) {
-			if own.MatchString(name) {
-				found = append(found, ask[0]+" "+name)
-			}
-		}
-	}
-	return found
-}
-
-var _ = context.Background

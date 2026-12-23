@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
@@ -22,11 +23,14 @@ func init() {
 func look(verb string, args []string) error {
 	usage := "crate " + verb + " [-id <id>] [-at <RFC3339>]"
 	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
-	only, at := flags.String("id", "", ""), flags.String("at", time.Now().Format(time.RFC3339), "")
+	only, at := flags.String("id", "", ""), flags.String("at", "", "")
 	if err := parseFlags(flags, usage, args); err != nil {
 		return err
 	}
-	now, err := time.Parse(time.RFC3339, *at)
+	now, err := time.Now(), error(nil)
+	if *at != "" {
+		now, err = time.Parse(time.RFC3339, *at)
+	}
 	if err != nil || flags.NArg() > 0 {
 		return usagef("%s", usage)
 	}
@@ -40,7 +44,7 @@ func look(verb string, args []string) error {
 			others++
 		} else if !seen[id] && (*only == "" || *only == string(id)) {
 			seen[id] = true
-			err = errors.Join(err, tend(context.Background(), id, things, now, verb == "round"))
+			err = errors.Join(err, tend(context.Background(), id, things, now, verb == "round", *at == ""))
 		}
 	}
 	fmt.Printf("%d changes, and %d things with no id, which crate never touches\n", len(seen), others)
@@ -48,15 +52,15 @@ func look(verb string, args []string) error {
 }
 
 // tend says what one change is and what the timer does with it. With act it reads it again, alone in it, and does that: a
-// change in use is left for the next round.
-func tend(ctx context.Context, id change.ID, things []system.Thing, now time.Time, act bool) (err error) {
+// change in use is left for the next round, and is there. What a look finds is kept only when it is of now.
+func tend(ctx context.Context, id change.ID, things []system.Thing, now time.Time, act, keep bool) (err error) {
 	var held *change.Held
 	if act {
 		soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 		defer cancel()
-		if held, err = change.Hold(soon, id, true); err != nil {
+		if held, err = change.Hold(soon, id, system.NameOf(things, id), true); err != nil {
 			fmt.Printf("%s: left for the next round: %v\n", id, err)
-			return nil
+			return change.Seen(id)
 		}
 		defer held.Release()
 		if things, err = system.Inventory(ctx); err != nil {
@@ -75,11 +79,13 @@ func tend(ctx context.Context, id change.ID, things []system.Thing, now time.Tim
 	if !act {
 		return nil
 	}
-	err = held.SetNote("absent", a.Absent.Format(time.RFC3339))
+	if keep {
+		err = held.Looked(a)
+	}
 	if err == nil && a.Do == change.Stop {
 		err = system.Stop(ctx, held, things)
 	} else if err == nil && a.Do == change.Remove {
-		err = system.Remove(ctx, held, a.Proof, nil, router.New(machine.Default()))
+		err = system.Remove(ctx, held, a.Proof, router.New(machine.Default()), os.Stdout)
 	}
 	return err
 }

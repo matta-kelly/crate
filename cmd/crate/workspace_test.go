@@ -82,10 +82,9 @@ spec:
 	w.git("init", "-q", "-b", "main")
 	w.git("add", "-A")
 	w.git("commit", "-qm", "init")
-	w.tagDevImage()
+	w.tagDevImage(wsAlpine)
 	t.Cleanup(func() {
-		_, _ = w.run(w.dir, "down")
-		w.sweep()
+		_, _ = w.run(w.root, "down")
 	})
 	return w
 }
@@ -108,7 +107,8 @@ func (w *ws) git(args ...string) {
 	}
 }
 
-func (w *ws) tagDevImage() {
+// tagDevImage has the machine hold the repo's dev image: it is from, under the tag that crate gives it.
+func (w *ws) tagDevImage(from string) {
 	w.t.Helper()
 	cmd := exec.Command("git", "ls-tree", "-r", "HEAD", "--", ".crate/Containerfile", "package-lock.json")
 	cmd.Dir = w.root
@@ -117,11 +117,13 @@ func (w *ws) tagDevImage() {
 		w.t.Fatalf("git ls-tree: %v", err)
 	}
 	sum := sha256.Sum256(listing)
-	tag := "docker.io/library/alpine:" + hex.EncodeToString(sum[:])[:16]
-	if exec.Command("podman", "image", "exists", wsAlpine).Run() != nil {
-		w.podman("pull", "-q", wsAlpine)
+	if !strings.Contains(filepath.Base(from), ":") {
+		from += ":latest"
 	}
-	w.podman("tag", wsAlpine, tag)
+	if exec.Command("podman", "image", "exists", from).Run() != nil {
+		w.podman("pull", "-q", from)
+	}
+	w.podman("tag", from, from[:strings.LastIndex(from, ":")+1]+hex.EncodeToString(sum[:])[:16])
 }
 
 func (w *ws) podman(args ...string) string {
@@ -196,36 +198,6 @@ func (w *ws) leftovers() []string {
 		}
 	}
 	return found
-}
-
-func (w *ws) sweep() {
-	for _, ask := range [][]string{
-		{"ps", "-a", "--format", "{{.Names}}"},
-		{"pod", "ls", "--format", "{{.Name}}"},
-		{"volume", "ls", "--format", "{{.Name}}"},
-		{"network", "ls", "--format", "{{.Name}}"},
-	} {
-		for _, name := range strings.Fields(w.podman(ask...)) {
-			if !strings.HasPrefix(name, w.name) {
-				continue
-			}
-			switch ask[0] {
-			case "ps":
-				_, _ = w.rawPodman("rm", "-f", "-t", "0", name)
-			case "pod":
-				_, _ = w.rawPodman("pod", "rm", "-f", name)
-			case "volume":
-				_, _ = w.rawPodman("volume", "rm", "-f", name)
-			case "network":
-				_, _ = w.rawPodman("network", "rm", "-f", name)
-			}
-		}
-	}
-}
-
-func (w *ws) rawPodman(args ...string) (string, error) {
-	out, err := exec.Command("podman", args...).CombinedOutput()
-	return strings.TrimSpace(string(out)), err
 }
 
 // --- name ---

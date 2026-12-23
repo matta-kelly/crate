@@ -3,7 +3,6 @@ package system
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,13 +37,10 @@ type shaped struct {
 // appPod is an app's Pod on this system, <system>-<app>: also its built image's name and its alias beside <app>.
 func (s *System) appPod(app string) string { return s.spec.Name + "-" + app }
 
-// built says this kind runs the image that ships, not the dev server.
-func (s *System) built() bool { return s.spec.Kind == Check || s.spec.Kind == Postsubmit }
-
 // runs says this kind runs the app: a check and postsubmit the apps the caller names (Spec.Apps), each built; a
 // person's workspace and an attempt each app's dev server.
 func (s *System) runs(a declaration.App) bool {
-	if s.built() {
+	if s.gate() {
 		return slices.Contains(s.spec.Apps, a.Name)
 	}
 	return a.Command != ""
@@ -113,7 +109,7 @@ func URLEnv(app string) string {
 // router is on its network, so a member reaches another workspace's app there by that workspace's host. "" for none.
 func (s *System) routerEnv(apps []shaped) (string, error) {
 	routed := slices.ContainsFunc(apps, func(sh shaped) bool { return s.runs(sh.app) && len(sh.render.Ports) > 0 })
-	if s.spec.Kind != Work || s.spec.Router == nil || !routed {
+	if s.spec.Kind != Work || !routed {
 		return "", nil
 	}
 	within, err := s.spec.Router.Within()
@@ -123,66 +119,49 @@ func (s *System) routerEnv(apps []shaped) (string, error) {
 	return "CRATE_ROUTER=" + within, nil
 }
 
-// apps makes each app this kind runs, as its own Pod, in the order crate.toml names them: the built image in a check
-// and postsubmit, the dev server from the checkout in a person's workspace and an attempt (Dev). Each waits for its
-// livenessProbe, as its health check; then a person's workspace gets the routes of every app's ports, the first
-// app's first port also at the workspace's own host. podman refuses a definition whose deploy lacks a key it names,
-// and names it.
-func (s *System) apps(ctx context.Context, folders []string, apps []shaped) error {
-	routerEnv, err := s.routerEnv(apps)
-	if err != nil {
-		return err
-	}
-	var routes []router.Route
+// apps makes each app the caller names (Spec.Apps), as its own Pod, in the order crate.toml names them: its image built,
+// its definition rendered for this system, and its play, which waits for its livenessProbe, as its health check. podman
+// refuses a definition whose deploy lacks a key it names, and names it.
+func (s *System) apps(ctx context.Context, apps []shaped) error {
 	for _, sh := range apps {
 		if !s.runs(sh.app) {
 			continue
 		}
 		s.playedApps = appendApp(s.playedApps, sh.app)
-		r, err := s.app(ctx, folders, sh, routerEnv)
-		if err != nil {
+		if err := s.app(ctx, sh.app); err != nil {
 			return err
 		}
-		for _, p := range r.Ports {
-			routes = append(routes, router.Route{Name: p.Name, Target: s.appPod(sh.app.Name), Port: p.Port})
-		}
 	}
-	return s.route(routes)
+	return nil
 }
 
-// app makes one app: its build in a check and postsubmit, its definition rendered for this system, and its play. A
-// dev server takes routerEnv, the workspace's CRATE_ROUTER, when it has one.
-func (s *System) app(ctx context.Context, folders []string, sh shaped, routerEnv string) (Render, error) {
-	a := sh.app
-	var image string
-	var dev *Dev
-	if s.built() {
-		placement, err := s.place()
-		if err != nil {
-			return Render{}, err
-		}
-		if err := s.build(ctx, a, placement); err != nil {
-			return Render{}, err
-		}
-		image = "localhost/" + s.appPod(a.Name)
-	} else {
-		dev = s.dev(a, folders, routerEnv)
-	}
-	r, err := s.shape(a, image, dev)
+func (s *System) app(ctx context.Context, a declaration.App) error {
+	placement, err := s.place()
 	if err != nil {
-		return Render{}, fault.Change(err)
+		return err
 	}
-	if s.built() && len(r.Ports) == 0 {
-		return Render{}, fault.Change(fmt.Errorf("app: [[apps]] %s: the app's container in %s has no ports: a built app must say the port it serves", a.Name, DefinitionFile))
+	if err := s.build(ctx, a, placement); err != nil {
+		return err
+	}
+	r, err := s.shape(a, "localhost/"+s.appPod(a.Name), nil)
+	if err != nil {
+		return fault.Change(err)
+	}
+	if len(r.Ports) == 0 {
+		return fault.Change(fmt.Errorf("app: [[apps]] %s: the app's container in %s has no ports: a built app must say the port it serves", a.Name, DefinitionFile))
 	}
 	step := s.spec.Record.Step(record.App).For(a.Name)
-	err = s.playApp(ctx, a.Name, r, dev != nil)
+	err = s.playDocument(ctx, r.Document, []string{"--network", s.spec.Name + ":alias=" + a.Name + ",alias=" + r.Pod}, placement)
+	if err == nil && r.Health {
+		err = s.ready(ctx, r.Container)
+	}
 	step.End(err)
-	return r, err
+	return err
 }
 
-// dev is the workspace's change to the app's definition, with routerEnv, the workspace's CRATE_ROUTER, when it has one.
-func (s *System) dev(a declaration.App, folders []string, routerEnv string) *Dev {
+// dev is the workspace's change to the app's definition, with routerEnv, the workspace's CRATE_ROUTER, when it has one,
+// and each of the names passed by up -e with its value.
+func (s *System) dev(a declaration.App, folders []string, routerEnv string, names []string, value func(string) string) *Dev {
 	dev := &Dev{Image: s.image, Checkout: s.spec.Checkout, Command: a.Command, Env: slices.Clone(s.spec.Env)}
 	if len(folders) == 0 {
 		folders = []string{member.DefaultFolder}
@@ -193,45 +172,13 @@ func (s *System) dev(a declaration.App, folders []string, routerEnv string) *Dev
 	for _, mount := range s.spec.Mounts {
 		dev.Mounts = append(dev.Mounts, mount.Path)
 	}
-	// a name passed by up -e: its value from crate's env, into the play's file, never into argv
-	for _, name := range s.spec.Pass {
-		dev.Env = append(dev.Env, name+"="+os.Getenv(name))
+	for _, name := range names {
+		dev.Env = append(dev.Env, name+"="+value(name))
 	}
 	if routerEnv != "" {
 		dev.Env = append(dev.Env, routerEnv)
 	}
 	return dev
-}
-
-// playApp plays the rendered app unless its container runs already, and waits for its health. A dev server that takes
-// names (up -e) is played again, as its env is set when it is made.
-func (s *System) playApp(ctx context.Context, app string, r Render, dev bool) error {
-	running, err := s.containerExists(ctx, r.Container)
-	if err != nil {
-		return err
-	}
-	if running {
-		if running, err = s.running(ctx, r.Container); err != nil {
-			return err
-		}
-	}
-	if !running || len(s.spec.Pass) > 0 {
-		if err := s.removeDefined(ctx, r.Pod, r.Secrets); err != nil {
-			return err
-		}
-		placement, err := s.place()
-		if err != nil {
-			return err
-		}
-		args := []string{"--network", s.spec.Name + ":alias=" + app + ",alias=" + s.appPod(app)}
-		if err := s.playDocument(ctx, r.Document, args, placement); err != nil {
-			return err
-		}
-	}
-	if r.Health {
-		return s.ready(ctx, r.Container)
-	}
-	return nil
 }
 
 // build makes the app's image from its Containerfile, in placement, within limit.Build.
@@ -260,17 +207,6 @@ func (s *System) build(ctx context.Context, a declaration.App, placement machine
 func (s *System) KeepApp(ctx context.Context, app, ref string) error {
 	if _, err := s.call(ctx, "tag", s.appPod(app), ref); err != nil {
 		return fmt.Errorf("app: the keep of %s's image as %s: %w", app, ref, err)
-	}
-	return nil
-}
-
-// route adds a person's workspace's routes to its apps, one per port, at each app's name on the network.
-func (s *System) route(routes []router.Route) error {
-	if s.spec.Kind != Work || s.spec.Router == nil || len(routes) == 0 {
-		return nil
-	}
-	if err := s.spec.Router.Add(s.spec.Name, s.spec.Name, routes); err != nil {
-		return fmt.Errorf("app: its routes: %w", err)
 	}
 	return nil
 }
@@ -305,14 +241,9 @@ func lastOutput(name string) string {
 	return text
 }
 
-// removeApps takes the routes away, then each app's Pod, the secrets its play made and its built image, if they are
+// removeApps takes away each app's Pod, the secrets its play made and its built image, if they are
 // there: the apps crate.toml names, and those this system played, so an app taken out of crate.toml goes too.
 func (s *System) removeApps(ctx context.Context, apps []declaration.App) error {
-	if s.spec.Kind == Work && s.spec.Router != nil {
-		if err := s.spec.Router.Remove(s.spec.Name, s.spec.Name); err != nil {
-			return fmt.Errorf("down: the routes of %s are still there: %w", s.spec.Name, err)
-		}
-	}
 	for _, a := range s.playedApps {
 		apps = appendApp(apps, a)
 	}

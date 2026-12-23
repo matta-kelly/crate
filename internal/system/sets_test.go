@@ -118,9 +118,16 @@ func listObjects(pattern string) []object {
 			"network": {"network", "ls"},
 			"secret":  {"secret", "ls"},
 		}[kind]
-		out, err := exec.Command("podman", append(args, "--filter", "name="+pattern, "--format", "json")...).Output()
+		format := "json"
+		if kind == "secret" { // whose json is no JSON in podman 5.4
+			format = `{"Name": "{{.Name}}"}`
+		}
+		out, err := exec.Command("podman", append(args, "--filter", "name="+pattern, "--format", format)...).Output()
 		if err != nil {
 			continue
+		}
+		if kind == "secret" {
+			out = []byte("[" + strings.ReplaceAll(strings.TrimSpace(string(out)), "\n", ",") + "]")
 		}
 		var rows []map[string]any
 		if json.Unmarshal(out, &rows) != nil {
@@ -323,9 +330,16 @@ func TestMain(m *testing.M) {
 	sweepDead()
 	markOwner()
 	stop := cleanOnTheWayOut()
+	state, err := os.MkdirTemp("", "crate-system-state-") // the notes and locks of the changes these tests make
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("XDG_STATE_HOME", state)
+	os.Setenv("CRATE_SLICE", fmt.Sprintf("crate-test-%d", os.Getpid()))
 	code := m.Run()
 	stop()
 	cleanOwn()
+	os.RemoveAll(state)
 	os.Exit(code)
 }
 

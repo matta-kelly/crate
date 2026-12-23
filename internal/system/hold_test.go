@@ -29,7 +29,7 @@ func (m *noSlotMachine) Unplace(kind, system string) error { return nil }
 func TestHoldReturnsTheMachinesErrorAndMakesNothing(t *testing.T) {
 	want := errors.New("no slot for an hour")
 	m := &noSlotMachine{err: want}
-	s := system.New(m, system.Spec{Kind: system.Work, Name: "que-pasa-work", Checkout: "/nonexistent"})
+	s := system.New(m, system.Spec{Kind: system.Check, Name: "que-pasa-work", Checkout: "/nonexistent"})
 	err := s.Hold()
 	if !errors.Is(err, want) {
 		t.Errorf("Hold: expected the machine's error, got %v", err)
@@ -69,7 +69,7 @@ func TestHoldIsBoundedByItsLimit(t *testing.T) {
 	// limit.Hold is one hour, so a scale of 3600 makes it one second.
 	t.Setenv("CRATE_LIMIT_SCALE", strconv.Itoa(3600))
 	m := &lateMachine{delay: 2 * time.Second}
-	s := system.New(m, system.Spec{Kind: system.Work, Name: "que-pasa-work", Checkout: "/nonexistent"})
+	s := system.New(m, system.Spec{Kind: system.Check, Name: "que-pasa-work", Checkout: "/nonexistent"})
 
 	start := time.Now()
 	err := s.Hold()

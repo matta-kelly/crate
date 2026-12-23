@@ -73,7 +73,7 @@ func TestTheGatesCaseThroughTheAPI(t *testing.T) {
 func TestUpPastItsLimitLeavesOnlyTheKeptVolumes(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, worldOpts{
-		Kind:     system.Work,
+		Kind:     system.Check,
 		Services: true,
 		Setup:    "sleep 60",
 		Keep:     nil,
@@ -198,7 +198,7 @@ func TestAFailedAskFailsUpAndLeavesNothing(t *testing.T) {
 		{"a volume", "volume create", "volume create"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			w := newWorld(t, worldOpts{Kind: system.Work, Services: true, Setup: "true"})
+			w := newWorld(t, worldOpts{Kind: system.Check, Services: true, Setup: "true"})
 			podmanWrapper(t, row.call, false)
 			if err := w.sys.Hold(); err != nil {
 				t.Fatalf("Hold: %v", err)
@@ -334,7 +334,7 @@ func TestTheSmokeOfANewImageIsSetupWithNoNetwork(t *testing.T) {
 
 // A down whose podman call fails exits with an error that names what is left; a second down finishes it.
 func TestADownThatFailsNamesWhatIsLeftAndASecondFinishes(t *testing.T) {
-	w := newWorld(t, worldOpts{Kind: system.Work, Services: true})
+	w := newWorld(t, worldOpts{Kind: system.Check, Services: true})
 	w.up()
 	podmanWrapper(t, "network rm", true)
 

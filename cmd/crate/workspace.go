@@ -1,30 +1,32 @@
 package main
 
 import (
+	"cmp"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/machine"
-	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/router"
 	"github.com/matta-kelly/crate/internal/system"
 )
 
-// workspace is one checkout's running copy of its repo: its folder, its repo's name, and its own.
+// workspace is one checkout's running copy of its repo: its folder, its repo's name, its own, and its change.
 type workspace struct {
 	root string
 	repo string
 	name string
+	home change.Home
 }
 
-// openWorkspace reads the checkout that holds the caller's folder and settles its name.
+// openWorkspace reads the checkout that holds the caller's folder and settles its name: the one its first up kept, so a
+// folder that moves keeps its workspace, else the one its folder gives.
 func openWorkspace() (*workspace, error) {
 	root, err := devimage.Toplevel(".")
 	if err != nil {
@@ -46,11 +48,15 @@ func openWorkspace() (*workspace, error) {
 			return nil, err
 		}
 	}
-	name := system.Name(declared, filepath.Base(root))
+	home, err := change.Open(root)
+	if err != nil {
+		return nil, err
+	}
+	name := cmp.Or(home.Name, system.Name(declared, filepath.Base(root)))
 	if err := system.CheckName(name); err != nil {
 		return nil, err
 	}
-	return &workspace{root: root, repo: declared, name: name}, nil
+	return &workspace{root: root, repo: declared, name: name, home: home}, nil
 }
 
 // head is the commit the checkout is at; "" when it has none.
@@ -62,14 +68,9 @@ func (w *workspace) head() string {
 	return strings.TrimSpace(string(out))
 }
 
-// system is this workspace as a system of one kind, on the default machine, its steps on rec (nil for none), and pass
-// the names its dev server takes from crate's own env (up -e). A person's workspace gets the machine's router for its
-// app's routes.
-func (w *workspace) system(kind string, out io.Writer, rec *record.Run, pass []string) *system.System {
-	spec := system.Spec{Kind: kind, Name: w.name, Checkout: w.root, Out: out, Record: rec, Pass: pass, Mounts: gitMounts(w.root)}
-	if kind == system.Work {
-		spec.Router = router.New(machine.Default())
-	}
+// system is this workspace as a system on the default machine, of the spec's kind and with what else the verb gives it.
+func (w *workspace) system(spec system.Spec) *system.System {
+	spec.Name, spec.Checkout, spec.Mounts, spec.Router = w.name, w.root, gitMounts(w.root), router.New(machine.Default())
 	return system.New(machine.Default(), spec)
 }
 

@@ -3,6 +3,7 @@ package system_test
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -22,14 +23,14 @@ func TestNothingIsRemovedWithoutAProof(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("XDG_STATE_HOME", dir)
-	held, err := change.Hold(context.Background(), "aaaaaaaaaaaaaaaa", true)
+	held, err := change.Hold(context.Background(), "aaaaaaaaaaaaaaaa", "opcnone", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Release()
 	routes := router.New(machine.Default())
 	for name, proof := range map[string]change.Ended{"the zero proof": {}, "one of another change": change.Asked("bbbbbbbbbbbbbbbb")} {
-		if err := system.Remove(context.Background(), held, proof, []string{"volume data"}, routes); err == nil {
+		if err := system.Remove(context.Background(), held, proof, routes, io.Discard); err == nil {
 			t.Errorf("%s: the removal passed", name)
 		}
 	}
@@ -37,7 +38,7 @@ func TestNothingIsRemovedWithoutAProof(t *testing.T) {
 		t.Errorf("podman was called:\n%s", asked)
 	}
 	// and the right one does ask it, so the check above can fail
-	if err := system.Remove(context.Background(), held, change.Asked(held.ID), nil, routes); err != nil {
+	if err := system.Remove(context.Background(), held, change.Asked(held.ID), routes, io.Discard); err != nil {
 		t.Error(err)
 	}
 	if _, err := os.Stat(calls); err != nil {
@@ -72,12 +73,12 @@ esac
 			t.Setenv("CRATE_SLICE", "opcnone")
 			t.Setenv("WORKSPACE_ROUTER", "opcnone-router")
 			t.Setenv("WORKSPACE_ROUTER_STATE", dir)
-			held, err := change.Hold(context.Background(), "aaaaaaaaaaaaaaaa", true)
+			held, err := change.Hold(context.Background(), "aaaaaaaaaaaaaaaa", "opcnone", true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer held.Release()
-			_ = system.Remove(context.Background(), held, change.Asked(held.ID), nil, noRouter{})
+			_ = system.Remove(context.Background(), held, change.Asked(held.ID), noRouter{}, io.Discard)
 			if _, err := os.Stat(filepath.Join(files, "opcnone")); os.IsNotExist(err) != c.goes {
 				t.Errorf("expected the file to go %v, got %v", c.goes, err)
 			}

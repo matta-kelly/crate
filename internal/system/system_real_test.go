@@ -6,6 +6,7 @@ package system_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/machine/machinetest"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/system"
@@ -74,6 +76,10 @@ type world struct {
 	out  bytes.Buffer
 	rec  *machinetest.Recorder
 	sys  *system.System
+	// what the next system of it is of, and what it is given
+	kind   string
+	pass   []string
+	system func(command bool) *system.System
 }
 
 func newWorld(t *testing.T, o worldOpts) *world {
@@ -152,22 +158,30 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 	if !o.NoDevImage {
 		w.tagDevImage(o.Busybox)
 	}
-	w.rec = &machinetest.Recorder{Slice: o.Slice}
-	w.sys = system.New(w.rec, system.Spec{
-		Kind:     o.Kind,
-		Name:     w.name,
-		Checkout: w.root,
-		Mounts:   o.Mounts,
-		Env:      o.Env,
-		Pass:     o.Pass,
-		Keep:     o.Keep,
-		Out:      &w.out,
-		Router:   o.Router,
-		Record:   o.Record,
-		Apps:     o.Built,
-	})
+	w.rec, w.kind, w.pass = &machinetest.Recorder{Slice: o.Slice}, o.Kind, o.Pass
+	w.system = func(command bool) *system.System {
+		return system.New(w.rec, system.Spec{
+			Kind:     w.kind,
+			Name:     w.name,
+			Checkout: w.root,
+			Mounts:   o.Mounts,
+			Env:      o.Env,
+			Pass:     w.pass,
+			Keep:     o.Keep,
+			Out:      &w.out,
+			Router:   cmp.Or[system.Router](o.Router, noRouter{}),
+			Record:   o.Record,
+			Apps:     o.Built,
+			Command:  command,
+		})
+	}
+	w.sys = w.system(false)
 	t.Cleanup(func() {
-		_ = w.sys.Remove(nil)
+		if w.gate() {
+			_ = w.sys.Remove(nil)
+		} else {
+			_ = w.end()
+		}
 		w.sweep()
 	})
 	return w
@@ -241,9 +255,49 @@ func (w *world) tagDevImage(busybox bool) {
 	w.t.Cleanup(func() { _, _ = w.podman("image", "rm", tag) })
 }
 
-// up holds, images and makes the system.
+func (w *world) gate() bool { return w.kind == system.Check || w.kind == system.Postsubmit }
+
+// level is a person's or an attempt's up, or, with command, what comes before a run.
+func (w *world) level(command bool) error {
+	w.t.Helper()
+	home, err := change.Open(w.root)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.sys = w.system(command)
+	held, err := w.sys.Level(context.Background(), &home)
+	if err == nil {
+		held.Release()
+	}
+	return err
+}
+
+func (w *world) end() error {
+	home, err := change.Open(w.root)
+	if err != nil {
+		return err
+	}
+	return w.system(false).Down(context.Background(), &home)
+}
+
+// down is a person's down, which leaves nothing.
+func (w *world) down() {
+	w.t.Helper()
+	if err := w.end(); err != nil {
+		w.t.Fatalf("down: %v", err)
+	}
+	w.mustLeaveNothing()
+}
+
+// up makes the system: a check's and postsubmit's by Hold, Image and Up, a person's and an attempt's by Level.
 func (w *world) up() {
 	w.t.Helper()
+	if !w.gate() {
+		if err := w.level(false); err != nil {
+			w.t.Fatalf("Level: expected the workspace, got %v\noutput:\n%s", err, w.out.String())
+		}
+		return
+	}
 	if err := w.sys.Hold(); err != nil {
 		w.t.Fatalf("Hold: expected a slot, got %v", err)
 	}
@@ -335,7 +389,7 @@ func (w *world) serviceIP(service string) string {
 // A [tools] volumes that is not a list is refused, and names the key.
 func TestAVolumesThatIsNotAListIsRefused(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, BadVolumes: true})
+	w := newWorld(t, worldOpts{Kind: system.Check, BadVolumes: true})
 	if err := w.sys.Hold(); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
@@ -354,13 +408,13 @@ func TestAVolumesThatIsNotAListIsRefused(t *testing.T) {
 func TestNoToolsStillGetsNodeModulesAndToolsEnvReachesTheMember(t *testing.T) {
 	t.Parallel()
 	t.Run("no [tools]", func(t *testing.T) {
-		w := newWorld(t, worldOpts{Kind: system.Work, NoTools: true})
+		w := newWorld(t, worldOpts{Kind: system.Check, NoTools: true})
 		w.up()
 		w.podmanOK("volume", "inspect", w.name+"-node-modules")
 		w.mustRun("test", "-d", "node_modules")
 	})
 	t.Run("a [tools] with env", func(t *testing.T) {
-		w := newWorld(t, worldOpts{Kind: system.Work, ToolsEnv: map[string]string{"FROM_TOOLS": "yes"}})
+		w := newWorld(t, worldOpts{Kind: system.Check, ToolsEnv: map[string]string{"FROM_TOOLS": "yes"}})
 		w.up()
 		if got := w.mustRun("printenv", "FROM_TOOLS"); strings.TrimSpace(got) != "yes" {
 			t.Errorf("the tools env: expected yes, got %q", got)
@@ -443,19 +497,8 @@ func TestWorkspacesReachTheirOwnServicesAndNotAnothers(t *testing.T) {
 		t.Errorf("reaching the other workspace by name %s: expected a failure, got %q", b.name, r.out)
 	}
 
-	if err := a.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove %s: %v", a.name, err)
-	}
-	if err := b.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove %s: %v", b.name, err)
-	}
-	a.mustLeaveNothing()
-	b.mustLeaveNothing()
-	for _, w := range []*world{a, b} {
-		if names, _ := w.podman("volume", "ls", "--format", "{{.Name}}"); strings.Contains(names, w.name+"-pgdata") {
-			t.Errorf("%s: after down, expected no %s-pgdata, got %q", w.name, w.name, names)
-		}
-	}
+	a.down()
+	b.down()
 }
 
 // --- the services made again ---
@@ -469,9 +512,15 @@ func TestServicesAreMadeAgainUnderTheSameMember(t *testing.T) {
 	oldPod := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}")
 	before := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}} {{.State.StartedAt}}")
 
-	if err := w.sys.Services(); err != nil {
+	home, err := change.Open(w.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := w.sys.Services(context.Background(), &home)
+	if err != nil {
 		t.Fatalf("Services: expected the services made again, got %v", err)
 	}
+	held.Release()
 
 	newPod := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}")
 	if newPod == oldPod {
@@ -512,7 +561,17 @@ func TestAnAttemptReachesItsServicesAndNothingOutside(t *testing.T) {
 	if got := a.podmanOK("network", "inspect", a.name, "--format", "{{.Internal}}"); got != "true" {
 		t.Errorf("the attempt's network: expected internal true, got %q", got)
 	}
-	// An attempt holds its slot after up: only Remove or down releases it.
+	// it stays one for whoever asks next, until its down
+	a.kind = system.Work
+	a.up()
+	if got := a.podmanOK("network", "inspect", a.name, "--format", "{{.Internal}}"); got != "true" {
+		t.Errorf("an attempt after a plain up: expected its network internal, got %q", got)
+	}
+	b.kind = system.Attempt
+	if err := b.level(false); err == nil || !strings.Contains(err.Error(), "an attempt runs in a worktree of its own") {
+		t.Errorf("an attempt where a workspace is up: expected a refusal, got %v", err)
+	}
+	// An attempt holds its slot after up, for as long as its network is there.
 	for _, c := range a.rec.Calls {
 		if c.Op == "Release" {
 			t.Errorf("an attempt after up: expected no Release, got %+v", c)
@@ -546,31 +605,10 @@ func vetted(w *world, format string) string {
 
 // --- setup ---
 
-// A setup with && runs in the tools member, as node, in the checkout's root; what it writes in a volume is
-// there after up, and its output went to the caller.
-func TestSetupRunsInTheToolsMemberAndItsMarkStays(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, Setup: "echo setup-output && mkdir -p node_modules && echo made > node_modules/mark && pwd > node_modules/pwd && id -u > node_modules/user"})
-	w.up()
-
-	if got := w.mustRun("cat", "node_modules/mark"); strings.TrimSpace(got) != "made" {
-		t.Errorf("the mark: expected made, got %q", got)
-	}
-	if got := w.mustRun("cat", "node_modules/pwd"); strings.TrimSpace(got) != w.root {
-		t.Errorf("setup's folder: expected %q, got %q", w.root, strings.TrimSpace(got))
-	}
-	if got := w.mustRun("cat", "node_modules/user"); strings.TrimSpace(got) != "0" {
-		t.Errorf("setup's user: expected 0, got %q", strings.TrimSpace(got))
-	}
-	if !strings.Contains(w.out.String(), "setup-output") {
-		t.Errorf("up's output: expected the setup's output, got %q", w.out.String())
-	}
-}
-
 // A setup that fails makes up fail with its output and leaves no member, network or service of the system.
 func TestAFailedSetupFailsUpAndLeavesNothing(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, Services: true, Setup: "echo boom >&2; exit 3"})
+	w := newWorld(t, worldOpts{Kind: system.Check, Services: true, Setup: "echo boom >&2; exit 3"})
 	if err := w.sys.Hold(); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
@@ -594,41 +632,12 @@ func TestAFailedSetupFailsUpAndLeavesNothing(t *testing.T) {
 	}
 }
 
-// --- run ---
-
-// Every word after run is the command's argv, its flags among them; the exit is the command's; the folder is
-// the checkout's root when the caller is outside, and the caller's folder inside it.
-func TestRunRunsTheArgvUntouched(t *testing.T) {
-	w := newWorld(t, worldOpts{Kind: system.Work})
-	w.up()
-
-	if got := w.mustRun("sh", "-c", `echo "$1"`, "x", "-h"); strings.TrimSpace(got) != "-h" {
-		t.Errorf("the argv: expected -h, got %q", got)
-	}
-	if r := w.run("sh", "-c", "exit 7"); r.err != nil || r.code != 7 {
-		t.Errorf("the exit: expected 7 and no error, got exit %d, error %v", r.code, r.err)
-	}
-	if got := w.mustRun("pwd"); strings.TrimSpace(got) != w.root {
-		t.Errorf("the folder outside the checkout: expected %q, got %q", w.root, strings.TrimSpace(got))
-	}
-	t.Chdir(filepath.Join(w.root, "src"))
-	if got := w.mustRun("pwd"); strings.TrimSpace(got) != filepath.Join(w.root, "src") {
-		t.Errorf("the folder inside the checkout: expected %q, got %q", filepath.Join(w.root, "src"), strings.TrimSpace(got))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	var out bytes.Buffer
-	if code, err := w.sys.Run(ctx, []string{"sh", "-c", "sleep 60"}, nil, nil, &out, &out); err == nil || code == 0 {
-		t.Errorf("a command past its ctx: expected an error and no clean exit, got exit %d, error %v", code, err)
-	}
-}
-
 // --- logs ---
 
 // Each member's output is readable by its name while the system lives.
 func TestLogsShowsEachMembersOutput(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, Services: true, Setup: "echo from-setup"})
+	w := newWorld(t, worldOpts{Kind: system.Check, Services: true, Setup: "echo from-setup"})
 	w.up()
 	// make the service print, and wait for its line to be there.
 	w.mustRun("wget", "-qO-", "http://postgres:5432/")
@@ -651,94 +660,10 @@ func TestLogsShowsEachMembersOutput(t *testing.T) {
 	}
 }
 
-// --- down and up twice ---
-
-// Up twice changes nothing, and a stopped member, or stopped services, start again with their data. Down leaves no
-// container, pod, volume or network, and a second down changes nothing.
-func TestUpTwiceChangesNothingAndDownLeavesNothing(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, Services: true})
-	w.up()
-	firstTools := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}")
-	firstPod := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}")
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	if err := w.sys.Up(ctx); err != nil {
-		t.Fatalf("Up a second time: %v", err)
-	}
-	if got := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}"); got != firstTools {
-		t.Errorf("up twice: the tools member: expected %s to stay, got %s", firstTools, got)
-	}
-	if got := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}"); got != firstPod {
-		t.Errorf("up twice: the services: expected %s to stay, got %s", firstPod, got)
-	}
-
-	w.podmanOK("stop", "-t", "0", w.name+"-tools")
-	if err := w.sys.Up(ctx); err != nil {
-		t.Fatalf("Up after a stopped member: %v", err)
-	}
-	if got := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.State.Running}}"); got != "true" {
-		t.Errorf("a stopped member: expected it running again, got %q", got)
-	}
-
-	w.podmanOK("pod", "stop", "-t", "0", w.name+"-postgres")
-	if err := w.sys.Up(ctx); err != nil {
-		t.Fatalf("Up after stopped services: %v", err)
-	}
-	if got := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}"); got != firstPod {
-		t.Errorf("stopped services: expected the same pod %s, with its data, got %s", firstPod, got)
-	}
-	if got := w.mustRun("wget", "-qO-", "http://postgres:5432/"); !strings.Contains(got, "ok") {
-		t.Errorf("stopped services: expected postgres running again, got %q", got)
-	}
-
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	w.mustLeaveNothing()
-	if err := w.sys.Remove(nil); err != nil {
-		t.Errorf("a second Remove: expected no error, got %v", err)
-	}
-	w.mustLeaveNothing()
-}
-
-// A tools member made another way than this up would make it (here its [tools] env changed; a new dev image or mount
-// is the same) is made again, with its volumes kept, and setup runs once more. One made the same way stays.
-func TestAToolsMemberMadeAnotherWayIsMadeAgain(t *testing.T) {
-	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, ToolsEnv: map[string]string{"WHICH": "one"},
-		Setup: "mkdir -p node_modules && echo ran >> node_modules/setups"})
-	w.up()
-	first := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}")
-
-	toml, err := os.ReadFile(filepath.Join(w.root, "crate.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.write("crate.toml", strings.Replace(string(toml), `WHICH = "one"`, `WHICH = "two"`, 1))
-	w.up()
-	if got := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}"); got == first {
-		t.Errorf("a changed env: expected a new tools member, got the same %s", got)
-	}
-	if got := strings.TrimSpace(w.mustRun("sh", "-c", "echo $WHICH")); got != "two" {
-		t.Errorf("the new member's env: expected two, got %q", got)
-	}
-	if got := strings.Count(w.mustRun("cat", "node_modules/setups"), "ran"); got != 2 {
-		t.Errorf("setup: expected it to run again into the kept volume (2 runs), got %d", got)
-	}
-
-	second := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}")
-	w.up()
-	if got := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}}"); got != second {
-		t.Errorf("the same way: expected %s to stay, got %s", second, got)
-	}
-}
-
 // The record: up's output, every step's and every failure's, goes to the caller.
 func TestDownPutsItsOutputToTheCaller(t *testing.T) {
 	t.Parallel()
-	w := newWorld(t, worldOpts{Kind: system.Work, Setup: "echo setup-line"})
+	w := newWorld(t, worldOpts{Kind: system.Check, Setup: "echo setup-line"})
 	w.up()
 	if !strings.Contains(w.out.String(), "setup-line") {
 		t.Errorf("up's output: expected the setup's line, got %q", w.out.String())

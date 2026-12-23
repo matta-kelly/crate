@@ -27,12 +27,14 @@ func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekWithNoFolder(t *testing.T)
 		{"quiet for weeks, and stopped", change.Facts{Folder: "/w/a", Last: ago(9 * week)}, change.Nothing, never},
 		{"the last use not read", change.Facts{Folder: "/w/a", Running: true}, change.Nothing, never},
 		{"no folder, first seen", change.Facts{Gone: true, Running: true}, change.Stop, now},
-		{"no folder, just short of a week", change.Facts{Gone: true, Absent: ago(week - 1)}, change.Nothing, ago(week - 1)},
-		{"no folder, and started again", change.Facts{Gone: true, Absent: ago(hour), Running: true}, change.Stop, ago(hour)},
-		{"no folder for a week", change.Facts{Gone: true, Absent: ago(week)}, change.Remove, ago(week)},
-		{"no folder for a week, and it runs", change.Facts{Gone: true, Absent: ago(week), Running: true}, change.Remove, ago(week)},
+		{"no folder, just short of a week", change.Facts{Gone: true, Absent: ago(week - 1), Looked: ago(hour)}, change.Nothing, ago(week - 1)},
+		{"no folder, and started again", change.Facts{Gone: true, Absent: ago(hour), Looked: ago(hour), Running: true}, change.Stop, ago(hour)},
+		{"no folder for a week", change.Facts{Gone: true, Absent: ago(week), Looked: ago(hour)}, change.Remove, ago(week)},
+		{"no folder for a week, and it runs", change.Facts{Gone: true, Absent: ago(week), Looked: ago(hour), Running: true}, change.Remove, ago(week)},
+		{"no folder for a week, of two looks", change.Facts{Gone: true, Absent: ago(week), Looked: ago(day + 1)}, change.Nothing, now},
+		{"no folder for a week, and a look from after now", change.Facts{Gone: true, Absent: ago(week), Looked: ago(-hour)}, change.Nothing, now},
 		{"its folder is back after a week", change.Facts{Folder: "/w/a", Last: ago(hour), Absent: ago(week), Running: true}, change.Nothing, never},
-		{"the disk not read, after a week", change.Facts{Absent: ago(week), Running: true}, change.Nothing, never},
+		{"the disk not read, after a week", change.Facts{Absent: ago(week), Looked: ago(hour), Running: true}, change.Nothing, ago(week)},
 		{"nothing read", change.Facts{}, change.Nothing, never},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -48,7 +50,7 @@ func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekWithNoFolder(t *testing.T)
 			}
 		})
 	}
-	if a := change.Decide(change.Facts{Gone: true, Absent: ago(week), Running: true}, now); a.Do != change.Nothing {
+	if a := change.Decide(change.Facts{Gone: true, Absent: ago(week), Looked: ago(hour), Running: true}, now); a.Do != change.Nothing {
 		t.Errorf("what has no id: expected nothing, got %s", a.Do)
 	}
 }
@@ -57,7 +59,12 @@ func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekWithNoFolder(t *testing.T)
 func TestAProofIsForTheChangeHeldAlone(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	const id, other = change.ID("aaaaaaaaaaaaaaaa"), change.ID("bbbbbbbbbbbbbbbb")
-	alone, shared := hold(t, id, true), hold(t, other, false)
+	alone := hold(t, id, true)
+	shared, err := change.Hold(context.Background(), other, "another", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.Release()
 	for name, c := range map[string]struct {
 		proof change.Ended
 		held  *change.Held
@@ -85,7 +92,7 @@ func TestAProofIsForTheChangeHeldAlone(t *testing.T) {
 
 func hold(t *testing.T, id change.ID, alone bool) *change.Held {
 	t.Helper()
-	held, err := change.Hold(context.Background(), id, alone)
+	held, err := change.Hold(context.Background(), id, "name", alone)
 	if err != nil {
 		t.Fatal(err)
 	}

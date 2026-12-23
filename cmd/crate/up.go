@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/system"
 )
@@ -46,24 +45,12 @@ func up(args []string) error {
 		kind = system.Attempt
 	}
 	rec := record.Start(record.Person(), os.Stderr, record.Line{Layer: kind, Repo: w.repo, System: w.name, Commit: w.head()})
-	err = upRecorded(w.system(kind, os.Stderr, rec, pass))
+	held, err := w.system(system.Spec{Kind: kind, Out: os.Stderr, Record: rec, Pass: pass}).Level(context.Background(), &w.home)
 	if err != nil {
 		rec.End(record.VerdictOf(err), record.Detail{Reason: err.Error()})
-	} else {
-		rec.End(record.Pass, record.Detail{})
-	}
-	return err
-}
-
-func upRecorded(s *system.System) error {
-	if err := s.Hold(); err != nil {
 		return err
 	}
-	if err := s.Image(context.Background()); err != nil {
-		_ = s.Remove(nil)
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
-	defer cancel()
-	return s.Up(ctx)
+	held.Release()
+	rec.End(record.Pass, record.Detail{})
+	return nil
 }
