@@ -4,11 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
@@ -83,8 +80,7 @@ func (r *Repo) imagesWork() (main string, todo []declaration.Image, tags []strin
 		return "", nil, nil, nil
 	}
 	decl := r.declarationAt(main)
-	data, _ := os.ReadFile(r.state("images", "published"))
-	published := strings.Fields(string(data))
+	published := r.stateLines("images", "published")
 	for _, img := range decl.Images {
 		tag, err := devimage.BuildNumber(r.Bare, main, img.Inputs)
 		if err != nil {
@@ -97,50 +93,27 @@ func (r *Repo) imagesWork() (main string, todo []declaration.Image, tags []strin
 	return main, todo, tags, nil
 }
 
-// StartImages starts crate images <bare> when the green main has an image to publish and no run holds the lock. Its
-// output goes to images/run.log.
+// StartImages starts crate images <bare> when the green main has an image to publish.
 func (r *Repo) StartImages() error {
 	_, todo, _, err := r.imagesWork()
-	if err != nil || len(todo) == 0 {
-		return err
-	}
-	if err := os.MkdirAll(r.state("images"), 0o755); err != nil {
-		return err
-	}
-	unlock, free, err := r.tryLock("images/images.lock")
-	if err != nil || !free {
-		return err
-	}
-	unlock()
-	return r.detach("images/run.log", "images", r.Bare)
+	return r.startJob("images", len(todo) > 0, err)
 }
 
-// Images publishes the green main's images until none is left, reading the green main again after each run, so a
-// main that went green meanwhile is published too. A failure ends the run, recorded; the next start tries again.
+// Images publishes the green main's images until none is left.
 func (r *Repo) Images(out io.Writer) error {
-	if err := os.MkdirAll(r.state("images"), 0o755); err != nil {
-		return err
-	}
-	unlock, err := r.lock("images/images.lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	for {
+	return r.runJob("images", func(context.Context) (bool, error) {
 		main, todo, tags, err := r.imagesWork()
 		if err != nil {
 			fmt.Fprintf(out, "crate: the images to publish: %v\n", err)
-			return ErrRefused
-		}
-		if len(todo) == 0 {
-			return nil
+			return false, ErrRefused
 		}
 		for i, img := range todo {
 			if err := r.publishDeclared(main, img, tags[i], out); err != nil {
-				return err
+				return false, err
 			}
 		}
-	}
+		return len(todo) > 0, nil
+	})
 }
 
 // publishDeclared pushes main's build of img as <publish>:<tag>, and moves its point tag to it.
@@ -187,17 +160,9 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 		return fail(step, err)
 	}
 	// the image carries the commit it is published from and its tag, as the apps' images carry theirs (ship.ImageFlags)
-	created, err := r.git("log", "-1", "--format=%cI", main)
+	source, when, err := r.origin(main)
 	if err != nil {
 		return fail(step, err)
-	}
-	when, err := time.Parse(time.RFC3339, created)
-	if err != nil {
-		return fail(step, err)
-	}
-	source := ""
-	if url, err := r.git("remote", "get-url", "github"); err == nil {
-		source = ship.Source(url)
 	}
 	stamped := kept + "-stamped"
 	defer devimage.RemoveImage(stamped)

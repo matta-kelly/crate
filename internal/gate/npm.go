@@ -135,8 +135,7 @@ func (r *Repo) npmWork() []npmJob {
 	if decl.Ship != ShipNpm {
 		return nil
 	}
-	data, _ := os.ReadFile(r.state("npm", "released"))
-	released := strings.Fields(string(data))
+	released := r.stateLines("npm", "released")
 	var todo []npmJob
 	for _, pkg := range decl.PackageList() {
 		if tag, commit := r.newestTag(main, pkg); tag != "" && !slices.Contains(released, tag) {
@@ -146,45 +145,20 @@ func (r *Repo) npmWork() []npmJob {
 	return todo
 }
 
-// StartNpm starts crate npm <bare> when the green main has a version to attach and no run holds the lock. Its output
-// goes to npm/run.log.
-func (r *Repo) StartNpm() error {
-	if len(r.npmWork()) == 0 {
-		return nil
-	}
-	if err := os.MkdirAll(r.state("npm"), 0o755); err != nil {
-		return err
-	}
-	unlock, free, err := r.tryLock("npm/npm.lock")
-	if err != nil || !free {
-		return err
-	}
-	unlock()
-	return r.detach("npm/run.log", "npm", r.Bare)
-}
+// StartNpm starts crate npm <bare> when the green main has a version to attach.
+func (r *Repo) StartNpm() error { return r.startJob("npm", len(r.npmWork()) > 0, nil) }
 
-// Npm attaches each version of the green main not handled yet to its GitHub release, until none is left, reading the
-// green main again after each run. A failure ends the run, recorded; the next start tries again.
+// Npm attaches each version of the green main not handled yet to its GitHub release, until none is left.
 func (r *Repo) Npm(out io.Writer) error {
-	if err := os.MkdirAll(r.state("npm"), 0o755); err != nil {
-		return err
-	}
-	unlock, err := r.lock("npm/npm.lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	for {
+	return r.runJob("npm", func(context.Context) (bool, error) {
 		todo := r.npmWork()
-		if len(todo) == 0 {
-			return nil
-		}
 		for _, job := range todo {
 			if err := r.attach(job, out); err != nil {
-				return err
+				return false, err
 			}
 		}
-	}
+		return len(todo) > 0, nil
+	})
 }
 
 // errNotOnGitHub: the tag's copy to GitHub has not happened yet; the next green main copies it, and starts the attach.

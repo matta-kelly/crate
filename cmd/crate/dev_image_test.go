@@ -323,6 +323,35 @@ func TestUsageExits2(t *testing.T) {
 	}
 }
 
+// The verbs that do one job of a bare repo take that repo and nothing else. A job with no work passes and says nothing;
+// one that cannot run exits 1.
+func TestTheVerbsOfABareRepoTakeItAndSayWhetherTheyRan(t *testing.T) {
+	// postsubmit has work on any main, and an empty repo has none to run it on, so its case of no work is not here
+	for _, name := range []string{"postsubmit", "ship", "cache", "images", "artifacts", "npm"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFx(t, "que-pasa")
+			bare := filepath.Join(f.dir, "bare.git")
+			f.git(f.dir, "init", "-q", "--bare", bare)
+			for _, args := range [][]string{{name}, {name, bare, "more"}} {
+				if r := f.run(f.dir, nil, args...); r.code != 2 || r.err != "crate: usage: crate "+name+" <bare repo>\n" || r.out != "" {
+					t.Errorf("%v: expected exit 2 and the usage, got %s", args, r)
+				}
+			}
+			if r := f.run(f.dir, nil, name, f.dir); r.code != 1 || !hasReasonLine(r.err) {
+				t.Errorf("a folder that is no bare repo: expected exit 1 and a reason, got %s", r)
+			}
+			if r := f.run(f.dir, nil, name, bare); name != "postsubmit" && (r.code != 0 || r.out != "" || r.err != "") {
+				t.Errorf("no work: expected exit 0 and nothing said, got %s", r)
+			}
+			must(t, os.RemoveAll(filepath.Join(bare, "crate")))
+			must(t, os.WriteFile(filepath.Join(bare, "crate"), nil, 0o644)) // no state folder can be made
+			if r := f.run(f.dir, nil, name, bare); r.code != 1 || r.out != "" || r.err != "" {
+				t.Errorf("a job that cannot run: expected exit 1 and nothing said, got %s", r)
+			}
+		})
+	}
+}
+
 func TestHelpPrintsTheUsageAndExits0(t *testing.T) {
 	// A verb that takes a path once took -h or --help for one, and made a folder of that name.
 	f := newFx(t, "que-pasa")

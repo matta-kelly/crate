@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
@@ -132,8 +131,7 @@ func (r *Repo) artifactsWork() []artifactJob {
 	if main == "" {
 		return nil
 	}
-	data, _ := os.ReadFile(r.state("artifacts", "published"))
-	published := strings.Fields(string(data))
+	published := r.stateLines("artifacts", "published")
 	var todo []artifactJob
 	for _, a := range r.declarationAt(main).Artifacts {
 		tag, commit, version := r.artifactVersion(main, a)
@@ -144,45 +142,22 @@ func (r *Repo) artifactsWork() []artifactJob {
 	return todo
 }
 
-// StartArtifacts starts crate artifacts <bare> when the green main has an artifact to publish and no run holds the
-// lock. Its output goes to artifacts/run.log.
+// StartArtifacts starts crate artifacts <bare> when the green main has an artifact to publish.
 func (r *Repo) StartArtifacts() error {
-	if len(r.artifactsWork()) == 0 {
-		return nil
-	}
-	if err := os.MkdirAll(r.state("artifacts"), 0o755); err != nil {
-		return err
-	}
-	unlock, free, err := r.tryLock("artifacts/artifacts.lock")
-	if err != nil || !free {
-		return err
-	}
-	unlock()
-	return r.detach("artifacts/run.log", "artifacts", r.Bare)
+	return r.startJob("artifacts", len(r.artifactsWork()) > 0, nil)
 }
 
-// Artifacts publishes the green main's artifacts until none is left, reading the green main again after each run. A
-// failure ends the run, recorded; the next start tries again.
+// Artifacts publishes the green main's artifacts until none is left.
 func (r *Repo) Artifacts(out io.Writer) error {
-	if err := os.MkdirAll(r.state("artifacts"), 0o755); err != nil {
-		return err
-	}
-	unlock, err := r.lock("artifacts/artifacts.lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	for {
+	return r.runJob("artifacts", func(context.Context) (bool, error) {
 		todo := r.artifactsWork()
-		if len(todo) == 0 {
-			return nil
-		}
 		for _, job := range todo {
 			if err := r.publishArtifact(job, out); err != nil {
-				return err
+				return false, err
 			}
 		}
-	}
+		return len(todo) > 0, nil
+	})
 }
 
 // publishArtifact pushes the build of job's version as <publish>:<version>, and prints and records the pin line a
@@ -216,17 +191,9 @@ func (r *Repo) publishArtifact(job artifactJob, out io.Writer) error {
 	if err := ship.Login(authfile); err != nil {
 		return fail(step, err)
 	}
-	when, err := r.git("show", "-s", "--format=%cI", job.commit)
+	source, created, err := r.origin(job.commit)
 	if err != nil {
 		return fail(step, err)
-	}
-	created, err := time.Parse(time.RFC3339, when)
-	if err != nil {
-		return fail(step, err)
-	}
-	source := ""
-	if url, err := r.git("remote", "get-url", "github"); err == nil {
-		source = ship.Source(url)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Push())
 	defer cancel()
