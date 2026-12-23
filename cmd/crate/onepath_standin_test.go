@@ -4,7 +4,9 @@ package main_test
 // and the built crate. No real podman is near, so each rule was also seen to fail here with the rule taken out.
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,9 +23,9 @@ case $(readlink /proc/$$/cwd) in *"(deleted)") exit 1 ;; esac # as podman does
 if [ -s $S/fail ] && [[ "$*" == "$(head -1 $S/fail)"* ]]; then eval "$(tail -n +2 $S/fail)"; fi
 rows() { local all=("$S/$1"/*); [ -e "${all[0]}" ] || all=(/dev/null); echo "[$(cat "${all[@]}" | paste -sd,)]"; }
 put() { # kind name labels
-	local id=$1-$RANDOM$RANDOM
-	case $1 in volume) id=; esac
-	echo "{\"ID\":\"$id\",\"Name\":\"$2\",\"State\":\"running\",\"Status\":\"Running\",\"Labels\":{$3}}" >"$S/$1/$2"
+	local id=$1-$RANDOM$RANDOM state=running
+	case $1 in volume) id=;& network) state=; esac
+	echo "{\"ID\":\"$id\",\"Name\":\"$2\",\"State\":\"$state\",\"Status\":\"${state^}\",\"Labels\":{$3}}" >"$S/$1/$2"
 }
 labels() { for a; do case $a in --label=*) a=${a#*=}; echo "\"${a%%=*}\":\"${a#*=}\"" ;; esac; done | paste -sd,; }
 take() { # kind reference
@@ -492,6 +494,177 @@ func TestALandKeepsWhatCameWhileItWaited(t *testing.T) {
 	}
 }
 
+// text is what a file of this world holds, "" for none.
+func (w *one) text(path string) string {
+	text, _ := os.ReadFile(w.at(path))
+	return string(text)
+}
+
+// onServer has the server's main hold the folder's commit, landed on top of what main had, and says so when it is to.
+func (w *one) onServer(folder string, says bool) {
+	w.in(w.at(folder), "bash", "-ec", `git fetch -q server main; new=$(git rev-parse HEAD) as=$(git commit-tree -p FETCH_HEAD -m landed $(git merge-tree --write-tree FETCH_HEAD HEAD))
+git push -q server $as:main; ! `+fmt.Sprint(says)+` || git push -q -f server $as:refs/landed/$new`)
+}
+
+// A land takes the answer to its own commit, now: not the one of a landing that was reverted, and not none for one that landed.
+func TestALandTakesTheAnswerToItself(t *testing.T) {
+	t.Parallel()
+	begin := func(t *testing.T) (w *one, dir string) {
+		t.Parallel()
+		w = newStandIn(t, nil)
+		w.queue()
+		dir = w.worktree("land")
+		w.ok(dir, "up")
+		w.put("clone", "other.txt", "x") // so main is not where the change began
+		w.commit("clone", "other")
+		w.in(w.root, "git", "push", "-q", "server", "main")
+		w.put("land", "code.txt", "code-2\n")
+		w.commit("land", "two")
+		return w, dir
+	}
+	ended := func(w *one, said string) {
+		w.t.Helper()
+		if left := w.kept(); len(left) > 0 || w.crateFile("land", "crate.toml") != "" || strings.Contains(said, "did not land") {
+			w.t.Errorf("it landed, and leaves %q\n%s", left, said)
+		}
+	}
+	t.Run("one that landed, was reverted, and is refused", func(t *testing.T) {
+		w, dir := begin(t)
+		w.onServer("land", true)
+		w.in(w.root, "bash", "-ec", "git pull -q server main; git revert --no-edit HEAD >/dev/null; git push -q server main")
+		was := w.kept()
+		w.put(".", "reject", "")
+		w.refused("did not land", dir, "land")
+		if now := w.kept(); !slices.Equal(now, was) || w.text("land/code.txt") != "code-2\n" {
+			t.Errorf("expected it kept, got %q", now)
+		}
+		must(t, os.Remove(w.at("reject")))
+		ended(w, w.land(dir, func() {}))
+		if got := w.in(w.at("server.git"), "git", "show", "main:code.txt"); got != "code-2" {
+			t.Errorf("main has %q", got)
+		}
+	})
+	t.Run("one whose crate died after it landed", func(t *testing.T) {
+		w, dir := begin(t)
+		w.onServer("land", true)
+		ended(w, w.ok(dir, "land"))
+	})
+	t.Run("one that landed as it is, whose crate died", func(t *testing.T) {
+		w, dir := begin(t)
+		w.in(dir, "bash", "-ec", "git fetch -q server main; git rebase -q FETCH_HEAD; git push -q server HEAD:main HEAD:refs/landed/$(git rev-parse HEAD)")
+		fresh := w.at("fresh") // a new worktree at a commit that landed has landed nothing
+		w.in(dir, "git", "worktree", "add", "-q", "-b", "fresh", fresh)
+		w.refused("nothing that server/main lacks", fresh, "land")
+		ended(w, w.ok(dir, "land"))
+	})
+	t.Run("two at once", func(t *testing.T) {
+		w, dir := begin(t)
+		second := w.command(dir, "land")
+		var out strings.Builder
+		second.Stdout, second.Stderr = &out, &out
+		said := w.land(dir, func() {
+			must(t, second.Start())
+			time.Sleep(500 * time.Millisecond)
+		})
+		if err := second.Wait(); err != nil {
+			t.Errorf("the second: %v", err)
+		}
+		ended(w, said+out.String())
+		if !strings.Contains(out.String(), "waiting for its verdict") {
+			t.Errorf("the second waits, and says\n%s", out.String())
+		}
+	})
+	for name, lost := range map[string]string{
+		"a push that is lost":                    "exit 128",
+		"a push that is lost, and then a server": "touch " + "DOWN; (sleep 1; rm DOWN) & exit 128",
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, dir := begin(t)
+			git, _ := exec.LookPath("git")
+			down := w.at("down")
+			w.put("bin", "git", "#!/bin/bash\ncase \" $* \" in\n*' push '*) setsid "+git+" \"$@\" >/dev/null 2>&1 &\n\twhile [ ! -e "+w.at("waiting")+" ]; do sleep 0.02; done; "+
+				strings.ReplaceAll(lost, "DOWN", down)+" ;;\n*' ls-remote '*) [ ! -e "+down+" ] || exit 128 ;;\nesac\nexec "+git+" \"$@\"\n")
+			must(t, os.Chmod(w.at("bin/git"), 0o755))
+			w.path = w.at("bin") + ":" + w.base
+			ended(w, w.land(dir, func() { time.Sleep(300 * time.Millisecond) }))
+		})
+	}
+}
+
+// A landing writes over no file that git ignores: neither in the main clone, nor in a folder that is kept.
+func TestALandWritesOverNoIgnoredFile(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, map[string]string{".gitignore": "node_modules\n.env\nbuild\nlocal.conf\n"})
+	w.queue()
+	dir, other := w.worktree("land"), w.worktree("other")
+	w.put("land", "code.txt", "code-2\n")
+	w.commit("land", "two")
+	w.put("other", "local.conf", "all have it\n")
+	w.in(other, "git", "add", "-f", "local.conf")
+	w.commit("other", "tracks local.conf")
+	w.onServer("other", true)
+	for _, folder := range []string{"clone", "land"} {
+		w.put(folder, "local.conf", "mine\n")
+	}
+	w.put("land", "notes.txt", "so that it is kept\n")
+	head := w.in(w.root, "git", "rev-parse", "HEAD")
+	said := w.land(dir, func() {})
+	for _, folder := range []string{"clone", "land"} {
+		if got := w.text(folder + "/local.conf"); got != "mine\n" {
+			t.Errorf("%s: its ignored file holds %q", folder, got)
+		}
+	}
+	if strings.Count(said, "\tlocal.conf") != 2 || w.in(w.root, "git", "rev-parse", "HEAD") != head || w.in(dir, "git", "log", "-1", "--format=%s") != "two" {
+		t.Errorf("expected neither moved, and why, got\n%s", said)
+	}
+	must(t, os.Remove(w.at("clone/local.conf")))
+	must(t, os.Remove(w.at("land/local.conf")))
+	w.ok(dir, "land")
+	for _, folder := range []string{"clone", "land"} {
+		if got := w.text(folder + "/local.conf"); got != "all have it\n" {
+			t.Errorf("%s: with nothing in the way, it is not moved: %q", folder, got)
+		}
+	}
+	if w.crateFile("land", "notes.txt") == "" {
+		t.Error("the move took a new file")
+	}
+}
+
+// A land does nothing to a workspace it cannot see: a podman that does not answer.
+func TestALandKeepsWhatItCannotSee(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	w.queue()
+	dir := w.worktree("land")
+	w.ok(dir, "up")
+	was := w.kept()
+	w.put("land", "code.txt", "code-2\n")
+	w.commit("land", "two")
+	w.fail("pod ps", "exit 125")
+	said := w.land(dir, func() {})
+	w.fail("", "")
+	if now := w.kept(); !slices.Equal(now, was) || w.crateFile("land", "crate.toml") == "" || !strings.Contains(said, "kept: ") {
+		t.Errorf("expected it kept, got\n%q\n%s", now, said)
+	}
+	copied := w.at("copy") // the git directory of a copy is the first one's
+	w.in(w.dir, "cp", "-a", dir, copied)
+	w.refused("git has this worktree at "+dir, copied, "land")
+}
+
+// A path that crate cannot read back as it is, is no workspace: what it would do to it, it might do to another folder.
+func TestAFolderWhosePathDoesNotReadBackIsRefused(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	for _, name := range []string{"odd ", "odd\n"} {
+		dir := w.at(name)
+		w.in(w.root, "git", "worktree", "add", "-q", "--detach", dir)
+		w.refused("does not read back", dir, "up")
+	}
+	if made := w.kept(); len(made) > 0 {
+		t.Errorf("it made %q", made)
+	}
+}
+
 // An attempt is one until its down, and a second up of it changes nothing. One that is refused takes no turn from others.
 func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
 	t.Parallel()
@@ -506,7 +679,9 @@ func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
 	w.ok(dir, "up", "--attempt")
 	was := w.kept()
 	for _, verb := range []string{"up --attempt", "run true", "up"} {
-		w.ok(dir, strings.Fields(verb)...)
+		if said := w.crate(dir, strings.Fields(verb)...).err; strings.Contains(said, "is an attempt, with no way out") == strings.Contains(verb, "attempt") {
+			t.Errorf("%s in an attempt says %q", verb, said)
+		}
 		if now := w.kept(); !slices.Equal(now, was) {
 			t.Errorf("%s in an attempt: expected\n%q, got\n%q", verb, was, now)
 		}

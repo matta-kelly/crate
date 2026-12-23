@@ -698,15 +698,22 @@ func TestCase5AHalfMadeContainerIsNoHindrance(t *testing.T) {
 	}
 }
 
-// queue has the server land what enters its queue, as crate's does, once the file hold is gone. "waiting" is there meanwhile.
+// queue has the server land what enters its queue, as crate's does, once the file hold is gone: main moves and the entry goes,
+// and a while after that it says so. "waiting" is there until then. With the file reject, it lands nothing.
 func (w *one) queue() {
 	w.t.Helper()
 	w.in(w.root, "git", "push", "-q", "server", "main")
 	w.put("server.git/hooks", "post-receive", `#!/bin/sh
 while read old new ref; do
+	case $ref in refs/queue/*) ;; *) continue ;; esac
 	touch `+w.at("waiting")+`
 	while [ -e `+w.at("hold")+` ]; do sleep 0.02; done
-	git update-ref refs/heads/main $new && git update-ref refs/landed/$new $new && git update-ref -d $ref
+	if [ -e `+w.at("reject")+` ]; then echo "crate: not landed: its check failed"; git update-ref -d $ref; continue; fi
+	main=$(git rev-parse main) as=$new
+	git merge-base --is-ancestor $main $new ||
+		as=$(git -c user.name=t -c user.email=t@t commit-tree -p $main -m "$(git log -1 --format=%s $new)" $(git merge-tree --write-tree $main $new))
+	git update-ref refs/heads/main $as && git update-ref -d $ref && sleep 0.5 && git update-ref refs/landed/$new $as
+	echo "crate: landed"
 done
 `)
 	must(w.t, os.Chmod(w.at("server.git/hooks/post-receive"), 0o755))
@@ -721,12 +728,20 @@ func (w *one) land(dir string, while func()) string {
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	must(w.t, cmd.Start())
-	for end := time.Now().Add(time.Minute); w.crateFile("", "waiting") == "" && time.Now().Before(end); {
-		time.Sleep(20 * time.Millisecond)
+	stuck := time.AfterFunc(2*time.Minute, func() { _ = cmd.Process.Kill() })
+	defer stuck.Stop()
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	for w.crateFile("", "waiting") == "" {
+		select {
+		case err := <-ended:
+			w.t.Fatalf("crate land in %s sent nothing: %v\n%s", filepath.Base(dir), err, out.String())
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	while()
 	must(w.t, os.Remove(w.at("hold")))
-	if err := cmd.Wait(); err != nil {
+	if err := <-ended; err != nil {
 		w.t.Errorf("crate land in %s: %v\n%s", filepath.Base(dir), err, out.String())
 	}
 	return out.String()

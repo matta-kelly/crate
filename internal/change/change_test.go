@@ -72,7 +72,7 @@ func TestALandedFolderIsKeptForWhatOnlyItHolds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r := newRepo(t)
 			r.sh("w", row.do)
-			proof, err := change.Landed(r.at("w"), r.sent)
+			proof, err := change.Landed(r.at("w"), r.sent, r.sent)
 			if row.holds == "" && err != nil || row.holds != "" && (err == nil || !strings.Contains(err.Error(), row.holds)) {
 				t.Errorf("expected it kept for %q, got %v", row.holds, err)
 			}
@@ -85,15 +85,42 @@ func TestALandedFolderIsKeptForWhatOnlyItHolds(t *testing.T) {
 	t.Run("a main clone", func(t *testing.T) {
 		r := newRepo(t)
 		r.sh("clone", "git merge -q w")
-		if _, err := change.Landed(r.at("clone"), r.sent); err != change.MainClone {
+		if _, err := change.Landed(r.at("clone"), r.sent, r.sent); err != change.MainClone {
 			t.Errorf("expected it kept as a main clone, got %v", err)
 		}
 	})
 	t.Run("a server that does not say it landed", func(t *testing.T) {
 		r := newRepo(t)
 		r.sh("w", "git push -q server :refs/landed/"+r.sent)
-		if _, err := change.Landed(r.at("w"), r.sent); err == nil {
+		if _, err := change.Landed(r.at("w"), r.sent, r.sent); err == nil {
 			t.Error("expected it kept")
+		}
+	})
+	t.Run("a landing before this one", func(t *testing.T) {
+		r := newRepo(t)
+		for _, as := range []string{"", r.sh("clone", "git rev-parse main")} {
+			if _, err := change.Landed(r.at("w"), r.sent, as); err == nil {
+				t.Errorf("the server says it landed as itself, and %q was taken", as)
+			}
+		}
+	})
+	t.Run("a copy of a worktree", func(t *testing.T) {
+		r := newRepo(t)
+		r.sh(".", "cp -a w copy")
+		if _, err := change.Landed(r.at("copy"), r.sent, r.sent); err == nil || !strings.Contains(err.Error(), "git has this worktree at "+r.at("w")) {
+			t.Errorf("the copy: expected it kept, got %v", err)
+		}
+		for _, link := range []string{"w", "copy"} { // git moves it from one to the other by itself
+			r.sh(".", "echo $PWD/"+link+"/.git >clone/.git/worktrees/w/gitdir")
+			for _, folder := range []string{"w", "copy"} {
+				if _, err := change.Landed(r.at(folder), r.sent, r.sent); err == nil {
+					t.Errorf("%s, with git's link at %s: expected it kept", folder, link)
+				}
+			}
+		}
+		r.sh(".", "rm -r w")
+		if _, err := change.Landed(r.at("copy"), r.sent, r.sent); err != nil {
+			t.Errorf("the one that is left, which git knows: %v", err)
 		}
 	})
 	t.Run("a git that answers nothing", func(t *testing.T) {
@@ -101,7 +128,7 @@ func TestALandedFolderIsKeptForWhatOnlyItHolds(t *testing.T) {
 		git, _ := exec.LookPath("git")
 		r.sh(".", "mkdir bin; printf '#!/bin/sh\\ncase \"$*\" in *\" status \"*) exit 0;; esac\\nexec "+git+" \"$@\"\\n' >bin/git; chmod +x bin/git")
 		t.Setenv("PATH", r.at("bin")+":"+os.Getenv("PATH"))
-		if _, err := change.Landed(r.at("w"), r.sent); err == nil {
+		if _, err := change.Landed(r.at("w"), r.sent, r.sent); err == nil {
 			t.Error("expected it kept")
 		}
 	})
@@ -115,6 +142,7 @@ func TestALandedFolderLeavesItsCommitsToTheRepo(t *testing.T) {
 	}
 	ago := func(days int) string { return time.Now().AddDate(0, 0, -days).Format(time.DateOnly) }
 	for name, lost := range map[string]string{
+		"by its HEAD, and a branch of the server's": "git checkout -q --detach; echo x >>code; git commit -qam lost; git rev-parse HEAD; git update-ref refs/remotes/server/x HEAD; git checkout -q w",
 		"by its HEAD":              "git checkout -q --detach; echo x >>code; git commit -qam lost; git rev-parse HEAD; git checkout -q w",
 		"by its branch's log only": "was=$(git rev-parse HEAD); lost=$(git commit-tree -m lost -p w w^{tree}); echo $lost; cd ../clone; git update-ref refs/heads/w $lost; git update-ref refs/heads/w $was",
 	} {
@@ -124,7 +152,7 @@ func TestALandedFolderLeavesItsCommitsToTheRepo(t *testing.T) {
 			for _, days := range []int{29, 31} {
 				r.sh("clone", "git update-ref refs/crate/left/"+ago(days)+"/x HEAD")
 			}
-			proof, err := change.Landed(r.at("w"), r.sent)
+			proof, err := change.Landed(r.at("w"), r.sent, r.sent)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +171,7 @@ func TestALandedFolderLeavesItsCommitsToTheRepo(t *testing.T) {
 	}
 	r := newRepo(t)
 	r.sh("w", "git checkout -q --detach; echo x >>code; git commit -qam lost; git checkout -q w; git update-ref refs/crate HEAD") // so nothing goes below it
-	proof, err := change.Landed(r.at("w"), r.sent)
+	proof, err := change.Landed(r.at("w"), r.sent, r.sent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +184,40 @@ func TestALandedFolderLeavesItsCommitsToTheRepo(t *testing.T) {
 	}
 	if got := r.sh("w", "git rev-parse w"); got != r.sent {
 		t.Errorf("the folder that stays is at %s", got)
+	}
+}
+
+// Nothing is halfway: a folder with read-only folders in it goes whole, and one that cannot go stays whole. A branch that has
+// moved on since the last look stays.
+func TestALandedFolderGoesWholeOrStaysWhole(t *testing.T) {
+	for name, c := range map[string]struct {
+		do, undo string
+		goes     bool
+		branch   string
+	}{
+		"read-only folders":       {"mkdir -p build/mod/v1 build/shut; echo x >build/mod/v1/f; chmod 555 build/mod/v1 build/mod; chmod 0 build/shut", "true", true, "main"},
+		"no write beside it":      {"mkdir -p build/mod; echo x >build/mod/f; chmod 555 build/mod ..", "chmod 755 .. ../w/build/mod", false, "main\nw"},
+		"a branch that has moved": {"git update-ref refs/heads/w $(git commit-tree -m later -p w w^{tree})", "true", true, "main\nw"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			proof, err := change.Landed(r.at("w"), r.sent, r.sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := hold(t, r.at("w"), true)
+			count := "find ../w 2>/dev/null | wc -l"
+			r.sh("w", c.do)
+			was := r.sh("clone", count)
+			err = held.RemoveFolder(proof)
+			r.sh("clone", c.undo)
+			if now := r.sh("clone", count); (err == nil) != c.goes || c.goes && now != "0" || !c.goes && now != was {
+				t.Errorf("expected it gone %v, got %v, with %s of its %s files", c.goes, err, now, was)
+			}
+			if got := r.sh("clone", "git branch --format='%(refname:short)'"); got != c.branch {
+				t.Errorf("expected the branches %q, got %q", c.branch, got)
+			}
+		})
 	}
 }
 

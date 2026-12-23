@@ -496,7 +496,10 @@ prints the check's output and the verdict.
   - the commits that only the worktree's log held (an amend and a rebase leave some) stay in the repo for 30 days, as
     `refs/crate/left/<day>/<commit>`. `git log <commit>` shows one
   - the main clone is never removed. In it, and in a worktree that is kept, the branch moves to main, unless it has a later
-    commit
+    commit, or main has a file where an edit or an ignored file is. git names that file, and nothing moves
+  - a `land` that was cut off, or that runs beside another, takes the same verdict: when the server says that the commit
+    landed and main still holds it, the next `land` only ends the folder. A commit that landed and was reverted goes in again
+  - a copy of a worktree cannot land: its git directory is the first one's
 - not landed: it exits 1
 - `--no-wait` returns once HEAD is queued
 - a change already in the queue is waited for

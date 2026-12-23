@@ -38,7 +38,8 @@ const attemptNote, passedNote, againNote, secretsNote = "attempt", "passed", "ag
 func (s *System) Level(ctx context.Context) (held *change.Held, err error) {
 	ctx = s.keepBudget(ctx)
 	s.resolveEngine(ctx)
-	if change.Note(s.spec.Checkout, attemptNote) != "" { // it is one until its down, whoever asks
+	if s.attempt() && s.spec.Kind != Attempt {
+		fmt.Fprintf(s.out(), "crate: %s is an attempt, with no way out and no route, until crate down\n", s.spec.Name)
 		s.spec.Kind = Attempt
 	}
 	if len(s.spec.Pass) > 0 {
@@ -87,6 +88,9 @@ func (s *System) Level(ctx context.Context) (held *change.Held, err error) {
 	}
 }
 
+// attempt says whether the workspace was made as one: it is one until its down, whoever asks.
+func (s *System) attempt() bool { return change.Note(s.spec.Checkout, attemptNote) != "" }
+
 // Services makes the services again, with their data, and the rest as Level does.
 func (s *System) Services(ctx context.Context) (*change.Held, error) {
 	s.again = stamp()
@@ -121,10 +125,10 @@ func (s *System) Down(ctx context.Context, left bool) error {
 	return err
 }
 
-// Land ends the change whose folder landed as the commit sent: its folder and its branch, then all it runs and its data.
-// Else it is kept, and the error says why. What is read before the lock only saves a wait for it.
-func (s *System) Land(ctx context.Context, sent string) error {
-	if _, err := change.Landed(s.spec.Checkout, sent); err != nil {
+// Land ends the change whose folder landed, sent as the one commit and on main as the other: its folder and its branch, then
+// all it runs and its data. Else it is kept, and the error says why. What is read before the lock only saves a wait for it.
+func (s *System) Land(ctx context.Context, sent, as string) error {
+	if _, err := change.Landed(s.spec.Checkout, sent, as); err != nil {
 		return err
 	}
 	held, err := s.lock(ctx, true)
@@ -141,7 +145,7 @@ func (s *System) Land(ctx context.Context, sent string) error {
 	if err != nil {
 		return err
 	}
-	proof, err := change.Landed(s.spec.Checkout, sent)
+	proof, err := change.Landed(s.spec.Checkout, sent, as)
 	if err == nil {
 		err = held.RemoveFolder(proof)
 	}

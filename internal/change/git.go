@@ -1,6 +1,7 @@
 package change
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/limit"
@@ -57,17 +59,50 @@ func edited(folder string) (last time.Time) {
 // MainClone is why a repo's main clone never goes: it holds the repo.
 var MainClone = errors.New("it is the repo's main clone")
 
-// Landed is the proof that the change landed whole: its folder is a linked worktree, the server keeps refs/landed/<sent>,
-// the folder is still at that commit, and nothing in it is unsaved. Else the error says what it holds. It reads each of
-// these itself, and changes nothing.
-func Landed(folder, sent string) (Ended, error) {
+// Linked is the git directory of the worktree at folder. A main clone has none of its own (MainClone), and a copy of a
+// worktree has the first one's: what is done to it from the copy is done to the first. After a day git moves its own link to
+// whichever of the two it ran in last, so the folders beside this one are asked too.
+func Linked(folder string) (admin string, err error) {
 	dirs, err := Git(folder, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	admin, common, _ := strings.Cut(dirs, "\n")
 	if err != nil || admin == common {
-		return Ended{}, cmp.Or(err, MainClone)
+		return "", cmp.Or(err, MainClone)
 	}
-	if _, err := Git(folder, "ls-remote", "--exit-code", "server", "refs/landed/"+sent); err != nil || sent == "" {
-		return Ended{}, errors.Join(fmt.Errorf("the server does not say that %.7s landed", sent), err)
+	link, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+	if err != nil {
+		return "", err
+	}
+	at := strings.TrimSpace(string(link))
+	if !filepath.IsAbs(at) {
+		at = filepath.Join(admin, at)
+	}
+	if real, err := filepath.EvalSymlinks(at); err != nil || real != filepath.Join(folder, ".git") {
+		return "", fmt.Errorf("git has this worktree at %s, not at %s: if it was moved here, run git worktree repair in it. If it is a copy, make a worktree instead (git worktree add)", filepath.Dir(at), folder)
+	}
+	own, err := os.ReadFile(filepath.Join(folder, ".git"))
+	beside, err1 := os.ReadDir(filepath.Dir(folder))
+	if err := errors.Join(err, err1); err != nil {
+		return "", err
+	}
+	for _, d := range beside {
+		other := filepath.Join(filepath.Dir(folder), d.Name())
+		if theirs, _ := os.ReadFile(filepath.Join(other, ".git")); d.IsDir() && other != folder && bytes.Equal(own, theirs) {
+			return "", fmt.Errorf("%s has the git directory of %s, as one is a copy of the other: make a worktree instead of the copy (git worktree add)", folder, other)
+		}
+	}
+	return admin, nil
+}
+
+// Landed is the proof that the change landed whole: its folder is a linked worktree, the server keeps refs/landed/<sent> at
+// as, which is the answer to this land and not to one before, the folder is still at that commit, and nothing in it is
+// unsaved. Else the error says what it holds. It reads each of these itself, and changes nothing.
+func Landed(folder, sent, as string) (Ended, error) {
+	admin, err := Linked(folder)
+	if err != nil {
+		return Ended{}, err
+	}
+	if said, err := Git(folder, "ls-remote", "--exit-code", "server", "refs/landed/"+sent); err != nil || sent == "" || as == "" || !strings.HasPrefix(said, as+"\t") {
+		return Ended{}, errors.Join(fmt.Errorf("the server does not say that %.7s landed as %.7s", sent, as), err)
 	}
 	if head, err := Git(folder, "rev-parse", "HEAD"); err != nil || head != sent {
 		return Ended{}, errors.Join(fmt.Errorf("it is at %.7s, and %.7s is what landed", head, sent), err)
@@ -75,13 +110,14 @@ func Landed(folder, sent string) (Ended, error) {
 	if holds, err := unsaved(folder, admin); err != nil || len(holds) > 0 {
 		return Ended{}, errors.Join(fmt.Errorf("it holds %s", strings.Join(holds, ", ")), err)
 	}
-	// what an amend or a rebase left: HEAD's log of moves and its branch's go with the folder
+	// what an amend or a rebase left: HEAD's log of moves and its branch's go with the folder. One that a remote-tracking
+	// branch holds is left too, as the next fetch may drop that
 	was, err1 := Git(folder, "log", "-g", "--format=%H", "HEAD", "--")
 	if branch, err := Git(folder, "symbolic-ref", "-q", "HEAD"); err == nil {
 		more, err := Git(folder, "log", "-g", "--format=%H", branch, "--")
 		was, err1 = was+"\n"+more, errors.Join(err1, err)
 	}
-	left, err2 := Git(folder, slices.Concat([]string{"rev-list"}, strings.Fields(was), []string{"--not", "--branches", "--remotes", "HEAD"})...)
+	left, err2 := Git(folder, slices.Concat([]string{"rev-list"}, strings.Fields(was), []string{"--not", "--branches", "HEAD"})...)
 	if err := errors.Join(err1, err2); err != nil {
 		return Ended{}, err
 	}
@@ -98,6 +134,9 @@ func (h *Held) RemoveFolder(proof Ended) error {
 	}
 	repo, err := Git(h.Folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
+		return err
+	}
+	if err := openFolders(h.Folder); err != nil {
 		return err
 	}
 	branch, _ := Git(h.Folder, "symbolic-ref", "-q", "--short", "HEAD")
@@ -127,6 +166,21 @@ func (h *Held) RemoveFolder(proof Ended) error {
 		_, err = Git(repo, "branch", "-q", "-D", branch)
 	}
 	return err
+}
+
+// openFolders lets each folder inside be emptied, as a read-only one (Go's module cache has them) stops git halfway. When one
+// cannot be, nothing has gone yet, so the folder goes whole or stays whole.
+func openFolders(folder string) error {
+	const change = 2 | 1 // to write in it, and to go into it
+	if err := syscall.Access(filepath.Dir(folder), change); err != nil {
+		return fmt.Errorf("%s: %w", filepath.Dir(folder), err)
+	}
+	return filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || syscall.Access(path, change) == nil {
+			return err
+		}
+		return os.Chmod(path, 0o700)
+	})
 }
 
 // unsaved is what the folder holds that would be lost with it: an edit, a file that no rule of its commit calls no work, and
