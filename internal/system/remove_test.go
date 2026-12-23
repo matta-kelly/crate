@@ -2,6 +2,7 @@ package system_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,3 +44,52 @@ func TestNothingIsRemovedWithoutAProof(t *testing.T) {
 		t.Error("a removal with its proof asked podman nothing")
 	}
 }
+
+// podman's DNS file goes with the network that crate drops, and only then: one of a network that is there is another's.
+func TestADNSFileGoesWithItsNetworkAlone(t *testing.T) {
+	for name, c := range map[string]struct {
+		exists string // what podman says of a network of the name, once the change's own is dropped
+		goes   bool
+	}{"no network has the name": {"exit 1", true}, "another network has it": {"exit 0", false}, "podman does not say": {"exit 125", false}} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := filepath.Join(dir, "networks", "aardvark-dns")
+			script := `#!/bin/sh
+case "$*" in
+"network exists opcnone") ` + c.exists + ` ;;
+"network ls"*) echo '[{"name": "opcnone", "id": "1", "labels": {"crate.id": "aaaaaaaaaaaaaaaa", "crate.name": "opcnone"}}]' ;;
+"info"*) echo ` + dir + ` ;;
+*json) echo '[]' ;;
+esac
+`
+			err := errors.Join(os.MkdirAll(files, 0o755), os.WriteFile(filepath.Join(dir, "podman"), []byte(script), 0o755),
+				os.WriteFile(filepath.Join(files, "opcnone"), nil, 0o644), os.WriteFile(filepath.Join(files, "opcnone-2"), nil, 0o644))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+			t.Setenv("XDG_STATE_HOME", dir)
+			t.Setenv("CRATE_SLICE", "opcnone")
+			t.Setenv("WORKSPACE_ROUTER", "opcnone-router")
+			t.Setenv("WORKSPACE_ROUTER_STATE", dir)
+			held, err := change.Hold(context.Background(), "aaaaaaaaaaaaaaaa", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Release()
+			_ = system.Remove(context.Background(), held, change.Asked(held.ID), nil, noRouter{})
+			if _, err := os.Stat(filepath.Join(files, "opcnone")); os.IsNotExist(err) != c.goes {
+				t.Errorf("expected the file to go %v, got %v", c.goes, err)
+			}
+			if _, err := os.Stat(filepath.Join(files, "opcnone-2")); err != nil {
+				t.Errorf("the file of another network: %v", err)
+			}
+		})
+	}
+}
+
+type noRouter struct{}
+
+func (noRouter) Add(string, string, []router.Route) error { return nil }
+func (noRouter) Remove(string, string) error              { return nil }
+func (noRouter) Within() (string, error)                  { return "", nil }
