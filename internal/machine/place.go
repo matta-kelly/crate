@@ -124,6 +124,8 @@ func (m *ceiling) Unplace(kind, system string) error {
 		return err
 	}
 	leaf := m.leaf(kind, system)
+	// what a podman that was killed left there hears no TERM, and the stop would wait a minute and a half for it
+	_ = systemd("systemctl --user kill", "systemctl", "--user", "kill", "--signal=KILL", leaf)
 	err := systemd("systemctl --user stop", "systemctl", "--user", "stop", leaf)
 	if err != nil && strings.Contains(strings.ToLower(err.Error()), "not loaded") {
 		return nil
