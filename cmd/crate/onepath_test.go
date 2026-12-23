@@ -445,12 +445,14 @@ func descendants(pid int) []int {
 }
 
 // Each kind of kill, at moments spread over each of the podman calls of an up, from nothing and over a workspace whose
-// service changed. Then one up must be enough. ONE_PATH_KILLS is the number of kills of each kind.
+// service changed. Then one up must be enough.
 func TestCase5AfterAKillTheNextUpFinishes(t *testing.T) {
 	t.Parallel()
-	kills := 6
-	if n, err := strconv.Atoi(os.Getenv("ONE_PATH_KILLS")); err == nil {
-		kills = n
+	kills, err := strconv.Atoi(os.Getenv("ONE_PATH_KILLS"))
+	if err != nil {
+		// a killed podman can leave its network's DNS file, which holds the network's address, after the network is gone.
+		// The next network on this machine that gets the address, whose ever it is, then has no names
+		t.Skip("each kill can harm another network of this machine: set ONE_PATH_KILLS to how many of each kind to do")
 	}
 	for name, names := range map[string]string{"podman": "podman", "crate and all it runs": "crate podman systemd-run netavark"} {
 		t.Run(name, func(t *testing.T) {
