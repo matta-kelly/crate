@@ -36,7 +36,7 @@ spec:
   containers:
     - name: web
       image: example.test/hello:VERSION
-      command: ["sh", "-c", "mkdir -p /tmp/www && echo \"$GREETING $WORD $(cat /run/hello/word)\" >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"]
+      command: ["sh", "-c", "mkdir -p /tmp/www && echo \"$GREETING $WORD $(cat /run/hello/word)\" >/tmp/www/index.html && trap 'exit 0' TERM && { httpd -f -p 8080 -h /tmp/www & wait; }"]
       ports:
         - { name: web, containerPort: 8080 }
       env:
@@ -129,7 +129,7 @@ func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T
 	t.Parallel()
 	r, p := ownRouter(t)
 	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Router: r,
-		Apps:     hello(`mkdir -p /tmp/www && echo "$GREETING $WORD dev-server from $(pwd)" >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www`),
+		Apps:     hello(`mkdir -p /tmp/www && echo "$GREETING $WORD dev-server from $(pwd)" >/tmp/www/index.html && trap 'exit 0' TERM && { httpd -f -p 8080 -h /tmp/www & wait; }`),
 		AppFiles: definedFiles(devValues)})
 	w.up()
 

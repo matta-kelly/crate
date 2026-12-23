@@ -90,7 +90,7 @@ func (f *fixture) absent() string { return filepath.Join(f.t.TempDir(), "never")
 
 func (f *fixture) cleanup() {
 	for _, c := range f.containers {
-		_, _ = exec.Command("podman", "rm", "-f", c).CombinedOutput()
+		_, _ = exec.Command("podman", "rm", "-f", "-t", "0", c).CombinedOutput()
 	}
 	for _, n := range f.networks {
 		_, _ = exec.Command("podman", "network", "rm", "-f", n).CombinedOutput()

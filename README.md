@@ -1054,18 +1054,14 @@ to GitHub's `main` once `just check` passes.
 
 How the tests behave:
 
-- the system tests (`internal/system`) make sets of podman objects named `cratetest-<pid>-<n>...` and slices
-  `crate-test-<pid>...`. Their `<pid>` is the run's owner
-- a run removes its own sets on every way out: the end of the tests, TERM, INT, HUP, and just before the go test
-  timeout. It begins by removing the sets of owners that are dead
-- an owner is dead when its pid has no process, or its process started at another time than the run's marker says.
-  The marker is a volume `cratetest-<pid>-owner` with the label `crate.test.owner=<pid>:<start time>`, so a reused pid
-  is never taken for the owner
-- a set with no marker is judged by its objects: live only when its pid is alive and the object is newer than that
-  process. An object of unknown age is live, so the sweep never removes what it cannot tell
-- each test world has a dev image of its own (`localhost/crate-test/<world>`), and its parts are matched by its name
-  and a dash, so one world never removes another's
-- the package runs 8 tests at once, whatever the machine's CPUs
+- each package that needs podman has an engine of its own for the run (`internal/enginetest`, `test/engine.sh`): a
+  store, networks and locks in one folder of `/tmp`, which reads this machine's images and holds nothing else of it. So
+  a run meets no workspace and no other run, and removes only what is its own
+- the engine ends with the run, however that ends: a process of its own waits for the run's end of a pipe to close, so a
+  KILL and the go test timeout are cleaned up after too
+- each test world has a dev image of its own (`localhost/crate-test/<world>`)
+- a container of a test ends when it is told to (`trap 'exit 0' TERM`). podman waits 10 seconds for one that does not
+- `internal/system` runs 8 tests at once, whatever the machine's CPUs
 
 The code's rules:
 

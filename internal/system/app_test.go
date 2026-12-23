@@ -29,7 +29,7 @@ import (
 
 // serve is a busybox httpd on port that serves the word, which the shell expands.
 func serve(word string, port int) string {
-	return fmt.Sprintf("mkdir -p /tmp/www && echo %s >/tmp/www/index.html && exec httpd -f -p %d -h /tmp/www", word, port)
+	return fmt.Sprintf("mkdir -p /tmp/www && echo %s >/tmp/www/index.html && trap 'exit 0' TERM && { httpd -f -p %d -h /tmp/www & wait; }", word, port)
 }
 
 // app is one [[apps]] table, named name in folder, with command its dev server, and its folder's files: an app.yaml of
@@ -207,7 +207,7 @@ func TestTwoAppsThatShareAPortNameAreRefused(t *testing.T) {
 // The one test that shortens AppReady, so it runs alone: CRATE_LIMIT_SCALE is the process's.
 func TestAnAppThatNeverPassesItsHealthFailsUpWithItsLog(t *testing.T) {
 	t.Setenv("CRATE_LIMIT_SCALE", "6")
-	table, files := app("web", "deploy", "echo app-says-hello; exec sleep 600", "w", 8080, "web")
+	table, files := app("web", "deploy", "echo app-says-hello; trap 'exit 0' TERM; sleep 600 & wait", "w", 8080, "web")
 	files["deploy/app.yaml"] = strings.Replace(files["deploy/app.yaml"], `["wget", "-qO-", "http://127.0.0.1:8080/"]`, `["false"]`, 1)
 	w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Apps: table, AppFiles: files})
 	began := time.Now()

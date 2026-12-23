@@ -453,7 +453,7 @@ func TestACheckRemovesWhatAKilledCheckLeft(t *testing.T) {
 	// container in it
 	w.podmanOK("network", "create", w.name)
 	w.podmanOK("pod", "create", "--name", w.name+"-ghost", "--network", w.name)
-	w.podmanOK("run", "-d", "--pod", w.name+"-ghost", "--name", w.name+"-ghost-c", busyboxImage, "sleep", "infinity")
+	w.podmanOK("run", "-d", "--pod", w.name+"-ghost", "--name", w.name+"-ghost-c", "--stop-timeout", "0", busyboxImage, "sleep", "infinity")
 	// a container of a slot whose name only begins the same way is another run's, and stays
 	other := w.name + "0-other"
 	w.podmanOK("run", "-d", "--name", other, busyboxImage, "sleep", "infinity")

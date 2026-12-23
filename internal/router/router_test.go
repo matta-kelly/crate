@@ -268,6 +268,7 @@ func TestTheRouterDefaultsToTheXDGStateFolder(t *testing.T) {
 func TestTheRouterDefaultsToTheWorkspaceRouterName(t *testing.T) {
 	r := newRig(t)
 	t.Setenv("WORKSPACE_ROUTER", "")
+	t.Setenv("CRATE_LIMIT_SCALE", "10") // its reload has no router to answer
 	fake := withFakePodman(t, "", 0)
 	if err := router.New(machine.Default()).Add(r.workspace, r.network, webAndAPI(r.workspace)); err == nil {
 		t.Fatalf("Add: expected the fake podman's reload to fail")

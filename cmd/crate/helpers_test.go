@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matta-kelly/crate/internal/enginetest"
 	"github.com/matta-kelly/crate/internal/record"
 )
 
@@ -50,7 +51,9 @@ func TestMain(m *testing.M) {
 		os.RemoveAll(dir)
 		os.Exit(1)
 	}
+	end := enginetest.Start()
 	code := m.Run()
+	end()
 	os.RemoveAll(dir)
 	os.Exit(code)
 }

@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -84,9 +83,6 @@ type world struct {
 
 func newWorld(t *testing.T, o worldOpts) *world {
 	t.Helper()
-	if _, err := exec.LookPath("podman"); err != nil {
-		t.Fatalf("these tests run on real podman: %v", err)
-	}
 	n := serial.Add(1)
 	w := &world{t: t, dir: t.TempDir()}
 	w.name = o.Name
@@ -182,12 +178,13 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 		} else {
 			_ = w.end()
 		}
-		w.sweep()
 	})
 	return w
 }
 
-// servicesFile is one Pod named WORKSPACE-postgres with a volume WORKSPACE-pgdata, serving "ok" on 5432.
+// servicesFile is one Pod named WORKSPACE-postgres with a volume WORKSPACE-pgdata, serving "ok" on 5432. As each
+// container of these tests, it ends when it is told to: podman waits ten seconds for one that does not, and answers no
+// list of pods to anyone in that time. And it asks no registry for an image that is here.
 func servicesFile() string {
 	return `apiVersion: v1
 kind: Pod
@@ -198,7 +195,8 @@ spec:
   containers:
     - name: postgres
       image: docker.io/library/busybox:latest
-      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; exec httpd -f -p 5432 -h /tmp"]
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; trap 'exit 0' TERM; httpd -f -p 5432 -h /tmp & wait"]
       volumeMounts:
         - {name: WORKSPACE-pgdata, mountPath: /var/lib/postgresql/data}
   volumes:
@@ -351,25 +349,6 @@ func (w *world) podmanOK(args ...string) string {
 	}
 	return out
 }
-
-// objects are the containers, pods, volumes, networks and secrets of this world that podman still holds: those named
-// as the world is, or by its name and a dash. Not those of another world whose name only begins the same (cratetest-1-1
-// is not cratetest-1-10's).
-func (w *world) objects() []object {
-	return listObjects("^" + regexp.QuoteMeta(w.name) + "(-|$)")
-}
-
-// leftovers are the names of this world's objects that podman still holds.
-func (w *world) leftovers() []string {
-	var found []string
-	for _, o := range w.objects() {
-		found = append(found, o.name)
-	}
-	return found
-}
-
-// sweep removes this world's objects.
-func (w *world) sweep() { removeAll(w.objects()) }
 
 func (w *world) mustLeaveNothing() {
 	w.t.Helper()

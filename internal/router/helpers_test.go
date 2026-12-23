@@ -14,32 +14,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matta-kelly/crate/internal/enginetest"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/router"
 )
 
 const caddyImage = "docker.io/library/caddy:2.10"
 
-var realPodman = func() string {
-	p, err := exec.LookPath("podman")
-	if err != nil {
-		panic("router tests need podman on the PATH: " + err.Error())
-	}
-	return p
-}()
+// realPodman is the podman of the run's own engine, which a stand-in on PATH does not hide.
+var realPodman string
 
 var serial int64
 
 func TestMain(m *testing.M) {
-	if exec.Command(realPodman, "image", "exists", caddyImage).Run() != nil {
-		if out, err := exec.Command(realPodman, "pull", caddyImage).CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "router tests need %s: %v\n%s", caddyImage, err, out)
-			os.Exit(1)
-		}
-	}
+	end := enginetest.Start()
+	realPodman, _ = exec.LookPath("podman")
 	code := m.Run()
-	// Each test's slice is under this run's own, crate-router-test-<pid>.slice: stopping it leaves none.
-	_ = exec.Command("systemctl", "--user", "stop", fmt.Sprintf("crate-router-test-%d.slice", os.Getpid())).Run()
+	end()
 	os.Exit(code)
 }
 
@@ -91,9 +82,8 @@ func newRig(t *testing.T) *rig {
 	t.Setenv("WORKSPACE_ROUTER", r.name)
 	t.Setenv("WORKSPACE_ROUTER_PORT", strconv.Itoa(r.port))
 	t.Setenv("WORKSPACE_ROUTER_STATE", r.state)
-	// The machine of no file, under this run's own slice, so the host's machine file and slice are not the test's.
+	// The machine of no file, so the host's is not the test's.
 	t.Setenv("CRATE_MACHINE", filepath.Join(r.state, "no-machine.toml"))
-	t.Setenv("CRATE_SLICE", fmt.Sprintf("crate-router-test-%d", os.Getpid()))
 	podman(t, "network", "create", r.network)
 	t.Cleanup(func() {
 		exec.Command(realPodman, "rm", "-f", "-t", "0", r.name).Run()
@@ -224,6 +214,9 @@ func (s *standIn) reloads(t *testing.T) int {
 // sleep, writes message to stderr and fails.
 func withPodmanStandIn(t *testing.T, fail, mode, message string, sleep time.Duration) *standIn {
 	t.Helper()
+	if mode == "always" { // the reload is tried for its whole limit: 2 s, not 10
+		t.Setenv("CRATE_LIMIT_SCALE", "5")
+	}
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
 	mark := filepath.Join(dir, "failed-once")
@@ -305,7 +298,7 @@ exit 1
 func testSlice(t *testing.T) string {
 	t.Helper()
 	n := atomic.AddInt64(&serial, 1)
-	slice := fmt.Sprintf("crate-router-test-%d-%d.slice", os.Getpid(), n)
+	slice := fmt.Sprintf("crate-test-%d-%d.slice", os.Getpid(), n)
 	unit := strings.TrimSuffix(slice, ".slice") + "-keep"
 	out, err := exec.Command("systemd-run", "--user", "--unit", unit, "--slice", slice, "sleep", "120").CombinedOutput()
 	if err != nil {

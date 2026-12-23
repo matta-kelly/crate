@@ -444,9 +444,10 @@ func (w *one) kill(names, call string, delay time.Duration, dir string, args ...
 		for _, pid := range all {
 			line, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 			prog, args, _ := strings.Cut(strings.ReplaceAll(string(line), "\x00", " "), " ")
-			called = called || filepath.Base(prog) == "podman" && strings.HasPrefix(args, call+" ")
+			called = called || filepath.Base(prog) == "podman" && strings.Contains(" "+args, " "+call+" ") // the engine's own flags come first
 		}
 		if !called || killed {
+			time.Sleep(time.Millisecond)
 			continue
 		}
 		time.Sleep(delay)
@@ -459,22 +460,18 @@ func (w *one) kill(names, call string, delay time.Duration, dir string, args ...
 	}
 }
 
-// descendants are pid and all it started, by what /proc says of each one's parent.
+// descendants are pid and all it started, by what /proc says of each one's threads.
 func descendants(pid int) []int {
-	children := map[int][]int{}
-	stats, _ := filepath.Glob("/proc/[0-9]*/stat")
-	for _, path := range stats {
-		data, _ := os.ReadFile(path)
-		_, rest, _ := strings.Cut(string(data), ") ") // the state, then the parent
-		if fields := strings.Fields(rest); len(fields) > 1 {
-			child, _ := strconv.Atoi(filepath.Base(filepath.Dir(path)))
-			parent, _ := strconv.Atoi(fields[1])
-			children[parent] = append(children[parent], child)
-		}
-	}
 	all := []int{pid}
 	for i := 0; i < len(all); i++ {
-		all = append(all, children[all[i]]...)
+		lists, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", all[i]))
+		for _, list := range lists {
+			data, _ := os.ReadFile(list)
+			for _, field := range strings.Fields(string(data)) {
+				child, _ := strconv.Atoi(field)
+				all = append(all, child)
+			}
+		}
 	}
 	return all
 }
@@ -537,7 +534,7 @@ func killAndCheck(t *testing.T, w, near *one, names string, kills int) {
 		k := []struct {
 			verb, call string
 			most       time.Duration // about as long as the call takes
-		}{{"up", "kube play", 600}, {"up", "run", 400}, {"down", "pod rm", 300}, {"up", "network create", 80}, {"round", "pod stop", 200}, {"down", "network rm", 80}}[tries%6]
+		}{{"up", "kube play", 300}, {"up", "run", 200}, {"down", "pod rm", 200}, {"up", "network create", 60}, {"round", "pod stop", 150}, {"down", "network rm", 60}}[tries%6]
 		args := []string{k.verb}
 		id, _ := w.only()
 		switch k.call {
@@ -584,12 +581,11 @@ func killAndCheck(t *testing.T, w, near *one, names string, kills int) {
 // oneAddress says that postgres has one address, and that it answers.
 func (w *one) oneAddress(dir string) {
 	w.t.Helper()
-	w.word(dir)
-	out := w.ok(dir, "run", "sh", "-c", `nslookup -type=a postgres | sed -n "/^Name/,\$ s/^Address.*: //p" | sort -u`)
+	out := w.ok(dir, "run", "sh", "-c", "("+ask+`) >&2 && at=$(nslookup -type=a postgres | sed -n "/^Name/,\$ s/^Address.*: //p" | sort -u) &&
+echo "$at" && wget -T 2 -qO- "http://$at:5432/born" >&2`)
 	if len(strings.Fields(out)) != 1 {
 		w.t.Errorf("postgres has the addresses %q", out)
 	}
-	w.ok(dir, "run", "wget", "-T", "2", "-qO-", "http://"+out+":5432/born")
 }
 
 // toml is the folder's crate.toml, with one more volume of this number, so the tools member is made again.

@@ -216,7 +216,8 @@ func TestAPassingRouterLimitIsNamed(t *testing.T) {
 	})
 	t.Run("reload", func(t *testing.T) {
 		r := newRig(t)
-		withFakePodman(t, "reload", 12*time.Second)
+		t.Setenv("CRATE_LIMIT_SCALE", "10")
+		withFakePodman(t, "reload", 2*time.Second)
 		err := router.New(machine.Default()).Add(r.workspace, r.network, webAndAPI(r.workspace))
 		if err == nil {
 			t.Fatalf("Add: expected an error when the reload passes RouterReload")

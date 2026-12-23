@@ -73,7 +73,8 @@ spec:
   containers:
     - name: postgres
       image: docker.io/library/busybox:latest
-      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; exec httpd -f -p 5432 -h /tmp"]
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; trap 'exit 0' TERM; httpd -f -p 5432 -h /tmp & wait"]
   volumes:
     - name: WORKSPACE-pgdata
       emptyDir: {}
