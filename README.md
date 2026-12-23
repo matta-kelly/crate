@@ -1054,11 +1054,11 @@ to GitHub's `main` once `just check` passes.
 
 How the tests behave:
 
-- each package that needs podman has an engine of its own for the run (`internal/enginetest`, `test/engine.sh`): a
-  store, networks and locks in one folder of `/tmp`, which reads this machine's images and holds nothing else of it. So
+- each package and each shell suite that needs podman has an engine of its own for the run (`internal/enginetest`,
+  `test/lib.sh`, `test/engine.sh`): a store, networks and locks in one folder of `/tmp`, which reads this machine's images and holds nothing else of it. So
   a run meets no workspace and no other run, and removes only what is its own
 - the engine ends with the run, however that ends: a process of its own waits for the run's end of a pipe to close, so a
-  KILL and the go test timeout are cleaned up after too
+  KILL and the go test timeout are cleaned up after too. A shell suite that gets a KILL leaves its engine
 - each test world has a dev image of its own (`localhost/crate-test/<world>`)
 - a container of a test ends when it is told to (`trap 'exit 0' TERM`). podman waits 10 seconds for one that does not
 - `internal/system` runs 8 tests at once, whatever the machine's CPUs

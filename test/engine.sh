@@ -39,6 +39,7 @@ end)
   dir=${2:?the folder of the engine}
   [ -f "$dir/containers.conf" ] && [ -x "$dir/bin/podman" ] || { echo "engine.sh: $dir is no engine of a test run" >&2; exit 1; }
   trap '' INT TERM HUP
+  PATH=${PATH#"$dir/bin:"} # the folder is removed by the user's podman, not by its own
   cat >/dev/null
   "$dir/bin/podman" pod rm -f -a -t 0 >/dev/null 2>&1 || true
   "$dir/bin/podman" rm -f -a -v -t 0 >/dev/null 2>&1 || true

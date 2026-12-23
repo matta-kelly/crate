@@ -9,10 +9,9 @@ node=docker.io/library/node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0
 tmp=$(mktemp -d)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export XDG_CONFIG_HOME=$tmp/config # no GitHub App login: the attach to GitHub's release fails, recorded, and is not tested here
-engine=${CRATE_ENGINE:-podman}
-trap sweep EXIT
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
+trap sweep EXIT
 
 # a repo on crate whose versions go to npm, its package built by its prepack, and a client in it
 mkdir -p "$tmp/gh" && git init -q --bare -b main "$tmp/gh/repo.git"

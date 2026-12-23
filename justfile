@@ -13,22 +13,12 @@ build:
     cp -r hooks dist/crate/hooks
     mkdir -p dist/crate/share && cp internal/record/change-event.schema.json dist/crate/share/
 
-# go vet and go test, shellcheck, then the gate's tests on real git and podman, against the built install
+# go vet and go test, shellcheck, then the gate's tests, side by side, on real git and podman, against the built install
 check: build
     go vet ./...
     go test ./...
-    "${CRATE_ENGINE:-podman}" run --rm -v "$PWD:/src:ro" -w /src {{shellcheck}} hooks/pre-receive hooks/post-receive test/lib.sh test/hooks.test.sh test/apply.test.sh test/release.test.sh test/postsubmit.test.sh test/land.test.sh test/ship.test.sh test/cache.test.sh test/intake.test.sh test/images.test.sh test/artifacts.test.sh test/npm.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/hooks.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/apply.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/release.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/postsubmit.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/land.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/ship.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/cache.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/intake.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/images.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/artifacts.test.sh
-    CRATE_ROOT="$PWD/dist/crate" test/npm.test.sh
+    podman run --rm -v "$PWD:/src:ro" -w /src {{shellcheck}} hooks/pre-receive hooks/post-receive test/*.sh
+    printf '%s\n' test/*.test.sh | CRATE_ROOT="$PWD/dist/crate" xargs -P 6 -I{} sh -c '{} >dist/$(basename {}).out 2>&1; code=$?; echo "== {}: exit $code"; cat dist/$(basename {}).out; exit $code'
 
 # A new version: check, tag v<version>, move the major tag, put the asset on both releases. --dry-run only builds dist/crate-linux-amd64.tar.gz
 release version *flags:

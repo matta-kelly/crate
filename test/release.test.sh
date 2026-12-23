@@ -6,10 +6,9 @@ root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")}  # the install
 alpine=docker.io/library/alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
 tmp=$(mktemp -d)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-engine=${CRATE_ENGINE:-podman}
-trap sweep EXIT
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
+trap sweep EXIT
 
 # setup <crate.toml> [<first tag>...]: a fresh repo on crate whose crate.toml is the argument, its first commit landed
 # with the tags given, and a client in it.
