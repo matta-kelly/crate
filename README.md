@@ -329,8 +329,8 @@ podman plays by hand (`podman kube play`) and under systemd (a `.kube` Quadlet).
 - the play: crate joins app.yaml and dev.yaml into one file of its own, and plays it on the workspace's network as
   `<app>` and `<workspace>-<app>`
   - each name podman keeps is the workspace's and the app's: the Pod is `<workspace>-<app>`, and each Secret is
-    `<workspace>-<app>-<its name>` (also a secret volume's, which podman makes as a volume of that name)
-  - so two workspaces of one repo never meet, and two apps' secrets of one name never meet
+    `<workspace>.<app>.<its name>` (also a secret volume's, which podman makes as a volume of that name)
+  - so two workspaces never meet, and two apps' secrets of one name never meet
 - the binding: each key app.yaml names, a deploy must give. podman refuses a play that lacks one, and names it
 - a check and a postsubmit: the app's `build`, the image that ships, takes the place of each image that ends in
   `:VERSION`. It runs as the definition says production runs it

@@ -665,6 +665,25 @@ func TestAFolderWhosePathDoesNotReadBackIsRefused(t *testing.T) {
 	}
 }
 
+// Two workspaces never have a secret of one name, however their names, their apps' and their secrets' run together.
+func TestNoTwoWorkspacesShareASecret(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	seen := map[string]string{}
+	for folder, own := range map[string][2]string{"a": {"b", "c-d"}, "a-b": {"c", "d"}} {
+		dir := w.worktree(folder)
+		w.put(folder, "deploy/app.yaml", "apiVersion: v1\nkind: Pod\nmetadata:\n  name: "+own[0]+"\nspec:\n  containers:\n    - name: "+own[0]+"\n      image: example.invalid/web:VERSION\n")
+		w.put(folder, "deploy/dev.yaml", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: "+own[1]+"\nstringData:\n  KEY: x\n")
+		w.put(folder, "crate.toml", w.toml("clone", 0)+"[[apps]]\nname = \""+own[0]+"\"\nfolder = \"deploy\"\ncommand = \"true\"\n")
+		w.ok(dir, "up")
+		secret := w.text(note(dir) + "/secrets")
+		if secret == "" || seen[secret] != "" {
+			t.Errorf("%s has the secret %q, and so has %q", folder, secret, seen[secret])
+		}
+		seen[secret] = folder
+	}
+}
+
 // An attempt is one until its down, and a second up of it changes nothing. One that is refused takes no turn from others.
 func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
 	t.Parallel()

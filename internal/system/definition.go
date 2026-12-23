@@ -55,7 +55,7 @@ type Render struct {
 	Container string   // the app's container, as podman names it: <pod>-<the first container's name>
 	Ports     []Port   // the app's container's ports, by name
 	Health    bool     // the app's container has a livenessProbe, which podman runs as its health check
-	Secrets   []string // the podman secrets the play makes, one per Secret: <system>-<app>-<its name>
+	Secrets   []string // the podman secrets the play makes, one per Secret: <system>.<app>.<its name>
 	Files     []string // those of them that the Pod mounts as files: podman makes a volume of the same name for each
 	Values    []string // each value of those Secrets, as the check will hold it: crate masks them in the run's output
 }
@@ -73,8 +73,8 @@ func readDefinition(checkout, folder string) (definition, values []byte, err err
 }
 
 // render makes an app's definition and its values one system's: the Pod named <system>-<app>, each Secret named
-// <system>-<app>-<its name> and each reference to it with it, so two systems of one repo, and two apps of one system,
-// never share a name podman keeps; each image that ends in :VERSION (the one the app ships) made image; and, with dev,
+// <system>.<app>.<its name> (a secret has no label to say whose it is, and a dot is in no system's or app's name) and
+// each reference to it with it, so two systems, and two apps of one system, never share a name podman keeps; each image that ends in :VERSION (the one the app ships) made image; and, with dev,
 // the workspace's change (Dev). A definition that is not one Pod with a container, and values that are not ConfigMaps
 // and Secrets, are refused.
 func render(definition, values []byte, system, name, image string, dev *Dev) (Render, error) {
@@ -113,10 +113,10 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 		case "ConfigMap":
 		case "Secret":
 			meta := ensureMap(r, "metadata")
-			name := scalar(meta, "name")
-			renamed[name] = out.Pod + "-" + name
-			setScalar(meta, "name", renamed[name])
-			out.Secrets = append(out.Secrets, renamed[name])
+			own := scalar(meta, "name")
+			renamed[own] = system + "." + name + "." + own
+			setScalar(meta, "name", renamed[own])
+			out.Secrets = append(out.Secrets, renamed[own])
 			out.Values = append(out.Values, secretValues(r)...)
 		default:
 			return Render{}, fmt.Errorf("%s: a document that is not a ConfigMap or a Secret: %s", DevValuesFile, scalar(r, "kind"))
