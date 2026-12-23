@@ -72,11 +72,14 @@ func look(verb string, args []string, act bool) error {
 // facts is what is known of the change, of the things podman keeps.
 func facts(id change.ID, things []system.Thing) change.Facts {
 	f := change.Facts{ID: id, Used: change.Used(id), Absent: change.Absent(id)}
-	var repos []string
+	var repos, folders []string
 	running, started := false, time.Time{}
 	for _, t := range system.Of(things, id) {
 		if !slices.Contains(repos, t.Repo()) {
 			repos = append(repos, t.Repo())
+		}
+		if !slices.Contains(folders, t.Folder()) {
+			folders = append(folders, t.Folder())
 		}
 		if t.Running {
 			running = true
@@ -89,15 +92,8 @@ func facts(id change.ID, things []system.Thing) change.Facts {
 	if used, ok := f.Used.Get(); (ok && started.After(used)) || (f.Used.IsGone() && !started.IsZero()) {
 		f.Used = change.Known(started)
 	}
-	for i, repo := range repos {
-		listed, folder := change.Find(repo, id)
-		if _, ok := listed.Get(); ok || i == 0 || f.Listed.IsGone() {
-			f.Listed, f.Folder = listed, folder
-		}
-		if ok, known := listed.Get(); known && ok {
-			break
-		}
-	}
+	f.Folder = change.Find(id, folders, repos)
+	f.Edited = change.Edited(f.Folder)
 	return f
 }
 
@@ -107,8 +103,6 @@ func say(out io.Writer, f change.Facts, things []system.Thing, actions []change.
 		state = "running"
 	}
 	switch {
-	case f.Listed.IsGone():
-		state += ", in no worktree list"
 	case f.Folder.IsGone():
 		state += ", no folder"
 	default:
@@ -128,8 +122,8 @@ func say(out io.Writer, f change.Facts, things []system.Thing, actions []change.
 	if len(does) == 0 {
 		does = []string{"nothing"}
 	}
-	fmt.Fprintf(out, "%s %s: %s; folder %v; last use %v; %d things; does %s\n", f.ID, strings.Join(names, ","), state,
-		f.Folder, f.Used, len(things), strings.Join(does, ", "))
+	fmt.Fprintf(out, "%s %s: %s; folder %v; last use %v, edit %v; %d things; does %s\n", f.ID, strings.Join(names, ","), state,
+		f.Folder, f.Used, f.Edited, len(things), strings.Join(does, ", "))
 }
 
 // carryOut decides again with the change's lock held, on facts read under it, and does that. A change in use is left for
@@ -162,7 +156,7 @@ func carryOut(ctx context.Context, id change.ID, now time.Time) error {
 		case change.Stop:
 			err = system.Stop(ctx, held, things)
 		case change.Remove:
-			err = end(ctx, held, a.Proof)
+			err = end(ctx, held, a.Proof, nil)
 		}
 		if err != nil {
 			return err
@@ -173,8 +167,8 @@ func carryOut(ctx context.Context, id change.ID, now time.Time) error {
 }
 
 // end removes what the ended change owns, and names each thing it removed.
-func end(ctx context.Context, held *change.Held, proof change.Ended) error {
-	removed, err := system.Remove(ctx, held, proof, router.New(machine.Default()))
+func end(ctx context.Context, held *change.Held, proof change.Ended, before system.Names) error {
+	removed, err := system.Remove(ctx, held, proof, before, router.New(machine.Default()))
 	for _, t := range removed {
 		fmt.Fprintf(os.Stderr, "crate: removed the %s %s\n", t.Kind, t.Name)
 	}

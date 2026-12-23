@@ -85,20 +85,41 @@ func (s *System) level(ctx context.Context, held *change.Held) (done bool, err e
 	}
 	have := map[string]Thing{}
 	for _, t := range things {
-		have[t.Kind+" "+t.Name] = t
+		if !t.Half {
+			have[t.Kind+" "+t.Name] = t
+		}
 	}
+	var containers []string // each the workspace makes, by name
 	var conflicts []error
 	for _, p := range parts {
-		if t, there := have[p.kind+" "+p.name]; there && t.ID() != s.spec.Home.ID {
-			whose := "no change's"
+		containers = append(containers, p.needs...)
+		t, there := have[p.kind+" "+p.name]
+		if there {
+			containers = append(containers, t.makes()...)
+		}
+		if there && t.ID() != s.spec.Home.ID {
+			whose := "from before there were ids: crate down here ends it"
 			if t.ID() != "" {
-				whose = fmt.Sprintf("change %s's, of %s", t.ID(), t.Folder())
+				whose = fmt.Sprintf("change %s's, of %s: crate down -id %s ends it, and its data", t.ID(), t.Folder(), t.ID())
 			}
-			conflicts = append(conflicts, fmt.Errorf("the %s %s is %s, not this folder's", p.kind, p.name, whose))
+			conflicts = append(conflicts, fmt.Errorf("the %s %s is %s", p.kind, p.name, whose))
 		}
 	}
 	if len(conflicts) > 0 {
 		return false, fmt.Errorf("conflict: nothing is changed: %w", errors.Join(conflicts...))
+	}
+
+	if err := s.spec.Home.Keep(s.spec.Name); err != nil {
+		return false, err
+	}
+	half, err := halves(ctx, things, append(containers, tools))
+	if err != nil {
+		return false, err
+	}
+	for _, t := range half {
+		if err := drop(ctx, t); err != nil {
+			return false, err
+		}
 	}
 
 	alone := func() error {
@@ -136,7 +157,7 @@ func (s *System) level(ctx context.Context, held *change.Held) (done bool, err e
 	}
 	for _, p := range parts {
 		t, there := have[p.kind+" "+p.name]
-		same := there && t.Labels[keyLabel] == p.key && !slices.ContainsFunc(p.needs, func(c string) bool { return !slices.Contains(t.Members, c) })
+		same := there && t.Labels[keyLabel] == p.key && (t.Ran || p.key == "") && !slices.ContainsFunc(p.needs, func(c string) bool { return !slices.Contains(t.Members, c) })
 		isTools := p.kind == containerKind
 		acted := true
 		switch {
@@ -154,11 +175,7 @@ func (s *System) level(ctx context.Context, held *change.Held) (done bool, err e
 				last = ""
 			}
 			if there {
-				args := []string{"rm", "-f", "-v", "-t", "0", t.Ref}
-				if p.kind == podKind {
-					args = []string{"pod", "rm", "-f", "-t", "10", t.Ref}
-				}
-				if _, err := s.call(ctx, args...); err != nil {
+				if err := drop(ctx, t); err != nil {
 					return false, err
 				}
 			}
@@ -303,7 +320,13 @@ func (s *System) pod(name, document, more string, args []string) (part, error) {
 		return part{}, err
 	}
 	labels := ensureMap(ensureMap(documentRoot(&root), "metadata"), "labels")
-	for name, value := range s.owned(key) {
+	var needs []string
+	for _, c := range field(field(documentRoot(&root), "spec"), "containers").Content {
+		needs = append(needs, name+"-"+scalar(c, "name"))
+	}
+	owned := s.owned(key)
+	owned[makesLabel] = strings.Join(needs, " ")
+	for name, value := range owned {
 		setField(labels, name, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value, Style: yaml.DoubleQuotedStyle})
 	}
 	first, err := yaml.Marshal(&root)
@@ -311,10 +334,6 @@ func (s *System) pod(name, document, more string, args []string) (part, error) {
 		return part{}, err
 	}
 	documents[0] = string(first)
-	var needs []string
-	for _, c := range field(field(documentRoot(&root), "spec"), "containers").Content {
-		needs = append(needs, name+"-"+scalar(c, "name"))
-	}
 	return part{kind: podKind, name: name, key: key, needs: needs, make: func(ctx context.Context) error {
 		placement, err := s.place()
 		if err != nil {

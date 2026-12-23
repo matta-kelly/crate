@@ -76,7 +76,7 @@ func landVerb(args []string) error {
 		return commandExit(1)
 	}
 	if err := gitRun(io.Discard, "fetch", "-q", "server", "main"); err != nil {
-		return err
+		fmt.Fprintf(os.Stderr, "crate land: server/main is not fetched: %v\n", err)
 	}
 	main, _ := gitOut("rev-parse", "--short", "server/main")
 	fmt.Printf("crate land: %s landed; main is %s on the server, and GitHub gets it once it is green\n", sha[:7], main)
@@ -111,13 +111,12 @@ func endLanded(sent string) error {
 		}
 		return nil
 	}
-	home, err := change.Open(w.root)
-	if err != nil {
+	if err := w.home.Make(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
 	defer cancel()
-	held, err := change.Hold(ctx, home.ID)
+	held, err := change.Hold(ctx, w.home.ID)
 	if err != nil {
 		return err
 	}
@@ -133,13 +132,13 @@ func endLanded(sent string) error {
 	if err := system.Stop(ctx, held, things); err != nil {
 		return err
 	}
-	proof, err := change.Landed(home.ID, sent, true, w.head(), home.Left(w.disposable))
+	proof, err := change.Landed(w.home.ID, sent, true, w.head(), w.home.Left())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "crate land: %s is kept with its data, and stopped: %v\n", w.root, err)
 		return nil
 	}
 	branch, _ := gitOut("symbolic-ref", "-q", "HEAD")
-	if err := end(ctx, held, proof); err != nil {
+	if err := end(ctx, held, proof, nil); err != nil {
 		return err
 	}
 	if err := gitRun(os.Stderr, "-C", first, "worktree", "remove", w.root); err != nil {

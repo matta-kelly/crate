@@ -20,7 +20,8 @@ const (
 	idLabel     = "crate.id"
 	folderLabel = "crate.folder"
 	repoLabel   = "crate.repo"
-	keyLabel    = "crate.key" // the key of the definition it was made from
+	keyLabel    = "crate.key"   // the key of the definition it was made from
+	makesLabel  = "crate.makes" // the containers of a pod, by name
 )
 
 // The kinds of a thing podman keeps, in the order they are removed: each only once nothing uses it.
@@ -43,7 +44,9 @@ type Thing struct {
 	Whole   bool // everything of it runs, a pod's containers too
 	Started time.Time
 	Members []string // a pod's containers
+	Ran     bool     // it ran at least once, each container of a pod too: what never did was not finished
 	Pod     bool     // a container of a pod, which goes with it
+	Half    bool     // a container a killed podman left in its storage: it never ran, and carries no label
 }
 
 // ID is the change it belongs to, "" for none.
@@ -64,10 +67,12 @@ func Inventory(ctx context.Context) ([]Thing, error) {
 		err    error
 	}
 	asks := map[string]func() ([]Thing, error){
-		podKind:       func() ([]Thing, error) { return list(ctx, podThing, "pod", "ps", "--format", "json") },
-		containerKind: func() ([]Thing, error) { return list(ctx, containerThing, "ps", "-a", "--format", "json") },
-		volumeKind:    func() ([]Thing, error) { return list(ctx, volumeThing, "volume", "ls", "--format", "json") },
-		networkKind:   func() ([]Thing, error) { return list(ctx, networkThing, "network", "ls", "--format", "json") },
+		podKind: func() ([]Thing, error) { return list(ctx, podThing, "pod", "ps", "--format", "json") },
+		containerKind: func() ([]Thing, error) {
+			return list(ctx, containerThing, "ps", "-a", "--external", "--format", "json")
+		},
+		volumeKind:  func() ([]Thing, error) { return list(ctx, volumeThing, "volume", "ls", "--format", "json") },
+		networkKind: func() ([]Thing, error) { return list(ctx, networkThing, "network", "ls", "--format", "json") },
 	}
 	answers := map[string]chan answer{}
 	for kind, ask := range asks {
@@ -124,10 +129,11 @@ func list(ctx context.Context, make func(row) Thing, args ...string) ([]Thing, e
 }
 
 func podThing(r row) Thing {
-	t := Thing{Kind: podKind, Name: r.Name, Ref: r.ID, Labels: r.Labels, Whole: r.Status == "Running"}
+	t := Thing{Kind: podKind, Name: r.Name, Ref: r.ID, Labels: r.Labels, Whole: r.Status == "Running", Ran: true}
 	for _, c := range r.Containers {
 		t.Members = append(t.Members, c.Names)
 		t.Running = t.Running || c.Status == "running"
+		t.Ran = t.Ran && ran(c.Status)
 	}
 	return t
 }
@@ -136,8 +142,10 @@ func containerThing(r row) Thing {
 	var names []string
 	_ = json.Unmarshal(r.Names, &names)
 	return Thing{Kind: containerKind, Name: strings.Join(names, ","), Ref: r.ID, Labels: r.Labels, Pod: r.Pod != "",
-		Running: r.State == "running", Whole: r.State == "running", Started: time.Unix(r.StartedAt, 0)}
+		Half: r.State == "storage", Ran: ran(r.State), Running: r.State == "running", Whole: r.State == "running", Started: time.Unix(r.StartedAt, 0)}
 }
+
+func ran(state string) bool { return state == "running" || state == "exited" || state == "stopped" }
 
 func volumeThing(r row) Thing {
 	return Thing{Kind: volumeKind, Name: r.Name, Ref: r.Name, Labels: r.Labels}
@@ -175,9 +183,64 @@ func Stop(ctx context.Context, held *change.Held, things []Thing) error {
 	return nil
 }
 
-// Remove removes all that carries the id the proof is for, and nothing else: what it removes is chosen by the proof. The
-// caller holds that change, alone.
-func Remove(ctx context.Context, held *change.Held, proof change.Ended, router Router) ([]Thing, error) {
+// makes is the containers podman makes for the thing, by their exact names.
+func (t Thing) makes() []string {
+	switch t.Kind {
+	case networkKind:
+		return []string{t.Name + "-tools"}
+	case podKind:
+		return append(strings.Fields(t.Labels[makesLabel]), t.Ref[:12]+"-infra")
+	}
+	return nil
+}
+
+// halves is the half-made containers of exactly these names. One that podman makes at this moment looks the same, so it
+// asks again after a while, and gives those that are still so.
+func halves(ctx context.Context, all []Thing, names []string) ([]Thing, error) {
+	pick := func(things []Thing) (out []Thing) {
+		for _, t := range things {
+			if t.Half && slices.Contains(names, t.Name) {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+	first := pick(all)
+	if len(first) == 0 {
+		return nil, nil
+	}
+	time.Sleep(2 * time.Second)
+	again, err := Inventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(pick(again), func(t Thing) bool {
+		return !slices.ContainsFunc(first, func(f Thing) bool { return f.Ref == t.Ref })
+	}), nil
+}
+
+// drop removes one thing.
+func drop(ctx context.Context, t Thing) error {
+	args := map[string][]string{
+		podKind:       {"pod", "rm", "-f", "-t", "10", t.Ref},
+		containerKind: {"rm", "-f", "-v", "-t", "0", t.Ref},
+		volumeKind:    {"volume", "rm", t.Ref},
+		networkKind:   {"network", "rm", t.Ref},
+	}[t.Kind]
+	_, err := process.Combined(ctx, process.Call{Name: "podman " + t.Kind + " rm " + t.Name, Prog: "podman", Args: args})
+	if err != nil && t.Kind == volumeKind {
+		// one that kube play made goes with its pod
+		if _, gone := lookup(ctx, "volume", "exists", t.Ref); process.ExitCode(gone) == 1 {
+			return nil
+		}
+	}
+	return err
+}
+
+// Remove removes all that carries the id the proof is for, and what a killed podman left of it. before is the exact
+// names of the owner's folder, for its down alone: what has one of them and no id, from before there were ids, goes too.
+// The caller holds that change, alone.
+func Remove(ctx context.Context, held *change.Held, proof change.Ended, before Names, router Router) ([]Thing, error) {
 	id, _, err := proof.For()
 	if err != nil {
 		return nil, err
@@ -189,23 +252,29 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 	if err != nil {
 		return nil, err
 	}
-	var removed []Thing
-	for _, t := range Of(all, id) {
-		if t.Kind == containerKind && t.Pod {
+	var going []Thing
+	names := before[containerKind]
+	for _, t := range all {
+		if t.Half || t.ID() != id && (t.ID() != "" || !slices.Contains(before[t.Kind], t.Name)) {
 			continue
 		}
-		args := map[string][]string{
-			podKind:       {"pod", "rm", "-f", "-t", "10", t.Ref},
-			containerKind: {"rm", "-f", "-v", "-t", "0", t.Ref},
-			volumeKind:    {"volume", "rm", t.Ref},
-			networkKind:   {"network", "rm", t.Ref},
-		}[t.Kind]
+		names = append(names, t.makes()...)
+		if !t.Pod {
+			going = append(going, t)
+		}
+	}
+	half, err := halves(ctx, all, names)
+	if err != nil {
+		return nil, err
+	}
+	var removed []Thing
+	for _, t := range append(half, going...) {
 		if t.Kind == networkKind && router != nil {
 			if err := router.Remove(t.Name, t.Name); err != nil {
 				return removed, err
 			}
 		}
-		if _, err := process.Combined(ctx, process.Call{Name: "podman " + t.Kind + " rm " + t.Name, Prog: "podman", Args: args}); err != nil {
+		if err := drop(ctx, t); err != nil {
 			return removed, err
 		}
 		if t.Kind == networkKind {
@@ -216,6 +285,35 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 		removed = append(removed, t)
 	}
 	return removed, held.Forget()
+}
+
+// Names is the names of a workspace's things, by their kind.
+type Names map[string][]string
+
+// Names is the exact names of all that the folder's definition makes, its pods' containers too.
+func (s *System) Names() (Names, error) {
+	decl, services, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	folders, err := decl.Tools.Folders()
+	if err != nil {
+		return nil, err
+	}
+	apps, err := s.shapes(decl)
+	if err != nil {
+		return nil, err
+	}
+	parts, _, _, err := s.parts(decl, folders, services, apps, "")
+	if err != nil {
+		return nil, err
+	}
+	names := Names{}
+	for _, p := range parts {
+		names[p.kind] = append(names[p.kind], p.name)
+		names[containerKind] = append(names[containerKind], p.needs...)
+	}
+	return names, nil
 }
 
 // owned are the labels of a thing of the workspace, made from key.

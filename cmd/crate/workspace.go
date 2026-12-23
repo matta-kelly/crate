@@ -14,7 +14,6 @@ import (
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/machine"
-	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/router"
 	"github.com/matta-kelly/crate/internal/system"
@@ -22,10 +21,10 @@ import (
 
 // workspace is one checkout's running copy of its repo: its folder, its repo's name, and its own.
 type workspace struct {
-	root       string
-	repo       string
-	name       string
-	disposable []string // the folders [tools] volumes names: what is in them can be made again
+	root string
+	repo string
+	name string
+	home change.Home // its change
 }
 
 // openWorkspace reads the checkout that holds the caller's folder and settles its name.
@@ -54,14 +53,14 @@ func openWorkspace() (*workspace, error) {
 	if err := system.CheckName(name); err != nil {
 		return nil, err
 	}
-	disposable, err := decl.Tools.Folders()
+	home, err := change.Open(root)
 	if err != nil {
 		return nil, err
 	}
-	if len(disposable) == 0 {
-		disposable = []string{member.DefaultFolder}
+	if home.Name != "" {
+		name = home.Name // a folder that moved keeps the name it began with
 	}
-	return &workspace{root: root, repo: declared, name: name, disposable: disposable}, nil
+	return &workspace{root: root, repo: declared, name: name, home: home}, nil
 }
 
 // head is the commit the checkout is at; "" when it has none.
@@ -86,16 +85,15 @@ func (w *workspace) system(kind string, out io.Writer, rec *record.Run, pass []s
 
 // level brings the workspace level with its folder, and gives it with its change still held.
 func (w *workspace) level(ctx context.Context, out io.Writer, rec *record.Run) (*system.System, *change.Held, error) {
-	home, err := change.Open(w.root)
-	if err != nil {
+	if err := w.home.Make(); err != nil {
 		return nil, nil, err
 	}
-	held, err := change.Hold(ctx, home.ID)
+	held, err := change.Hold(ctx, w.home.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	s := w.system(system.Work, out, rec, nil)
-	s.Own(home)
+	s.Own(&w.home)
 	if err := s.Level(ctx, held); err != nil {
 		held.Release()
 		return nil, nil, err
