@@ -12,12 +12,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"debug/elf"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -302,6 +304,23 @@ func readTgz(t *testing.T, b []byte) (map[string]string, []string) {
 	return files, names
 }
 
+// modes gives each entry of a tar.gz with its mode, sorted: an install runs bin/crate and the hooks.
+func modes(t *testing.T, b []byte) string {
+	t.Helper()
+	gz, err := gzip.NewReader(bytes.NewReader(b))
+	must(t, err)
+	var entries []string
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if err == io.EOF {
+			sort.Strings(entries)
+			return strings.Join(entries, ", ")
+		}
+		must(t, err)
+		entries = append(entries, fmt.Sprintf("%s %o", h.Name, h.Mode))
+	}
+}
+
 // seedRelease puts a release with this asset in the stand-in (a nil asset is a release with none).
 func (r *rel) seedRelease(tag string, asset []byte) {
 	r.t.Helper()
@@ -356,6 +375,9 @@ func TestADryRunLeavesTheAssetAndTouchesNothingOutside(t *testing.T) {
 		if _, ok := files[want]; !ok {
 			t.Errorf("expected the entry %q, got %v", want, names)
 		}
+	}
+	if got := modes(t, b); got != "COMMIT 644, VERSION 644, bin/crate 755, hooks/post-receive 755, hooks/pre-receive 755, share/change-event.schema.json 644" {
+		t.Errorf("the entries and their modes: got %s", got)
 	}
 	if schema, err := os.ReadFile(filepath.Join("internal", "record", "change-event.schema.json")); err != nil || files["share/change-event.schema.json"] != string(schema) {
 		t.Errorf("share/change-event.schema.json: expected the file the binary embeds, got %q (%v)", files["share/change-event.schema.json"], err)

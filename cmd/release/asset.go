@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/ship"
 )
 
@@ -29,9 +29,9 @@ func assetFiles(root string, v version, commit string) ([]ship.File, error) {
 	}
 	defer os.RemoveAll(scratch)
 	binary := filepath.Join(scratch, "crate")
-	_, err = run(call{name: "go build", limit: limit.Build(), stream: true, prog: "go",
-		env: []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64"},
-		args: []string{"build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s", v.number, commit),
+	err = process.Run(context.Background(), process.Call{Prog: "go", Limit: limit.Build(), Stdout: os.Stderr, Stderr: os.Stderr,
+		Env: append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64"),
+		Args: []string{"build", "-trimpath", "-ldflags", fmt.Sprintf("-s -w -X main.version=%s -X main.commit=%s", v.number, commit),
 			"-o", binary, "./cmd/crate"}})
 	if err != nil {
 		return nil, err
@@ -63,29 +63,12 @@ func buildAsset(root string, files []ship.File) (string, error) {
 	if err := os.MkdirAll(dist, 0o755); err != nil {
 		return "", err
 	}
+	data, err := ship.Pack(files)
+	if err != nil {
+		return "", err
+	}
 	path := filepath.Join(dist, assetName)
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	for _, f := range files {
-		mode := int64(0o644)
-		if f.Exec {
-			mode = 0o755
-		}
-		if err := tw.WriteHeader(&tar.Header{Name: f.Name, Mode: mode, Size: int64(len(f.Data))}); err != nil {
-			return "", err
-		}
-		if _, err := tw.Write(f.Data); err != nil {
-			return "", err
-		}
-	}
-	if err := tw.Close(); err != nil {
-		return "", err
-	}
-	if err := gz.Close(); err != nil {
-		return "", err
-	}
-	return path, os.WriteFile(path, buf.Bytes(), 0o644)
+	return path, os.WriteFile(path, data, 0o644)
 }
 
 // hasHooks says the asset at path holds hooks/.

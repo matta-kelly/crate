@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -13,12 +14,9 @@ import (
 func init() {
 	register("hook", hookVerb)
 	register("queue", queueVerb)
-	register("postsubmit", postsubmitVerb)
-	register("ship", shipVerb)
-	register("cache", cacheVerb)
-	register("images", imagesVerb)
-	register("artifacts", artifactsVerb)
-	register("npm", npmVerb)
+	for name, run := range repoVerbs {
+		register(name, repoVerb(name, run))
+	}
 }
 
 const (
@@ -111,127 +109,35 @@ func queueVerb(args []string) error {
 	}
 }
 
-// postsubmitVerb runs the repo's postsubmit on main as it stands. Green releases main; red reverts the commits since
-// the last green main, through the queue.
-func postsubmitVerb(args []string) error {
-	usage := "crate postsubmit <bare repo>"
-	args, err := operands("postsubmit", usage, args)
-	if err != nil {
-		return err
-	}
-	if len(args) != 1 {
-		return usagef("%s", usage)
-	}
-	r, err := gate.Open(args[0])
-	if err != nil {
-		return err
-	}
-	if err := r.Postsubmit(os.Stdout); err != nil {
-		return commandExit(1)
-	}
-	return nil
+// repoVerbs are the verbs that do one job of a bare repo, each crate <name> <bare repo>. Its output is the run's;
+// started by the gate, in the background, it goes to <bare>/crate/<name>/run.log.
+var repoVerbs = map[string]func(*gate.Repo, io.Writer) error{
+	"postsubmit": (*gate.Repo).Postsubmit, // the slow sets on main as it stands: green releases main, red reverts it
+	"ship":       (*gate.Repo).Ship,       // the green main's apps, each image a check kept with its run files
+	"cache":      (*gate.Repo).Cache,      // the dev images this machine holds, and the green main's as :main
+	"images":     (*gate.Repo).Images,     // the declared images
+	"artifacts":  (*gate.Repo).Artifacts,  // the declared artifacts
+	"npm":        (*gate.Repo).Npm,        // each npm version, on its GitHub release
 }
 
-// shipVerb publishes the green main's apps: each image a check kept, and its run files beside it, then its pin line.
-func shipVerb(args []string) error {
-	usage := "crate ship <bare repo>"
-	args, err := operands("ship", usage, args)
-	if err != nil {
-		return err
+// repoVerb is the verb name of repoVerbs: a run that failed has said why, so crate exits 1 and adds nothing.
+func repoVerb(name string, run func(*gate.Repo, io.Writer) error) verb {
+	return func(args []string) error {
+		usage := "crate " + name + " <bare repo>"
+		args, err := operands(name, usage, args)
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return usagef("%s", usage)
+		}
+		r, err := gate.Open(args[0])
+		if err != nil {
+			return err
+		}
+		if run(r, os.Stdout) != nil {
+			return commandExit(1)
+		}
+		return nil
 	}
-	if len(args) != 1 {
-		return usagef("%s", usage)
-	}
-	r, err := gate.Open(args[0])
-	if err != nil {
-		return err
-	}
-	if err := r.Ship(os.Stdout); err != nil {
-		return commandExit(1)
-	}
-	return nil
-}
-
-// cacheVerb pushes each dev image this machine holds that is not pushed yet, and the green main's as :main
-// (gate.Cache). Its output is the run's; detached, it goes to <bare>/crate/cache/run.log.
-func cacheVerb(args []string) error {
-	usage := "crate cache <bare repo>"
-	args, err := operands("cache", usage, args)
-	if err != nil {
-		return err
-	}
-	if len(args) != 1 {
-		return usagef("%s", usage)
-	}
-	r, err := gate.Open(args[0])
-	if err != nil {
-		return err
-	}
-	if err := r.Cache(os.Stdout); err != nil {
-		return commandExit(1)
-	}
-	return nil
-}
-
-// imagesVerb publishes each declared image of the green main not yet published (gate.Images). Its output is the run's;
-// detached, it goes to <bare>/crate/images/run.log.
-func imagesVerb(args []string) error {
-	usage := "crate images <bare repo>"
-	args, err := operands("images", usage, args)
-	if err != nil {
-		return err
-	}
-	if len(args) != 1 {
-		return usagef("%s", usage)
-	}
-	r, err := gate.Open(args[0])
-	if err != nil {
-		return err
-	}
-	if err := r.Images(os.Stdout); err != nil {
-		return commandExit(1)
-	}
-	return nil
-}
-
-// artifactsVerb publishes each declared artifact of the green main not yet published (gate.Artifacts). Its output is
-// the run's; detached, it goes to <bare>/crate/artifacts/run.log.
-func artifactsVerb(args []string) error {
-	usage := "crate artifacts <bare repo>"
-	args, err := operands("artifacts", usage, args)
-	if err != nil {
-		return err
-	}
-	if len(args) != 1 {
-		return usagef("%s", usage)
-	}
-	r, err := gate.Open(args[0])
-	if err != nil {
-		return err
-	}
-	if err := r.Artifacts(os.Stdout); err != nil {
-		return commandExit(1)
-	}
-	return nil
-}
-
-// npmVerb puts each npm version of the green main not attached yet on its GitHub release, which the repo's workflow
-// publishes (gate.Npm). Its output is the run's; detached, it goes to <bare>/crate/npm/run.log.
-func npmVerb(args []string) error {
-	usage := "crate npm <bare repo>"
-	args, err := operands("npm", usage, args)
-	if err != nil {
-		return err
-	}
-	if len(args) != 1 {
-		return usagef("%s", usage)
-	}
-	r, err := gate.Open(args[0])
-	if err != nil {
-		return err
-	}
-	if err := r.Npm(os.Stdout); err != nil {
-		return commandExit(1)
-	}
-	return nil
 }

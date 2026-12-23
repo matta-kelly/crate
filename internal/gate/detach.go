@@ -31,28 +31,21 @@ const (
 // not on their GitHub release yet (StartNpm), and a postsubmit that crate could not run (startRetry), so none of them,
 // when it cannot start, ever holds the queue.
 func (r *Repo) StartWorker() (string, error) {
-	var ship, cache error
-	if err := r.StartShip(); err != nil {
-		ship = fmt.Errorf("the publish did not start: %w", err)
-	}
-	if err := r.StartCache(); err != nil {
-		cache = fmt.Errorf("the dev image cache did not start: %w", err)
-	}
-	var images error
-	if err := r.StartImages(); err != nil {
-		images = fmt.Errorf("the images' publish did not start: %w", err)
-	}
-	var artifacts error
-	if err := r.StartArtifacts(); err != nil {
-		artifacts = fmt.Errorf("the artifacts' publish did not start: %w", err)
-	}
-	var npm error
-	if err := r.StartNpm(); err != nil {
-		npm = fmt.Errorf("the npm release did not start: %w", err)
-	}
-	var retry error
-	if err := r.startRetry(); err != nil {
-		retry = fmt.Errorf("the postsubmit to run again did not start: %w", err)
+	var failed []error
+	for _, job := range []struct {
+		what  string
+		start func() error
+	}{
+		{"the publish", r.StartShip},
+		{"the dev image cache", r.StartCache},
+		{"the images' publish", r.StartImages},
+		{"the artifacts' publish", r.StartArtifacts},
+		{"the npm release", r.StartNpm},
+		{"the postsubmit to run again", r.startRetry},
+	} {
+		if err := job.start(); err != nil {
+			failed = append(failed, fmt.Errorf("%s did not start: %w", job.what, err))
+		}
 	}
 	state, err := r.startWorker()
 	var worker error
@@ -60,7 +53,7 @@ func (r *Repo) StartWorker() (string, error) {
 		worker = fmt.Errorf("its worker did not start: %w", err)
 	}
 	var side error
-	if joined := errors.Join(ship, cache, images, artifacts, npm, retry); joined != nil {
+	if joined := errors.Join(failed...); joined != nil {
 		side = &SideJobError{Err: joined}
 	}
 	return state, errors.Join(worker, side)

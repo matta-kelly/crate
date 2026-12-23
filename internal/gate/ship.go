@@ -99,8 +99,7 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 // before [[apps]]: the repo's one app published at that commit's build number, which decl, a crate.toml of [[apps]],
 // names, so no tag is pushed again. old says the file is of that form and decl gives its place.
 func (r *Repo) publishedRefs(decl declaration.Declaration) (refs []string, old bool) {
-	data, _ := os.ReadFile(r.state("ship", "published"))
-	refs = strings.Fields(string(data))
+	refs = r.stateLines("ship", "published")
 	if len(refs) != 1 || !commitID.MatchString(refs[0]) || len(decl.Apps) == 0 {
 		return refs, false
 	}
@@ -130,25 +129,10 @@ func (r *Repo) migratePublished() error {
 	return os.WriteFile(r.state("ship", "published"), []byte(text), 0o644)
 }
 
-// StartShip starts crate ship <bare> when the green main has an app to publish and no publish runs. Its output goes to
-// ship/run.log.
+// StartShip starts crate ship <bare> when the green main has an app to publish.
 func (r *Repo) StartShip() error {
 	_, todo, err := r.shipWork(process.Once(context.Background()))
-	if errors.Is(err, process.ErrNotKnown) {
-		return nil // the store is busy: the next start asks again
-	}
-	if err != nil || len(todo) == 0 {
-		return err
-	}
-	if err := os.MkdirAll(r.state("ship"), 0o755); err != nil {
-		return err
-	}
-	unlock, free, err := r.tryLock("ship/ship.lock")
-	if err != nil || !free {
-		return err
-	}
-	unlock()
-	return r.detach("ship/run.log", "ship", r.Bare)
+	return r.startJob("ship", len(todo) > 0, err)
 }
 
 // Ship publishes the green main's apps until none is left, reading the green main again after each run, so a main
@@ -156,49 +140,40 @@ func (r *Repo) StartShip() error {
 // the next start tries it again. A main that went green as the run ended found the lock held and started nothing, so
 // the run starts once more after it, when the green main is not the one that failed.
 func (r *Repo) Ship(out io.Writer) error {
-	failed, err := r.shipAll(out)
+	failed := "" // the green main whose publish failed
+	err := r.runJob("ship", func(ctx context.Context) (more bool, err error) {
+		if err := r.migratePublished(); err != nil {
+			return false, err
+		}
+		defer func() {
+			if !more {
+				r.dropKept(out)
+			}
+		}()
+		main, todo, err := r.shipWork(ctx)
+		if err != nil {
+			failed = main
+			fmt.Fprintf(out, "crate: the apps to publish: %v\n", err)
+			return false, ErrRefused
+		}
+		for _, w := range todo {
+			if r.publishApp(ctx, main, w, out) == nil {
+				continue
+			}
+			if r.greenMain() == main {
+				failed = main
+				return false, ErrRefused
+			}
+			break // a newer main went green: its apps are read again
+		}
+		return len(todo) > 0, nil
+	})
 	if g := r.greenMain(); err == nil || g != failed {
 		if serr := r.StartShip(); serr != nil {
 			fmt.Fprintf(out, "crate: the next publish did not start: %v\n", serr)
 		}
 	}
 	return err
-}
-
-// shipAll is Ship's run under the lock. It gives the green main whose publish failed, with the error.
-func (r *Repo) shipAll(out io.Writer) (string, error) {
-	if err := os.MkdirAll(r.state("ship"), 0o755); err != nil {
-		return "", err
-	}
-	unlock, err := r.lock("ship/ship.lock")
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	if err := r.migratePublished(); err != nil {
-		return "", err
-	}
-	// every lookup of this run waits for a busy store within one budget
-	ctx := process.EnsureBudget(context.Background(), limit.Busy())
-	defer r.dropKept(out)
-	for {
-		main, todo, err := r.shipWork(ctx)
-		if err != nil {
-			fmt.Fprintf(out, "crate: the apps to publish: %v\n", err)
-			return main, ErrRefused
-		}
-		if len(todo) == 0 {
-			return "", nil
-		}
-		for _, w := range todo {
-			if err := r.publishApp(ctx, main, w, out); err != nil {
-				if r.greenMain() == main {
-					return main, ErrRefused
-				}
-				break // a newer main went green: its apps are read again
-			}
-		}
-	}
 }
 
 // publishApp pushes the app's kept image as <publish>:<tag>, then its run files, stamped with that tag, as
@@ -250,17 +225,9 @@ func (r *Repo) publishApp(ctx context.Context, main string, w shipped, out io.Wr
 	if files, err = ship.Stamp(files, w.tag); err != nil {
 		return fail(step, err)
 	}
-	created, err := r.git("log", "-1", "--format=%cI", commit)
+	source, when, err := r.origin(commit)
 	if err != nil {
 		return fail(step, err)
-	}
-	when, err := time.Parse(time.RFC3339, created)
-	if err != nil {
-		return fail(step, err)
-	}
-	source := ""
-	if url, err := r.git("remote", "get-url", "github"); err == nil {
-		source = ship.Source(url)
 	}
 	target := ship.Quadlets(a.Publish)
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Push())

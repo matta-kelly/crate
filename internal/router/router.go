@@ -18,6 +18,7 @@ import (
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
+	"github.com/matta-kelly/crate/internal/state"
 )
 
 // image is the router's pinned Caddy, the copy's image.
@@ -97,13 +98,9 @@ func (r *Router) config() (config, error) {
 	}
 	c.state = os.Getenv("WORKSPACE_ROUTER_STATE")
 	if c.state == "" {
-		base := os.Getenv("XDG_STATE_HOME")
-		if base == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return config{}, fmt.Errorf("the router's state folder: %w", err)
-			}
-			base = filepath.Join(home, ".local", "state")
+		base, err := state.Home()
+		if err != nil {
+			return config{}, fmt.Errorf("the router's state folder: %w", err)
 		}
 		c.state = filepath.Join(base, "workspace-router")
 	}

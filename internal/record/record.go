@@ -29,6 +29,7 @@ import (
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/secrets"
+	"github.com/matta-kelly/crate/internal/state"
 )
 
 // Schema is the change_event contract, version 1: a JSON Schema, 2020-12.
@@ -515,13 +516,9 @@ func (l *logFile) ensure(text string) {
 
 // Person is a person's record file: $XDG_STATE_HOME/crate/log.jsonl, ~/.local/state when it is unset.
 func Person() string {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		base = filepath.Join(home, ".local", "state")
+	base, err := state.Home()
+	if err != nil {
+		return ""
 	}
 	return filepath.Join(base, "crate", "log.jsonl")
 }

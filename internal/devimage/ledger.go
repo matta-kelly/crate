@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/record"
+	"github.com/matta-kelly/crate/internal/state"
 )
 
 // The ledger: crate's own list of the dev images it made or pulled on this machine, never a copy of the store: each
@@ -30,27 +30,17 @@ func ledgerPath() string { return filepath.Join(machine.StateHome(), "crate", "d
 // change gives the lines it was given.
 func changeLedger(change func(lines []string) []string) error {
 	path := ledgerPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	unlock, err := state.Lock(path+".lock", true)
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
+	defer unlock()
 	have := readLedger()
 	want := change(slices.Clone(have))
 	if slices.Equal(have, want) {
 		return nil
 	}
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, []byte(strings.Join(want, "\n")+"\n"), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return state.Write(path, []byte(strings.Join(want, "\n")+"\n"))
 }
 
 // readLedger is the ledger's lines; a machine with none has no dev image of crate's. A file that cannot be read, or
@@ -78,17 +68,11 @@ func validEntry(line string) bool {
 // ($XDG_STATE_HOME/crate/log.jsonl) that says why. It gives the lines the ledger then holds.
 func resetLedger(cause error) []string {
 	path := ledgerPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	unlock, err := state.Lock(path+".lock", true)
 	if err != nil {
 		return nil
 	}
-	defer lock.Close()
-	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil {
-		return nil
-	}
+	defer unlock()
 	data, err := os.ReadFile(path)
 	lines := strings.Fields(string(data))
 	if err == nil && !slices.ContainsFunc(lines, func(l string) bool { return !validEntry(l) }) {

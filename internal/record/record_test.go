@@ -118,9 +118,16 @@ func TestSummaryWithNoSteps(t *testing.T) {
 }
 
 func TestPerson(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", "/s")
-	if got := Person(); got != "/s/crate/log.jsonl" {
-		t.Errorf("Person() = %q", got)
+	for _, row := range []struct{ state, home, want string }{
+		{"/s", "/h", "/s/crate/log.jsonl"},
+		{"", "/h", "/h/.local/state/crate/log.jsonl"},
+		{"", "", ""}, // no place for a record: a line is dropped, never written in the caller's folder
+	} {
+		t.Setenv("XDG_STATE_HOME", row.state)
+		t.Setenv("HOME", row.home)
+		if got := Person(); got != row.want {
+			t.Errorf("XDG_STATE_HOME=%q HOME=%q: expected %q, got %q", row.state, row.home, row.want, got)
+		}
 	}
 }
 

@@ -7,10 +7,8 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strings"
 
 	"github.com/matta-kelly/crate/internal/devimage"
-	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/ship"
@@ -35,12 +33,6 @@ func (r *Repo) devImage(commit string) (image, hash string, ok bool) {
 	return image, hash, err == nil
 }
 
-// cacheState reads a file of the cache's state as its lines.
-func (r *Repo) cacheState(name string) []string {
-	data, _ := os.ReadFile(r.state("cache", name))
-	return strings.Fields(string(data))
-}
-
 // cacheWork is what a run has to do: the hashes this machine holds that are not pushed yet, and the green main's hash
 // when :main is not at it yet and this machine holds its image ("" for none).
 func (r *Repo) cacheWork(ctx context.Context) (image string, push []string, point string, err error) {
@@ -59,67 +51,42 @@ func (r *Repo) cacheWork(ctx context.Context) (image string, push []string, poin
 		rec.End(record.VerdictOf(err), record.Detail{Ref: image, FailedCheck: record.Held, Reason: err.Error()})
 		return image, nil, "", err
 	}
-	pushed := r.cacheState("pushed")
+	pushed := r.stateLines("cache", "pushed")
 	for _, hash := range held {
 		if !slices.Contains(pushed, hash) {
 			push = append(push, hash)
 		}
 	}
-	if current := r.cacheState("main"); (len(current) == 0 || current[0] != mainHash) && slices.Contains(held, mainHash) {
+	if current := r.stateLines("cache", "main"); (len(current) == 0 || current[0] != mainHash) && slices.Contains(held, mainHash) {
 		point = mainHash
 	}
 	return image, push, point, nil
 }
 
-// StartCache starts crate cache <bare> when there is work and no run holds the lock. Its output goes to cache/run.log.
+// StartCache starts crate cache <bare> when there is a push or a move to do.
 func (r *Repo) StartCache() error {
 	_, push, point, err := r.cacheWork(process.Once(context.Background()))
-	if errors.Is(err, process.ErrNotKnown) {
-		return nil // the store is busy: the next start asks again
-	}
-	if err != nil || (len(push) == 0 && point == "") {
-		return err
-	}
-	if err := os.MkdirAll(r.state("cache"), 0o755); err != nil {
-		return err
-	}
-	unlock, free, err := r.tryLock("cache/cache.lock")
-	if err != nil || !free {
-		return err
-	}
-	unlock()
-	return r.detach("cache/run.log", "cache", r.Bare)
+	return r.startJob("cache", len(push) > 0 || point != "", err)
 }
 
 // Cache pushes each dev image this machine holds that is not pushed yet, then the green main's as :main, until
-// nothing is left. A failure ends the run, recorded; the next start tries again.
+// nothing is left.
 func (r *Repo) Cache(out io.Writer) error {
-	if err := os.MkdirAll(r.state("cache"), 0o755); err != nil {
-		return err
-	}
-	unlock, err := r.lock("cache/cache.lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	ctx := process.EnsureBudget(context.Background(), limit.Busy()) // every lookup of this run waits within one budget
-	for {
+	return r.runJob("cache", func(ctx context.Context) (bool, error) {
 		image, push, point, err := r.cacheWork(ctx)
 		if errors.Is(err, process.ErrNotKnown) {
 			fmt.Fprintf(out, "crate: the store did not answer: %v; the next start tries again\n", err)
-			return nil
+			return false, nil
 		}
 		if err != nil {
 			fmt.Fprintf(out, "crate: the dev images on this machine: %v\n", err)
-			return ErrRefused
+			return false, ErrRefused
 		}
 		if len(push) == 0 && point == "" {
-			return nil
+			return false, nil
 		}
-		if err := r.cacheOnce(image, push, point, out); err != nil {
-			return err
-		}
-	}
+		return true, r.cacheOnce(image, push, point, out)
+	})
 }
 
 // cacheOnce is one run of the cache: each push, then the move of :main, each a step of the record.
@@ -162,17 +129,4 @@ func (r *Repo) cacheOnce(image string, push []string, point string, out io.Write
 	}
 	rec.End(record.Pass, record.Detail{Ref: image})
 	return nil
-}
-
-// appendState adds line to the state file name in folder.
-func (r *Repo) appendState(folder, name, line string) error {
-	f, err := os.OpenFile(r.state(folder, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintln(f, line); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }

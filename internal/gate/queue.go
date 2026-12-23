@@ -16,6 +16,7 @@ import (
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/secrets"
+	"github.com/matta-kelly/crate/internal/state"
 	"github.com/matta-kelly/crate/internal/status"
 )
 
@@ -92,11 +93,7 @@ func (r *Repo) changeQueue(change func([]Entry) ([]Entry, error)) error {
 	if err != nil {
 		return err
 	}
-	tmp := r.state("queue.json.new")
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, r.state("queue.json"))
+	return state.Write(r.state("queue.json"), append(data, '\n'))
 }
 
 func position(q []Entry, sha string) int {
