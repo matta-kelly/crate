@@ -36,6 +36,9 @@ type one struct {
 	base string // the one it has when nothing is made to fail
 }
 
+// counts is the part that each machine file has.
+const counts = "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\n"
+
 const busybox = "docker.io/library/busybox"
 
 // born is a service that keeps, in its volume, a word it made up at its first start, and serves it.
@@ -84,6 +87,7 @@ func newWorld(t *testing.T, path, image string, files map[string]string) *one {
 	for path, text := range all {
 		w.put("clone", path, text)
 	}
+	w.put(".", "machine.toml", counts+"[round]\nact = true\n")
 	w.in(dir, "git", "init", "-q", "--bare", "server.git")
 	w.in(w.root, "git", "init", "-q", "-b", "main")
 	w.in(w.root, "git", "config", "user.name", "t")
@@ -189,7 +193,7 @@ func (w *one) command(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command(crateBin, args...)
 	cmd.Dir = dir
 	cmd.Env = append(filterEnv(os.Environ(), "PATH", "CONTAINER_HOST", "CRATE_LIMIT_SCALE"),
-		"PATH="+w.path, "CRATE_SLICE="+w.slice, "CRATE_JOURNAL=off", "CRATE_MACHINE="+w.at("no-machine.toml"),
+		"PATH="+w.path, "CRATE_SLICE="+w.slice, "CRATE_JOURNAL=off", "CRATE_MACHINE="+w.at("machine.toml"),
 		"XDG_STATE_HOME="+w.at("state"), "XDG_CONFIG_HOME="+w.at("config"), "CRATE_LOGS="+w.at("logs"), "CRATE_EVENTS="+w.at("events"),
 		"WORKSPACE_ROUTER="+w.name+"-router", "WORKSPACE_ROUTER_PORT=1", "WORKSPACE_ROUTER_STATE="+w.at("router"))
 	cmd.Env = append(cmd.Env, w.env...)
@@ -769,7 +773,7 @@ func TestCase6ALandedFolderGoesAndOneWithMoreStays(t *testing.T) {
 		time.AfterFunc(5*time.Second, func() { _ = os.WriteFile(filepath.Join(dir, "build/done"), nil, 0o644) })
 	})
 	must(t, busy.Wait())
-	if !strings.Contains(said, "waits for the crate commands") || !strings.Contains(said, "kept: it holds late.txt") {
+	if !strings.Contains(said, "waits for crate run sh -c") || !strings.Contains(said, "kept: it holds late.txt") {
 		t.Errorf("a land beside a command said\n%s", said)
 	}
 	w.keeps("kept for a file", was)

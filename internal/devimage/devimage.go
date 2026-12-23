@@ -77,6 +77,15 @@ func Ref(o Options) (string, error) {
 	return "", fmt.Errorf("neither %s:%s nor %s:main exists", p.image, hash, p.image)
 }
 
+// Tag is <image>:<hash>, which Local puts in this machine's store. It only reads git.
+func Tag(o Options) (string, error) {
+	p, hash, err := openAtHash(o)
+	if err != nil {
+		return "", err
+	}
+	return p.image + ":" + hash, nil
+}
+
 // Source is how Local got the image: the machine's copy, a pull, or a build.
 type Source string
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
@@ -15,47 +16,72 @@ import (
 	"github.com/matta-kelly/crate/internal/system"
 )
 
-func init() {
-	register("status", func(args []string) error { return look("status", args) })
-	register("round", func(args []string) error { return look("round", args) })
-}
+func init() { register("round", roundVerb) }
 
-// look says of each change, or of the one of a folder, what it is and what the timer does with it now, or at -at. round
-// then does it, but for another time than now it only says.
-func look(verb string, args []string) error {
-	usage := "crate " + verb + " [-at <RFC3339>] [<folder>]"
-	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
+const roundUsage = "crate round [-at <RFC3339>] [<folder>]"
+
+// roundVerb says of each change, or of the one of a folder, what it is and what the timer does with it, and does it when the
+// machine file has [round] act. For another time than now (-at) it only says.
+func roundVerb(args []string) error {
+	flags := flag.NewFlagSet("round", flag.ContinueOnError)
 	at := flags.String("at", "", "")
-	if err := parseFlags(flags, usage, args); err != nil {
+	if err := parseFlags(flags, roundUsage, args); err != nil {
 		return err
 	}
-	now, only, err := time.Now(), "", error(nil)
+	now, err := time.Now(), error(nil)
 	if *at != "" {
 		now, err = time.Parse(time.RFC3339, *at)
 	}
 	if err != nil || flags.NArg() > 1 {
-		return usagef("%s", usage)
+		return usagef("%s", roundUsage)
 	}
-	if flags.NArg() == 1 {
-		if only, err = filepath.Abs(flags.Arg(0)); err != nil {
-			return err
-		}
+	act, err := roundActs()
+	if err != nil {
+		return err
 	}
 	things, err := system.Inventory(context.Background())
 	if err != nil {
 		return err
 	}
-	seen, others := map[string]bool{}, 0
-	for _, t := range things {
-		if folder := t.Folder(); folder == "" {
-			others++
-		} else if !seen[folder] && (only == "" || only == folder) {
-			seen[folder] = true
-			err = errors.Join(err, tend(context.Background(), folder, things, now, verb == "round" && *at == ""))
+	folders, err := changes(things, flags.Arg(0))
+	for _, folder := range folders {
+		err = errors.Join(err, tend(context.Background(), folder, things, now, act && *at == ""))
+	}
+	fmt.Printf("%d changes, and %d things of no folder, which crate never touches\n", len(folders), len(unowned(things)))
+	if !act {
+		fmt.Println(onlySays())
+	}
+	return err
+}
+
+// roundActs is the machine file's [round] act.
+func roundActs() (bool, error) {
+	cfg, err := machine.Read(machine.Path())
+	return cfg != nil && cfg.RoundActs, err
+}
+
+func onlySays() string {
+	return "crate round only lists, and stops and removes nothing: [round] act is not true in " + machine.Path()
+}
+
+// changes are the folders that own something, or the one asked for when it does, in order.
+func changes(things []system.Thing, only string) (folders []string, err error) {
+	if only != "" {
+		if only, err = filepath.Abs(only); err != nil {
+			return nil, err
 		}
 	}
-	fmt.Printf("%d changes, and %d things of no folder, which crate never touches\n", len(seen), others)
-	return err
+	for _, t := range things {
+		if folder := t.Folder(); folder != "" && (only == "" || only == folder) {
+			folders = append(folders, folder)
+		}
+	}
+	slices.Sort(folders)
+	return slices.Compact(folders), nil
+}
+
+func unowned(things []system.Thing) []system.Thing {
+	return slices.DeleteFunc(slices.Clone(things), func(t system.Thing) bool { return t.Folder() != "" })
 }
 
 // tend says what one change is and what the timer does with it. With act it reads it again, alone in it, and does that: a
@@ -79,7 +105,11 @@ func tend(ctx context.Context, folder string, things []system.Thing, now time.Ti
 	}
 	f := system.Read(things, folder)
 	a := change.Decide(f, now)
-	fmt.Printf("%s: there %v, running %v, last use or edit %s: %s. %s\n", folder, f.There, f.Running, f.Last.Format(time.RFC3339), a.Do, a.Why)
+	last := "not known"
+	if !f.Last.IsZero() {
+		last = f.Last.Format(time.RFC3339)
+	}
+	fmt.Printf("%s: there %v, running %v, last use or edit %s: %s. %s\n", folder, f.There, f.Running, last, a.Do, a.Why)
 	for _, t := range system.Of(things, folder) {
 		fmt.Printf("  %s %s\n", t.Kind, t.Name)
 	}

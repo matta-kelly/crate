@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
+	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/record"
@@ -91,6 +92,18 @@ func (s *System) Level(ctx context.Context) (held *change.Held, err error) {
 // attempt says whether the workspace was made as one: it is one until its down, whoever asks.
 func (s *System) attempt() bool { return change.Note(s.spec.Checkout, attemptNote) != "" }
 
+// Same says whether the workspace is what its folder asks for now, by the things podman keeps, and changes nothing.
+func (s *System) Same(ctx context.Context, things []Thing) (same bool, err error) {
+	if s.attempt() {
+		s.spec.Kind = Attempt
+	}
+	s.known = things
+	if s.image, err = devimage.Tag(devimage.Options{Root: s.spec.Checkout}); err != nil {
+		return false, err
+	}
+	return s.level(ctx, nil, false)
+}
+
 // Services makes the services again, with their data, and the rest as Level does.
 func (s *System) Services(ctx context.Context) (*change.Held, error) {
 	s.again = stamp()
@@ -158,13 +171,13 @@ func (s *System) Land(ctx context.Context, sent, as string) error {
 	return nil
 }
 
-// lock holds the workspace's name for the change, and says so when it has to wait for it. Its folder is seen by that.
+// lock holds the workspace's name for the change, and says for whom when it has to wait. Its folder is seen by that.
 func (s *System) lock(ctx context.Context, alone bool) (*change.Held, error) {
 	soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	held, err := change.Hold(soon, s.spec.Checkout, s.spec.Name, alone)
 	if err != nil && ctx.Err() == nil {
-		fmt.Fprintf(s.out(), "crate: %s waits for the crate commands that are in it\n", s.spec.Name)
+		fmt.Fprintf(s.out(), "crate: %s waits for %s\n", s.spec.Name, cmp.Or(strings.Join(change.Users(s.spec.Name), ", "), "a crate command that is in it"))
 		long, cancel := context.WithTimeout(ctx, limit.Up())
 		defer cancel()
 		held, err = change.Hold(long, s.spec.Checkout, s.spec.Name, alone)
@@ -178,9 +191,11 @@ func (s *System) lock(ctx context.Context, alone bool) (*change.Held, error) {
 // level compares each part with what is there, and says whether they are the same. With act it makes them the same,
 // but after a podman that was killed or failed it only clears what that left, and the next look makes it all again.
 func (s *System) level(ctx context.Context, held *change.Held, act bool) (same bool, err error) {
-	things, err := Inventory(ctx)
-	if err != nil {
-		return false, err
+	things := s.known
+	if things == nil {
+		if things, err = Inventory(ctx); err != nil {
+			return false, err
+		}
 	}
 	have := map[string]Thing{}
 	for _, t := range things {

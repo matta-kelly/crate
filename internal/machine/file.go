@@ -62,6 +62,8 @@ type Config struct {
 	// RouterDomain is the name the node's proxy serves the router at, over HTTPS: a workspace answers at
 	// <workspace>.<domain>. "" for none.
 	RouterDomain string
+	// RoundActs is whether crate round does what it says. Without it, it only says.
+	RoundActs bool
 }
 
 // Defaults is the machine of no machine file: one of each counted kind at once, and the default line.
@@ -72,7 +74,7 @@ func Defaults() *Config {
 // Read reads the machine file at path. A path with no file gives nil and no error. A file that cannot be read,
 // parsed or accepted is an error that names the file and the key. The file holds crate's keys only: [count],
 // [slice] memory, the line crate draws under its own work, [router] address, the IP the workspace router listens on (a
-// mesh address, so the node's proxy reaches it), and [router] domain, the name the node's proxy serves it at.
+// mesh address, so the node's proxy reaches it), [router] domain, the name the node's proxy serves it at, and [round] act.
 func Read(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -90,6 +92,9 @@ func Read(path string) (*Config, error) {
 			Address string `toml:"address"`
 			Domain  string `toml:"domain"`
 		} `toml:"router"`
+		Round struct {
+			Act bool `toml:"act"`
+		} `toml:"round"`
 	}
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&raw); err != nil {
 		var unknown *toml.StrictMissingError
@@ -98,11 +103,11 @@ func Read(path string) (*Config, error) {
 			for i, e := range unknown.Errors {
 				keys[i] = strings.Join(e.Key(), ".")
 			}
-			return nil, fmt.Errorf("machine file %s: crate does not know the key %s; the file holds [count], [slice] memory, [router] address and [router] domain", path, strings.Join(keys, ", "))
+			return nil, fmt.Errorf("machine file %s: crate does not know the key %s; the file holds [count], [slice] memory, [router] address, [router] domain and [round] act", path, strings.Join(keys, ", "))
 		}
 		return nil, fmt.Errorf("machine file %s: %w", path, err)
 	}
-	cfg := &Config{Line: DefaultLine, RouterAddress: DefaultRouterAddress}
+	cfg := &Config{Line: DefaultLine, RouterAddress: DefaultRouterAddress, RoundActs: raw.Round.Act}
 	for key, dst := range map[string]*int{"check": &cfg.Count.Check, "postsubmit": &cfg.Count.Postsubmit, "attempt": &cfg.Count.Attempt} {
 		if *dst, err = number(key, raw.Count[key]); err != nil {
 			return nil, fmt.Errorf("machine file %s: %w", path, err)

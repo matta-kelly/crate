@@ -57,6 +57,19 @@ func Decide(f Facts, now time.Time) Action {
 	return a
 }
 
+// Next is what the timer does with the change next, and when, if nobody uses or edits it until then.
+func (f Facts) Next(now time.Time) (Do, time.Time) {
+	switch a := Decide(f, now); {
+	case a.Do != Nothing:
+		return a.Do, now
+	case f.There && f.Running && !f.Last.IsZero():
+		return Stop, f.Last.Add(quiet)
+	case f.Gone:
+		return Remove, a.Absent.Add(absent)
+	}
+	return Nothing, time.Time{}
+}
+
 // Ended is the proof that a change ended, and every removal takes one. Only this package makes one: Decide after a week
 // with no folder, Asked and Left for the owner, Landed for a change that is whole on main. The zero Ended proves nothing.
 type Ended struct {

@@ -45,7 +45,8 @@ In a checkout:
 | `logs [tools\|<app>\|<service>]` | Prints a member's output |
 | `services` | Plays the services again |
 | `down [<path>]` | Removes all of the workspace, its data too. The folder stays |
-| `status [-at <time>] [<path>]` | Says of each workspace what the clean-up does with it, and does nothing |
+| `status [-all] [<path>]` | One table: each workspace, what it is now, and what the clean-up does with it next |
+| `round [-at <time>] [<path>]` | The clean-up ([below](#the-clean-up)) |
 | `name` | Prints the workspace's name |
 | `land [--no-wait]` | Lands HEAD through the merge queue ([The merge queue](#the-merge-queue)) |
 | `dev-image <hash\|ref\|local> [--rev <commit>]` | Finds or makes the dev image ([The dev image](#the-dev-image)) |
@@ -72,6 +73,14 @@ In a checkout:
   names
 - `down`: a second `down` changes nothing. With a path, it ends the workspace of a folder that is no longer there, and it
   refuses while a folder is at that path
+- `status` changes nothing. A `-` is nothing to say
+  - `STATE`: `running`, `stopped`, or `in use` by a crate command, which it names below the table
+  - `LEVEL`: whether the workspace is what its folder asks for now. If not, the next `up` or `run` makes it so
+  - `LAST USED`: the last crate command in it, or the last edit that git sees
+  - `NEXT`: what the clean-up does, and when, if nobody uses it until then
+  - what crate cannot tell is `not known`, and why is below the table. So are the things that no workspace owns: crate
+    never touches them. `-all` names each one
+- a verb that waits for another crate command in the same workspace, or for an attempt's turn, says so at once, and for what
 
 On the server, as the account that holds the bare repos. These verbs also send their record to the system journal
 ([The record](#the-record)):
@@ -101,9 +110,17 @@ A workspace belongs to its folder's real, absolute path, and each thing it makes
 - when another workspace has the name, or things with no such label have it, `up`, `run` and `down` say `conflict` with what
   has it, and change nothing
 
+### The clean-up
+
 `crate round` is the clean-up. It stops a workspace that nobody used or edited for a day, and its data stays. It removes one
 whose folder is gone for a week, by a look each day. When the folder above it is not there either (a disk that is not
 mounted), or cannot be read, it does nothing. `crate round -at <time>` only says what it would do then.
+
+It acts only when the machine file has `[round] act = true`. Without that it says what it would do, and does nothing.
+`units/` holds its timer and its service, `crate-round@<account>`, for the account that has the workspaces. They run it each
+hour. crate installs neither: the node's own configuration does, and switches the timer on.
+
+What a workspace is made of:
 
 ```
 <workspace>
@@ -392,6 +409,7 @@ crate does not know is an error. No file means the defaults.
 | `[slice] memory` | `"25%"` | crate's memory line: a share (`"25%"`) or a size (`"8G"`) |
 | `[router] address` | `127.0.0.1` | The IP the workspace router listens on, such as the node's mesh address, so the node's proxy reaches it |
 | `[router] domain` | none | The name the node's proxy serves the router at, over HTTPS, under one wildcard name `*.<domain>` |
+| `[round] act` | `false` | Whether `crate round` does what it says. With `false` it only says it |
 
 With a domain, each workspace answers at `<workspace>.<domain>`, and each route at `<route>--<workspace>.<domain>`.
 Each is one label, so the wildcard covers them.

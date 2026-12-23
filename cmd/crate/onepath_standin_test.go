@@ -4,10 +4,13 @@ package main_test
 // and the built crate. No real podman is near, so each rule was also seen to fail here with the rule taken out.
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -682,6 +685,120 @@ func TestNoTwoWorkspacesShareASecret(t *testing.T) {
 		}
 		seen[secret] = folder
 	}
+}
+
+// status says in one table what each workspace is and what the timer does next, and what it cannot tell. It changes nothing.
+func TestStatusSaysWhatIsThereAndWhatComesNext(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	for _, name := range []string{"level", "edited", "old", "stopped", "gone", "off/disk", "busy"} {
+		w.ok(w.worktree(name), "up")
+	}
+	w.idle(w.at("level"), 20*time.Hour+time.Minute)
+	w.put("edited", "package-lock.json", "lock-2\n")
+	w.idle(w.at("old"), day)
+	for _, thing := range []string{"pod/stopped-postgres", "container/stopped-tools", "pod/gone-postgres", "container/gone-tools"} {
+		kind, name, _ := strings.Cut(thing, "/")
+		file := filepath.Join(w.things(), kind, w.name+"-"+name)
+		row, err := os.ReadFile(file)
+		must(t, err)
+		must(t, os.WriteFile(file, []byte(strings.NewReplacer(`"running"`, `"exited"`, `"Running"`, `"Exited"`).Replace(string(row))), 0o644))
+	}
+	must(t, os.RemoveAll(w.at("gone")))
+	w.aged(w.at("gone"), 5*24*time.Hour)
+	must(t, os.Rename(w.at("off"), w.at("away")))
+	w.in(w.dir, "podman", "volume", "create", "nobodys")
+	busy := w.command(w.at("busy"), "run", "sh", "-c", "touch started; while [ ! -e done ]; do sleep 0.02; done")
+	must(t, busy.Start())
+	for w.crateFile("busy", "started") == "" {
+		time.Sleep(20 * time.Millisecond)
+	}
+	w.quiet()
+	was := w.kept()
+	said := w.ok(w.dir, "status")
+	w.untouched("status", was)
+	for _, want := range []string{
+		`level +running +yes +20h ago +stops in 3h +/\S+/level`,
+		`edited +running +no +0m ago +stops in 23h +/\S+/edited`,
+		`old +running +yes +25h ago +stops now +/\S+/old`,
+		`stopped +stopped +no +0m ago +- +/\S+/stopped`,
+		`gone +stopped +- +- +is removed in 47h +/\S+/gone \(gone\)`,
+		`disk +running +- +- +not known +/\S+/off/disk \(not known\)`,
+		`busy +in use +yes +0m ago +stops in 23h +/\S+/busy`,
+		`  ` + w.name + `-busy: in it now: crate run sh -c touch started; .* \(pid \d+\)`,
+		`  ` + w.name + `-disk: .*`,
+		`1 things with no owner, which crate never touches:\n  volume +1: nobodys`,
+	} {
+		if !regexp.MustCompile(want).MatchString(said) {
+			t.Errorf("expected %q", want)
+		}
+	}
+	if t.Failed() {
+		t.Log(said)
+	}
+
+	// who waits says for what, while it waits
+	down := w.command(w.at("busy"), "down")
+	says, _ := down.StderrPipe()
+	must(t, down.Start())
+	line, _ := bufio.NewReader(says).ReadString('\n')
+	if !strings.Contains(line, w.name+"-busy waits for crate run sh -c") {
+		t.Errorf("a down beside a run says %q", line)
+	}
+	w.put("busy", "done", "")
+	must(t, busy.Wait())
+	must(t, down.Wait())
+	must(t, os.Rename(w.at("away"), w.at("off")))
+}
+
+// Without [round] act, the timer says what it would do, and changes nothing, its own notes neither.
+func TestARoundOnlySaysUntilTheMachineFileLetsItAct(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	old, gone := w.worktree("old"), w.worktree("gone")
+	w.ok(old, "up")
+	w.ok(gone, "up")
+	w.idle(old, day)
+	must(t, os.RemoveAll(gone))
+	w.aged(gone, week)
+	w.quiet()
+	was, absent := w.kept(), w.text(note(gone)+"/absent")
+	for _, file := range []string{"", counts + "[round]\nact = false\n", counts} {
+		if must(t, os.Remove(w.at("machine.toml"))); file != "" {
+			w.put(".", "machine.toml", file)
+		}
+		said := w.ok(w.dir, "round")
+		if !strings.Contains(said, "only lists") || !strings.Contains(said, ": stop.") || !strings.Contains(said, ": remove.") {
+			t.Errorf("with %q it says\n%s", file, said)
+		}
+		w.untouched("a round that only says", was)
+		if w.text(note(gone)+"/absent") != absent {
+			t.Error("it wrote a note")
+		}
+		w.put(".", "machine.toml", file)
+	}
+	w.put(".", "machine.toml", counts+"[round]\nact = 1\n")
+	w.refused("machine.toml", w.dir, "round")
+	w.untouched("a machine file that cannot be read", was)
+	must(t, os.Remove(w.at("machine.toml")))
+}
+
+// An attempt that waits for its turn says so at once.
+func TestAnAttemptThatWaitsForItsTurnSaysSo(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	first, second := w.worktree("first"), w.worktree("second")
+	w.ok(first, "up", "--attempt")
+	up := w.command(second, "up", "--attempt")
+	says, _ := up.StderrPipe()
+	must(t, up.Start())
+	line, _ := bufio.NewReader(says).ReadString('\n')
+	if !strings.Contains(line, "waits for its turn") {
+		t.Errorf("it says %q", line)
+	}
+	w.ok(first, "down")
+	go func() { _, _ = io.Copy(io.Discard, says) }()
+	must(t, up.Wait())
 }
 
 // An attempt is one until its down, and a second up of it changes nothing. One that is refused takes no turn from others.

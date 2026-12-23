@@ -72,6 +72,7 @@ type System struct {
 	playedApps            []declaration.App
 	placed                machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
 	remote                func() bool       // whether podman is a client of a remote engine; engineRemote when nil
+	known                 []Thing           // what podman keeps, when the caller has just asked (Same)
 	skipped               bool              // setup had not passed, and Level left it out (NoSetup)
 	passed, again         string            // when names were passed now (up -e) with each, and when the services were asked for again
 	engineKnown, engineIs bool              // the answer of engineRemote, kept by resolveEngine
@@ -120,23 +121,31 @@ func (s *System) turn() error {
 		slot, err := s.m.Hold(s.spec.Kind, s.spec.Name)
 		waiting <- held{slot: slot, err: err}
 	}()
-	select {
-	case h := <-waiting:
-		if h.err != nil {
-			return h.err
-		}
-		if h.slot == nil {
-			return fmt.Errorf("hold: the machine gave no slot for %s", s.spec.Name)
-		}
-		s.slot = h.slot
-		return nil
-	case <-time.After(limit.Hold()):
-		go func() {
-			if h := <-waiting; h.slot != nil {
-				h.slot.Release()
+	most := limit.Hold()
+	past, soon := time.After(most), time.After(100*time.Millisecond)
+	for {
+		select {
+		case <-soon:
+			if s.spec.Kind == Attempt {
+				fmt.Fprintf(s.out(), "crate: %s waits for its turn: the machine runs as many attempts now as its [count] lets it\n", s.spec.Name)
 			}
-		}()
-		return fmt.Errorf("hold: waited past the limit of %s for a slot for %s", limit.Hold(), s.spec.Name)
+		case h := <-waiting:
+			if h.err != nil {
+				return h.err
+			}
+			if h.slot == nil {
+				return fmt.Errorf("hold: the machine gave no slot for %s", s.spec.Name)
+			}
+			s.slot = h.slot
+			return nil
+		case <-past:
+			go func() {
+				if h := <-waiting; h.slot != nil {
+					h.slot.Release()
+				}
+			}()
+			return fmt.Errorf("hold: waited past the limit of %s for a slot for %s", most, s.spec.Name)
+		}
 	}
 }
 

@@ -1,0 +1,11 @@
+# crate's clean-up each hour. A gap of a day between two looks begins the week of a folder that is gone again, so it
+# runs well within one. crate-round@<account>.service is the job it fires.
+[Unit]
+Description=crate round: the clean-up of the %i account's workspaces, each hour
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

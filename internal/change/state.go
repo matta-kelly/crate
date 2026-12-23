@@ -12,6 +12,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -60,6 +62,32 @@ func Hold(ctx context.Context, folder, name string, alone bool) (*Held, error) {
 		}
 	}
 	return &Held{Folder: folder, Name: name, file: f, alone: alone}, nil
+}
+
+// Users are the commands that hold a name's lock now, by the kernel's own list.
+func Users(name string) (users []string) {
+	file, err := os.Stat(lockFile(name))
+	locks, _ := os.ReadFile("/proc/locks")
+	if err != nil {
+		return nil
+	}
+	inode := fmt.Sprintf(":%d", file.Sys().(*syscall.Stat_t).Ino)
+	for line := range strings.Lines(string(locks)) {
+		lock := strings.Fields(line) // its number, FLOCK (-> for one who waits), ADVISORY, how, the pid and the file
+		if len(lock) < 6 || lock[1] != "FLOCK" || !strings.HasSuffix(lock[5], inode) {
+			continue
+		}
+		open, _ := filepath.Glob("/proc/" + lock[4] + "/fd/*")
+		if !slices.ContainsFunc(open, func(fd string) bool { is, err := os.Stat(fd); return err == nil && os.SameFile(is, file) }) {
+			continue // another disk has a file of this number
+		}
+		line, _ := os.ReadFile("/proc/" + lock[4] + "/cmdline")
+		text := strings.Join(strings.Fields(strings.ReplaceAll(string(line), "\x00", " ")), " ")
+		if _, args, more := strings.Cut(text, " "); more {
+			users = append(users, fmt.Sprintf("crate %.60s (pid %s)", args, lock[4]))
+		}
+	}
+	return users
 }
 
 // Share turns the lock into a command's, and notes its use: a command does it again at its end. The kernel does it in one
