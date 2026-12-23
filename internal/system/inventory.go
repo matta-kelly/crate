@@ -25,8 +25,7 @@ const (
 	containersLabel = "crate.containers" // a pod's, by name
 )
 
-// The kinds of a thing. A half is a container that a killed podman left in its storage: it never ran, and has no label. A
-// step is no thing of podman's, but a part of a workspace all the same (Level).
+// The kinds of a part. A half is a container that a killed podman left in its storage: it never ran, and has no label.
 const podKind, containerKind, halfKind, volumeKind, networkKind, stepKind = "pod", "container", "half", "volume", "network", "step"
 
 // Thing is one thing podman keeps. A pod's containers are no things of their own.

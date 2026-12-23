@@ -141,7 +141,6 @@ func (s *System) parts(ctx context.Context, home *change.Home, network string, t
 	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
 		return nil, err
 	}
-
 	ground := func(kind, name string, args ...string) {
 		parts = append(parts, part{kind, name, "", "setup", func() error {
 			return podman(ctx, slices.Concat([]string{kind, "create"}, args, s.labels(home, ""), []string{name})...)
