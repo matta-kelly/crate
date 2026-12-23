@@ -51,7 +51,11 @@ func (s *System) Level(ctx context.Context, home *change.Home) (held *change.Hel
 	step := s.spec.Record.Step(record.Hold)
 	if s.spec.Kind == Attempt { // the machine counts these
 		if err = s.turn(); err == nil {
-			defer s.slot.Bind()
+			defer func() { // it is an attempt's for as long as its network is there, and no turn of one that was refused
+				if s.slot.Bind(); change.Note(home.ID, attemptNote) == "" {
+					s.slot.Release()
+				}
+			}()
 		}
 	}
 	alone := s.passed+s.again != ""

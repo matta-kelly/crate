@@ -342,6 +342,35 @@ func TestAMovedCloneWithOnlyItsVolumesLeftKeepsThem(t *testing.T) {
 	w.ok(w.at("moved"), "up") // so its end finds it
 }
 
+// An attempt is one until its down, and a second up of it changes nothing. One that is refused takes no turn from others.
+func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	w.ok(w.root, "up")
+	w.refused("an attempt runs in a worktree of its own", w.root, "up", "--attempt")
+	if turns, _ := filepath.Glob(w.at("state/crate/slots/attempt/slot-*")); len(turns) > 0 {
+		t.Errorf("a refused attempt holds %v", turns)
+	}
+	person := w.kept()
+	dir := w.worktree("try")
+	w.ok(dir, "up", "--attempt")
+	was := w.kept()
+	for _, verb := range []string{"up --attempt", "run true", "up"} {
+		w.ok(dir, strings.Fields(verb)...)
+		if now := w.kept(); !slices.Equal(now, was) {
+			t.Errorf("%s in an attempt: expected\n%q, got\n%q", verb, was, now)
+		}
+	}
+	calls, _ := os.ReadFile(filepath.Join(w.things(), "calls"))
+	if n := strings.Count(string(calls), "network create --opt isolate=strict --internal"); n != 1 {
+		t.Errorf("expected the one network with no way out, got %d", n)
+	}
+	w.ok(dir, "down")
+	if now := w.kept(); !slices.Equal(now, person) {
+		t.Errorf("the down of an attempt: expected\n%q, got\n%q", person, now)
+	}
+}
+
 // podman makes a volume for an emptyDir, by whatever name, and gives it no label: crate makes it first, so it is found.
 func TestAnEmptyDirIsItsChangesWhateverItsName(t *testing.T) {
 	t.Parallel()
