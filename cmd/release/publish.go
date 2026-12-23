@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/matta-kelly/crate/internal/gate"
 	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 )
 
@@ -52,7 +54,8 @@ func publish(v version, dryRun bool) error {
 	case tagged != "":
 		return fmt.Errorf("%s exists at %s, not at this commit", v.tag, tagged)
 	default:
-		if _, err := run(call{name: "just check", limit: limit.Check(), stream: true, prog: "just", args: []string{"check"}}); err != nil {
+		if err := process.Run(context.Background(), process.Call{Prog: "just", Args: []string{"check"}, Limit: limit.Check(),
+			Stdout: os.Stderr, Stderr: os.Stderr}); err != nil {
 			return err
 		}
 		if _, err := git("tag", v.tag); err != nil {
