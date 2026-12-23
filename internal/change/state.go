@@ -18,9 +18,8 @@ import (
 //
 //	level   the lock of every verb and the timer, while it acts
 //	use     the lock of the commands that run in it, shared; its time is the last use
-//	absent  since when the id is in no worktree list
+//	absent  since when it has had no folder
 //	setup   the key [tools] setup last passed for
-//	pass    the names up -e passed
 func dir(id ID) string { return filepath.Join(machine.StateHome(), "crate", "changes", string(id)) }
 
 // Held is a change's lock, held. Whoever makes, starts, stops or removes anything of the change holds it.
@@ -175,7 +174,7 @@ func Used(id ID) Fact[time.Time] {
 	return Known(info.ModTime())
 }
 
-// Absent is since when the id is in no worktree list, Gone when it was in one at the last look.
+// Absent is since when it has had no folder, Gone when it was in one at the last look.
 func Absent(id ID) Fact[time.Time] {
 	data, err := os.ReadFile(filepath.Join(dir(id), "absent"))
 	if missing(err) {
@@ -191,7 +190,7 @@ func Absent(id ID) Fact[time.Time] {
 	return Known(at)
 }
 
-// NoteAbsent writes down that the id is in no worktree list since at; the zero time clears it.
+// NoteAbsent writes down that the change has had no folder since at; the zero time clears it.
 func (h *Held) NoteAbsent(at time.Time) error {
 	if at.IsZero() {
 		return h.SetNote("absent", "")

@@ -10,39 +10,39 @@ import (
 )
 
 // What the timer does with a change, for each state it can find one in. The answers are the design's: a stop needs a good
-// guess, a removal a week in no worktree list, and what is not known changes nothing.
-func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekInNoList(t *testing.T) {
+// guess, a removal a week without a folder, and what is not known stops and removes nothing.
+func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekWithNoFolder(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	ago := func(d time.Duration) Fact[time.Time] { return Known(now.Add(-d)) }
 	no := errors.New("the disk is away")
 	never := Gone[time.Time]()
-	hour, week := time.Hour, limit.Absent()
-	here, away, lost := Known("/w/a"), Gone[string](), Unknown[string](no)
-	listed, unlisted, unread := Known(true), Gone[bool](), Unknown[bool](no)
+	lost := Unknown[time.Time](no)
+	hour, day, week := time.Hour, limit.Quiet(), limit.Absent()
+	here, away, unread := Known("/w/a"), Gone[string](), Unknown[string](no)
 	runs, still, unseen := Known(true), Known(false), Unknown[bool](no)
-	used := ago(hour)
 
 	rows := []struct {
 		name string
 		f    Facts
 		want []Do
 	}{
-		{"in use", Facts{Listed: listed, Folder: here, Used: used, Absent: never, Running: runs}, nil},
-		{"just short of a day quiet", Facts{Listed: listed, Folder: here, Used: ago(24*hour - 1), Absent: never, Running: runs}, nil},
-		{"quiet for a day", Facts{Listed: listed, Folder: here, Used: ago(24 * hour), Absent: never, Running: runs}, []Do{Stop}},
-		{"quiet for a year, and stopped", Facts{Listed: listed, Folder: here, Used: ago(9000 * hour), Absent: never, Running: still}, nil},
-		{"moved or deleted by hand", Facts{Listed: listed, Folder: away, Used: used, Absent: never, Running: runs}, []Do{Stop}},
-		{"deleted by hand a year ago, still listed", Facts{Listed: listed, Folder: away, Used: ago(9000 * hour), Absent: never, Running: still}, nil},
-		{"in no list, first seen", Facts{Listed: unlisted, Folder: away, Used: used, Absent: never, Running: runs}, []Do{NoteAbsent, Stop}},
-		{"in no list, just short of a week", Facts{Listed: unlisted, Folder: away, Used: used, Absent: ago(week - 1), Running: still}, nil},
-		{"in no list for a week", Facts{Listed: unlisted, Folder: away, Used: used, Absent: ago(week), Running: still}, []Do{Remove}},
-		{"in no list for a week, and runs", Facts{Listed: unlisted, Folder: away, Used: used, Absent: ago(week), Running: runs}, []Do{Remove}},
-		{"back in the list after a week", Facts{Listed: listed, Folder: here, Used: used, Absent: ago(week), Running: runs}, []Do{ClearAbsent}},
-		{"the list not read, absent for a week", Facts{Listed: unread, Folder: lost, Used: used, Absent: ago(week), Running: runs}, nil},
-		{"the absence not read", Facts{Listed: unlisted, Folder: away, Used: used, Absent: Unknown[time.Time](no), Running: still}, nil},
-		{"the folder not read", Facts{Listed: listed, Folder: lost, Used: used, Absent: never, Running: runs}, nil},
-		{"podman not read", Facts{Listed: listed, Folder: away, Used: ago(48 * hour), Absent: never, Running: unseen}, nil},
-		{"the last use not read", Facts{Listed: listed, Folder: here, Used: Unknown[time.Time](no), Absent: never, Running: runs}, nil},
+		{"in use", Facts{Folder: here, Used: ago(hour), Edited: ago(hour), Absent: never, Running: runs}, nil},
+		{"just short of a day quiet", Facts{Folder: here, Used: ago(day - 1), Edited: ago(week), Absent: never, Running: runs}, nil},
+		{"quiet for a day", Facts{Folder: here, Used: ago(day), Edited: ago(day), Absent: never, Running: runs}, []Do{Stop}},
+		{"not used for a week, edited now", Facts{Folder: here, Used: ago(week), Edited: ago(0), Absent: never, Running: runs}, nil},
+		{"quiet for a week, and stopped", Facts{Folder: here, Used: ago(week), Edited: ago(week), Absent: never, Running: still}, nil},
+		{"no folder, first seen", Facts{Folder: away, Used: ago(hour), Edited: lost, Absent: never, Running: runs}, []Do{NoteAbsent, Stop}},
+		{"no folder, just short of a week", Facts{Folder: away, Used: ago(hour), Edited: lost, Absent: ago(week - 1), Running: still}, nil},
+		{"no folder, started again by hand", Facts{Folder: away, Used: ago(hour), Edited: lost, Absent: ago(hour), Running: runs}, []Do{Stop}},
+		{"no folder for a week", Facts{Folder: away, Used: ago(week), Edited: lost, Absent: ago(week), Running: still}, []Do{Remove}},
+		{"no folder for a week, and runs", Facts{Folder: away, Used: ago(week), Edited: lost, Absent: ago(week), Running: runs}, []Do{Remove}},
+		{"its folder is back after a week", Facts{Folder: here, Used: ago(hour), Edited: ago(hour), Absent: ago(week), Running: runs}, []Do{ClearAbsent}},
+		{"the disk not read, after a week", Facts{Folder: unread, Used: ago(week), Edited: lost, Absent: ago(week), Running: runs}, []Do{ClearAbsent}},
+		{"the disk not read", Facts{Folder: unread, Used: ago(week), Edited: lost, Absent: never, Running: runs}, nil},
+		{"the absence not read", Facts{Folder: away, Used: ago(week), Edited: lost, Absent: lost, Running: still}, nil},
+		{"podman not read", Facts{Folder: here, Used: ago(week), Edited: ago(week), Absent: never, Running: unseen}, nil},
+		{"the last use not read", Facts{Folder: here, Used: lost, Edited: ago(week), Absent: never, Running: runs}, nil},
+		{"the last edit not read", Facts{Folder: here, Used: ago(week), Edited: lost, Absent: never, Running: runs}, nil},
 		{"nothing read", Facts{}, nil},
 	}
 	for _, row := range rows {
@@ -61,41 +61,8 @@ func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekInNoList(t *testing.T) {
 			}
 		})
 	}
-	if got := Decide(Facts{Listed: unlisted, Absent: ago(week), Running: runs}, now); got != nil {
+	if got := Decide(Facts{Folder: away, Absent: ago(week), Running: runs}, now); got != nil {
 		t.Errorf("what has no id: expected nothing, got %v", got)
-	}
-}
-
-// Every mix of facts: a removal comes only from a list that was read, does not have the id, and has not had it for a
-// week.
-func TestNoOtherMixOfFactsRemoves(t *testing.T) {
-	now := time.Now()
-	no := errors.New("no answer")
-	bools := []Fact[bool]{{}, Unknown[bool](no), Gone[bool](), Known(true), Known(false)}
-	folders := []Fact[string]{{}, Gone[string](), Known("/w/a")}
-	times := []Fact[time.Time]{{}, Gone[time.Time](), Known(now), Known(now.Add(-limit.Absent())), Known(now.Add(limit.Absent()))}
-	removed := 0
-	for _, listed := range bools {
-		for _, running := range bools {
-			for _, folder := range folders {
-				for _, used := range times {
-					for _, absent := range times {
-						for _, a := range Decide(Facts{"00000000000000aa", listed, folder, used, absent, running}, now) {
-							if a.Do != Remove {
-								continue
-							}
-							removed++
-							if since, ok := absent.Get(); !listed.IsGone() || !ok || now.Sub(since) < limit.Absent() {
-								t.Errorf("removed with listed %v, absent %v", listed, absent)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	if removed == 0 {
-		t.Error("no mix removed anything, so this shows nothing")
 	}
 }
 

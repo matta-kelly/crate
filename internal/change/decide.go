@@ -54,10 +54,10 @@ func (f Fact[T]) String() string {
 // Facts is one change as it is now. No fact is read from another.
 type Facts struct {
 	ID      ID
-	Listed  Fact[bool]      // the id in its repo's worktree list
-	Folder  Fact[string]    // the folder that holds it
+	Folder  Fact[string]    // where it is on the disk
 	Used    Fact[time.Time] // its last up, run, or start
-	Absent  Fact[time.Time] // since when crate has seen the id in no worktree list
+	Edited  Fact[time.Time] // the last edit of a file git tracks in it
+	Absent  Fact[time.Time] // since when, without a break, crate has found no folder of it
 	Running Fact[bool]      // whether anything of it runs
 }
 
@@ -67,8 +67,8 @@ type Do int
 const (
 	Nothing Do = iota
 	Stop
-	NoteAbsent  // write down that the id is in no list, now
-	ClearAbsent // the id is back
+	NoteAbsent  // write down that it has no folder, from now
+	ClearAbsent // it has one, or that is not known: the week has a break
 	Remove
 )
 
@@ -83,32 +83,33 @@ type Action struct {
 	Proof Ended
 }
 
-// Decide is what the timer does with a change: it stops what is quiet or has no folder, and removes only what has been
-// in no worktree list for limit.Absent. A fact that is not known leads to nothing.
+// Decide is what the timer does with a change: it stops what is quiet or has no folder, and removes only what has had no
+// folder for limit.Absent. A fact that is not known never stops or removes.
 func Decide(f Facts, now time.Time) []Action {
 	if f.ID == "" {
 		return nil
 	}
 	var actions []Action
-	listed, isListed := f.Listed.Get()
 	since, wasAbsent := f.Absent.Get()
 	switch {
-	case isListed && listed && wasAbsent:
-		actions = append(actions, Action{Do: ClearAbsent, Why: "its id is in a worktree list again"})
-	case f.Listed.IsGone() && f.Absent.IsGone():
-		actions = append(actions, Action{Do: NoteAbsent, Why: "its id is in no worktree list"})
-	case f.Listed.IsGone() && wasAbsent && now.Sub(since) >= limit.Absent():
-		why := fmt.Sprintf("its id has been in no worktree list since %s", since.Format(time.RFC3339))
+	case !f.Folder.IsGone() && wasAbsent:
+		actions = append(actions, Action{Do: ClearAbsent, Why: "its folder is " + f.Folder.String()})
+	case f.Folder.IsGone() && f.Absent.IsGone():
+		actions = append(actions, Action{Do: NoteAbsent, Why: "it has no folder"})
+	case f.Folder.IsGone() && wasAbsent && now.Sub(since) >= limit.Absent():
+		why := fmt.Sprintf("it has had no folder since %s", since.Format(time.RFC3339))
 		return []Action{{Do: Remove, Why: why, Proof: Ended{id: f.ID, why: why}}}
 	}
-	if running, ok := f.Running.Get(); !ok || !running {
+	if running, _ := f.Running.Get(); !running {
 		return actions
 	}
-	if f.Listed.IsGone() || f.Folder.IsGone() {
+	if f.Folder.IsGone() {
 		return append(actions, Action{Do: Stop, Why: "it has no folder"})
 	}
-	if used, ok := f.Used.Get(); ok && now.Sub(used) >= limit.Quiet() {
-		return append(actions, Action{Do: Stop, Why: fmt.Sprintf("quiet since %s", used.Format(time.RFC3339))})
+	used, ok1 := f.Used.Get()
+	edited, ok2 := f.Edited.Get()
+	if ok1 && ok2 && now.Sub(used) >= limit.Quiet() && now.Sub(edited) >= limit.Quiet() {
+		return append(actions, Action{Do: Stop, Why: fmt.Sprintf("last used %s, last edited %s", used.Format(time.RFC3339), edited.Format(time.RFC3339))})
 	}
 	return actions
 }

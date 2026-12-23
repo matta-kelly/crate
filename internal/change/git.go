@@ -4,60 +4,68 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
-// Find is whether the repo's worktree list has the id, and the folder that holds it. The list is git's own record: the
-// main checkout and each entry of worktrees/, which stays when a folder is moved or removed by hand, until git prunes it.
-// A repo that is not there, or is no git directory, answers nothing: the id may live on where the repo went.
-func Find(repo string, id ID) (listed Fact[bool], folder Fact[string]) {
-	cannot := func(err error) (Fact[bool], Fact[string]) { return Unknown[bool](err), Unknown[string](err) }
-	if _, err := os.Stat(filepath.Join(repo, "HEAD")); err != nil {
-		return cannot(err)
-	}
-	admins := []string{repo}
-	entries, err := os.ReadDir(filepath.Join(repo, "worktrees"))
-	if err != nil && !missing(err) {
-		return cannot(err)
-	}
-	for _, e := range entries {
-		admins = append(admins, filepath.Join(repo, "worktrees", e.Name()))
-	}
-	for _, admin := range admins {
-		got, last, err := readID(filepath.Join(admin, idFile))
-		if missing(err) {
-			continue
+// Find is where the change's folder is on the disk: one of folders, those its things were made for, or where a git
+// directory of repos says that the worktree with its id is now. A folder that is there counts, whatever git says of it,
+// unless it has another change's id. Gone is only for a disk that answered for each.
+func Find(id ID, folders, repos []string) Fact[string] {
+	for _, repo := range repos {
+		admins, err := os.ReadDir(filepath.Join(repo, "worktrees"))
+		if err != nil && !missing(err) {
+			return Unknown[string](err)
 		}
-		if err != nil {
-			return cannot(err)
-		}
-		if got != id {
-			continue
-		}
-		// where crate last used it, and where git last saw it: a move by git is known to git alone
-		places := []string{last}
-		if data, err := os.ReadFile(filepath.Join(admin, "gitdir")); err == nil {
-			places = append(places, filepath.Dir(strings.TrimSpace(string(data))))
-		} else if !missing(err) {
-			return Known(true), Unknown[string](err)
-		}
-		for _, place := range places {
-			there, err := holds(place, id)
-			if err != nil {
-				return Known(true), Unknown[string](err)
+		for _, admin := range admins {
+			admin := filepath.Join(repo, "worktrees", admin.Name())
+			if kept, err := readID(admin); missing(err) || (err == nil && kept.ID != id) {
+				continue
+			} else if err != nil {
+				return Unknown[string](err)
 			}
-			if there {
-				return Known(true), Known(place)
+			if data, err := os.ReadFile(filepath.Join(admin, "gitdir")); err == nil {
+				folders = append(folders, filepath.Dir(strings.TrimSpace(string(data))))
 			}
 		}
-		return Known(true), Gone[string]()
 	}
-	return Gone[bool](), Gone[string]()
+	for _, folder := range folders {
+		if _, err := os.Stat(folder); missing(err) {
+			continue
+		} else if err != nil {
+			return Unknown[string](err)
+		}
+		if other, err := idAt(folder); err == nil && other != "" && other != id {
+			continue
+		}
+		return Known(folder)
+	}
+	return Gone[string]()
+}
+
+// Edited is the last edit of a file that git tracks in the folder. What an app writes beside them, its logs, is no edit.
+func Edited(folder Fact[string]) Fact[time.Time] {
+	dir, ok := folder.Get()
+	if !ok {
+		return Unknown[time.Time](errors.New("its folder is " + folder.String()))
+	}
+	files, err := git(dir, "ls-files", "-z")
+	if err != nil {
+		return Unknown[time.Time](err)
+	}
+	var last time.Time
+	for _, file := range strings.Split(files, "\x00") {
+		if info, err := os.Lstat(filepath.Join(dir, file)); err == nil && file != "" && info.ModTime().After(last) {
+			last = info.ModTime()
+		}
+	}
+	return Known(last)
 }
 
 // underWay is each file of a worktree's git directory that says git is in the middle of something, or keeps an edit.
@@ -71,9 +79,9 @@ var underWay = map[string]string{
 	"BISECT_LOG":       "a bisect under way",
 }
 
-// Left is what the folder holds that no commit does: changed, staged and untracked files, ignored files outside the
-// disposable folders, edits that git was told not to see, and a step of git's own that is under way.
-func (h Home) Left(disposable []string) Fact[[]string] {
+// Left is what the folder holds that no commit does: changed, staged and untracked files, ignored files that are not
+// disposable, edits that git was told not to see, and a step of git's own that is under way.
+func (h Home) Left() Fact[[]string] {
 	var left []string
 	for name, what := range underWay {
 		if _, err := os.Lstat(filepath.Join(h.Admin, name)); err == nil {
@@ -96,8 +104,12 @@ func (h Home) Left(disposable []string) Fact[[]string] {
 			continue
 		}
 		if path, ignored := strings.CutPrefix(line, "!! "); ignored {
-			if !within(disposable, path) {
-				left = append(left, "the ignored "+path)
+			keep, err := h.keeps(path)
+			if err != nil {
+				return Unknown[[]string](err)
+			}
+			if keep != "" {
+				left = append(left, "the ignored "+keep)
 			}
 			continue
 		}
@@ -128,14 +140,29 @@ func (h Home) Left(disposable []string) Fact[[]string] {
 	return Known(left)
 }
 
-func within(folders []string, path string) bool {
-	for _, f := range folders {
-		f = strings.Trim(f, "/")
-		if p := strings.TrimSuffix(path, "/"); p == f || strings.HasPrefix(p, f+"/") {
-			return true
-		}
+// keeps is what of an ignored path is not disposable, "" for nothing. The repo says what is by a .gitignore it has
+// committed, but for an .env file and a repo of its own, wherever they lie in it.
+func (h Home) keeps(path string) (string, error) {
+	said, err := git(h.Folder, "-c", "core.quotePath=false", "check-ignore", "-v", "--", path)
+	if err != nil {
+		return "", err
 	}
-	return false
+	source, _, _ := strings.Cut(said, ":")
+	if filepath.Base(source) != ".gitignore" || filepath.IsAbs(source) {
+		return path, nil
+	}
+	if committed, err := git(h.Folder, "ls-tree", "--name-only", "HEAD", "--", source); err != nil || committed == "" {
+		return path, err
+	}
+	found := ""
+	err = filepath.WalkDir(filepath.Join(h.Folder, path), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && (strings.HasPrefix(d.Name(), ".env") || d.Name() == ".git") {
+			found, _ = filepath.Rel(h.Folder, p)
+			return fs.SkipAll
+		}
+		return err
+	})
+	return found, err
 }
 
 // git is git's stdout in dir, its last newline taken away. It takes no lock that another git waits for.

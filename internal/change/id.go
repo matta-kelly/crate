@@ -15,22 +15,25 @@ import (
 // ID names one change for its whole life, whatever its folder is called.
 type ID string
 
-// Home is a change's folder and its id.
+// Home is a change's folder and what is kept beside it: its id and the name of all it runs. A folder that never had an up
+// has neither.
 type Home struct {
 	ID     ID
+	Name   string // worked out once and kept, so a folder that moves keeps its data; "" until its first up
 	Folder string // the checkout's root
 	Admin  string // its own git directory: a linked worktree's lies under Repo
 	Repo   string // the git directory its worktrees share
+	last   string // the folder it was last used from
 }
 
-// idFile holds the id and the folder it was last used from, a line each, in the folder's own git directory. So it goes
-// with the worktree, moves with it, and no commit holds it.
+// idFile holds the id, the folder it was last used from and the name, a line each, in the folder's own git directory. So
+// it moves with the worktree, and no commit holds it.
 const idFile = "crate-id"
 
 var validID = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
-// Open is the change of the checkout at root, its id made on the first call. A folder copied with its git directory, or
-// with a link to one, has the id of the folder it was copied from: it is refused while that one is there.
+// Open reads the change of the checkout at root, and writes nothing. A folder copied with its git directory, or with a
+// link to one, has the id of the folder it was copied from: it is refused while that one is there.
 func Open(root string) (Home, error) {
 	dirs, err := git(root, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
 	if err != nil {
@@ -41,93 +44,108 @@ func Open(root string) (Home, error) {
 		return Home{}, fmt.Errorf("git gave no git directory for %s: %q", root, dirs)
 	}
 	h := Home{Folder: root, Admin: filepath.Clean(admin), Repo: filepath.Clean(repo)}
-	path := filepath.Join(h.Admin, idFile)
-	id, folder, err := readID(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		raw := make([]byte, 8)
-		if _, err := rand.Read(raw); err != nil {
-			return Home{}, err
-		}
-		h.ID = ID(hex.EncodeToString(raw))
-		if err := writeID(path, h, os.Link); err != nil {
-			if errors.Is(err, fs.ErrExist) {
-				return Open(root) // another verb made it first
-			}
-			return Home{}, err
-		}
+	kept, err := readID(h.Admin)
+	if missing(err) {
 		return h, nil
 	}
 	if err != nil {
 		return Home{}, err
 	}
-	h.ID = id
-	if folder == root {
+	h.ID, h.Name, h.last = kept.ID, kept.Name, kept.last
+	if h.last == root {
 		return h, nil
 	}
-	there, err := holds(folder, id)
+	there, err := idAt(h.last)
 	if err != nil {
-		return Home{}, fmt.Errorf("the id of %s is also %s's, and whether that folder is there is not known: %w", root, folder, err)
+		return Home{}, fmt.Errorf("the id of %s is also %s's, and whether that folder is there is not known: %w", root, h.last, err)
 	}
-	if there {
-		return Home{}, fmt.Errorf("%s is a copy of %s and has its id, so crate does nothing in it: make a worktree instead (git worktree add)", root, folder)
+	if there == h.ID {
+		return Home{}, fmt.Errorf("%s is a copy of %s and has its id, so crate does nothing in it: make a worktree instead (git worktree add)", root, h.last)
 	}
-	return h, writeID(path, h, os.Rename)
+	return h, nil
 }
 
-func readID(path string) (ID, string, error) {
+// Make gives the change its id when it has none, and says it is used from its folder now.
+func (h *Home) Make() error {
+	if h.ID != "" {
+		if h.last == h.Folder {
+			return nil
+		}
+		return h.write(os.Rename)
+	}
+	raw := make([]byte, 8)
+	if _, err := rand.Read(raw); err != nil {
+		return err
+	}
+	h.ID = ID(hex.EncodeToString(raw))
+	err := h.write(os.Link)
+	if errors.Is(err, fs.ErrExist) { // another verb made it first
+		*h, err = Open(h.Folder)
+	}
+	return err
+}
+
+// Keep keeps the name for the rest of the change's life.
+func (h *Home) Keep(name string) error {
+	if h.Name != "" {
+		return nil
+	}
+	h.Name = name
+	return h.write(os.Rename)
+}
+
+func readID(admin string) (Home, error) {
+	path := filepath.Join(admin, idFile)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", "", err
+		return Home{}, err
 	}
-	id, folder, _ := strings.Cut(strings.TrimSuffix(string(data), "\n"), "\n")
-	if !validID.MatchString(id) || !filepath.IsAbs(folder) {
-		return "", "", fmt.Errorf("%s holds no id and folder: %q", path, data)
+	lines := strings.Split(string(data), "\n")
+	if len(lines) < 3 || !validID.MatchString(lines[0]) || !filepath.IsAbs(lines[1]) {
+		return Home{}, fmt.Errorf("%s holds no id, folder and name: %q", path, data)
 	}
-	return ID(id), folder, nil
+	return Home{ID: ID(lines[0]), last: lines[1], Name: lines[2]}, nil
 }
 
-// writeID puts the whole file in place at once, by a link (never over another) or a rename.
-func writeID(path string, h Home, place func(from, to string) error) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".crate-id-")
+// write puts the whole file in place at once, by a link (never over another) or a rename.
+func (h *Home) write(place func(from, to string) error) error {
+	f, err := os.CreateTemp(h.Admin, ".crate-id-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = fmt.Fprintf(f, "%s\n%s\n", h.ID, h.Folder)
+	_, err = fmt.Fprintf(f, "%s\n%s\n%s\n", h.ID, h.Folder, h.Name)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return place(f.Name(), path)
+	h.last = h.Folder
+	return place(f.Name(), filepath.Join(h.Admin, idFile))
 }
 
-// holds says a checkout with this id is at folder: its .git is a git directory, or names one, that has the id.
-func holds(folder string, id ID) (bool, error) {
+// idAt is the id of the checkout at folder, "" for none: its .git is a git directory, or names one, that keeps it.
+func idAt(folder string) (ID, error) {
 	admin := filepath.Join(folder, ".git")
 	info, err := os.Lstat(admin)
 	if missing(err) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if !info.IsDir() {
 		data, err := os.ReadFile(admin)
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		dir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
-		if !ok {
-			return false, fmt.Errorf("%s names no git directory", admin)
-		}
-		if admin = dir; !filepath.IsAbs(admin) {
+		if admin = strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir: "); !filepath.IsAbs(admin) {
 			admin = filepath.Join(folder, admin)
 		}
 	}
-	got, _, err := readID(filepath.Join(admin, idFile))
+	kept, err := readID(admin)
 	if missing(err) {
-		return false, nil
+		return "", nil
 	}
-	return got == id, err
+	return kept.ID, err
 }
 
 func missing(err error) bool { return errors.Is(err, fs.ErrNotExist) }
