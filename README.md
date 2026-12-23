@@ -39,23 +39,28 @@ In a checkout:
 
 | Command | Does |
 | --- | --- |
-| `up [--attempt] [-e NAME]...` | Makes the workspace, or starts what stopped |
-| `run [-e NAME]... [--] <argv...>` | Runs a command in the tools member |
+| `up [--attempt] [-e NAME]...` | Makes the workspace what its folder asks for now |
+| `run [-e NAME]... [--] <argv...>` | Does what `up` does, then runs a command in the tools member |
 | `url` | Prints the workspace's URLs, one per line |
 | `logs [tools\|<app>\|<service>]` | Prints a member's output |
 | `services` | Plays the services again |
-| `down` | Removes all of the workspace |
+| `down` | Removes all of the workspace, its data too. The folder stays |
 | `name` | Prints the workspace's name |
 | `land [--no-wait]` | Lands HEAD through the merge queue ([The merge queue](#the-merge-queue)) |
 | `dev-image <hash\|ref\|local> [--rev <commit>]` | Finds or makes the dev image ([The dev image](#the-dev-image)) |
 
 - `up`
-  - a second `up` changes nothing
-  - `--attempt`: the workspace runs in a worktree of its own, with no route
+  - it changes only what differs from what the folder asks for, so a second `up` changes nothing
+  - it never removes data. One that fails leaves what it made, for the next `up` to finish
+  - `--attempt`: the workspace runs in a worktree of its own, with no route. It stays an attempt until its `down`
   - `-e NAME`: passes this shell's `NAME` to each dev server by name, as `run -e` does. The dev servers are made
-    again to take it
+    again to take it. crate keeps the name and never the value, so when a dev server must be made again later, `up` and
+    `run` ask for each `-e` again
   - each `up` is a run on the person's [record](#the-record)
 - `run`
+  - nothing changes the workspace while a command runs in it. An `up`, a `run` or a `down` that must change it waits
+    until the command ends
+  - an app that is not healthy is said once, and does not hold the command back
   - the command runs in the caller's folder
   - its exit is the command's. Its stdin is the caller's (a pipe or a terminal). Its stdout and stderr stay apart. So
     a program can drive the tools member
@@ -80,7 +85,12 @@ On the server, as the account that holds the bare repos. These verbs also send t
 ## A workspace
 
 `<workspace>` below is the workspace's name: `<name>-<folder>`, from crate.toml's `name` and the checkout's folder.
-It is `<name>` alone when the folder is the name.
+It is `<name>` alone when the folder is the name. The first `up` keeps it, so a folder that moves keeps its workspace.
+
+A workspace belongs to one git directory (the checkout's own), by an id that the first `up` keeps there, and each thing
+it makes has a label of that id. A copy of a folder is another workspace. When another workspace has the name, or things
+with no id have it (made before crate gave ids), `up`, `run` and `down` say `conflict` with what has it, and change
+nothing.
 
 ```
 <workspace>
@@ -114,6 +124,7 @@ A check and an attempt have no routes and no router.
 - each app is its [definition](#the-definition), played by `podman kube play` as one Pod
 - each app waits until its health passes, for at most a minute. An app that stops, or is not healthy in time, fails
   `up` with its last output
+- an app that `crate.toml` no longer names goes at the next `up` or `run`, with its routes and its secrets
 
 ### How a member reaches an app
 
@@ -129,9 +140,9 @@ A check and an attempt have no routes and no router.
 
 - its volumes: each folder of `[tools] volumes` is a volume named `<workspace>-<folder>`, with the folder's leading
   dots taken away and each other character that is not `a-z` or `0-9` made `-`
-- a second `up` keeps the tools member when this `up` would make it the same way. It makes it again when not (a new
-  dev image, a mount, an env). The `crate.spec` label holds the hash of how it was made. The volumes are kept, so setup
-  runs once more
+- an `up` or a `run` keeps the tools member when it would make it the same way. It makes it again when not (a new dev
+  image, a mount, an env), as it does each service and app. The `crate.key` label holds the hash of how it was made. The
+  volumes are kept, and setup runs once more
 - a linked worktree's workspace also mounts its main clone's git folder, read-only at the same path, because the
   worktree's `.git` points into it. The queue's check mounts the bare repo the same way. So git reads work in the
   workspace. A commit is made outside it
@@ -199,7 +210,7 @@ name = "publicpersona"          # the repo's name: its workspace's and its dev i
 services = ".crate/pod.yaml"    # the services file, or no services
 
 [tools]
-setup = "pnpm install --frozen-lockfile"   # run once when the tools member is made; a check's, once per key
+setup = "pnpm install --frozen-lockfile"   # run when the tools member is made or a lockfile changes; a check's, once per key
 volumes = ["node_modules", ".next"]        # checkout folders kept in volumes; ["node_modules"] when absent
 env = { POSTGRES_HOST = "postgres" }
 fetch = "checks/pins"                      # prints what the check reads from a private registry: source and digest
@@ -232,7 +243,7 @@ A key crate does not know is an error that names it.
 | `packages` | `"."` | The package folders that get versions, separated by spaces |
 | `postsubmit` | no postsubmit | The command of the slow sets, run after main moves |
 | `postsubmit_timeout` | 3600 | postsubmit's limit, in seconds |
-| `[tools] setup` | no setup | Runs once when the tools member is made |
+| `[tools] setup` | no setup | Runs when the tools member is made, and when a `[dev] inputs` file (a lockfile) changes |
 | `[tools] volumes` | `["node_modules"]` | The checkout's folders kept in volumes |
 | `[tools] env` | none | The tools member's environment |
 | `[tools] fetch` | none | Prints what the check reads from a private registry (below) |
@@ -871,7 +882,7 @@ layer between crate's lines and what Loki holds.
     or read the record validate against it there
   - the mounted file is the binary's own bytes (`$XDG_STATE_HOME/crate/change-event.schema.json`, written when they
     differ), so a check always reads the contract of the crate that runs it. A tools member made before this was
-    mounted gets it when it is made again (`crate down`, `crate up`)
+    mounted gets it at the next `up` or `run`
 
 ### Where the lines go
 
