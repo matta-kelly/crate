@@ -8,6 +8,7 @@ import (
 	"regexp"
 
 	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/system"
 )
 
 func init() { register("run", runVerb) }
@@ -16,7 +17,7 @@ const runUsage = "crate [-C <path>] run [-e <NAME>]... [--] <argv...>"
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// runVerb brings the workspace level with its folder, then runs argv in its tools member, after [tools] fetch. Each -e NAME passes the host's NAME by its name alone, so a secret's value is
+// runVerb runs argv in the tools member, after [tools] fetch. Each -e NAME passes the host's NAME by its name alone, so a secret's value is
 // never in argv, where ps shows it. A NAME the host has not set is refused, named.
 func runVerb(args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
@@ -41,18 +42,25 @@ func runVerb(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
-	defer cancel()
-	s, held, err := w.level(ctx, os.Stderr, nil)
+	s := w.system(system.Work, os.Stderr, nil, nil)
+	made, err := s.Made()
 	if err != nil {
 		return err
 	}
-	defer held.Release()
-	// from here the workspace is this command's too: nobody stops or changes it until the command ends
-	if err := held.Share(ctx); err != nil {
-		return err
+	if !made {
+		if err := s.Hold(); err != nil {
+			return err
+		}
+		if err := s.Image(context.Background()); err != nil {
+			_ = s.Remove(nil)
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
+		defer cancel()
+		if err := s.Up(ctx); err != nil {
+			return err
+		}
 	}
-	defer held.Touch()
 	// what the check reads from a private registry, fetched as the merge queue's check fetches it, so a run is that check
 	if err := s.Fetch(context.Background(), os.Stderr); err != nil {
 		return err

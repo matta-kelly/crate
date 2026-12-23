@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -47,13 +46,7 @@ func up(args []string) error {
 		kind = system.Attempt
 	}
 	rec := record.Start(record.Person(), os.Stderr, record.Line{Layer: kind, Repo: w.repo, System: w.name, Commit: w.head()})
-	if *attempt {
-		err = upAttempt(w.system(kind, os.Stderr, rec, pass))
-	} else if len(pass) > 0 {
-		err = errors.New("up -e is not in this build: the names it passes are not kept yet")
-	} else {
-		err = upWork(w, rec)
-	}
+	err = upRecorded(w.system(kind, os.Stderr, rec, pass))
 	if err != nil {
 		rec.End(record.VerdictOf(err), record.Detail{Reason: err.Error()})
 	} else {
@@ -62,7 +55,7 @@ func up(args []string) error {
 	return err
 }
 
-func upAttempt(s *system.System) error {
+func upRecorded(s *system.System) error {
 	if err := s.Hold(); err != nil {
 		return err
 	}
@@ -73,16 +66,4 @@ func upAttempt(s *system.System) error {
 	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
 	defer cancel()
 	return s.Up(ctx)
-}
-
-func upWork(w *workspace, rec *record.Run) error {
-	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
-	defer cancel()
-	_, held, err := w.level(ctx, os.Stderr, rec)
-	if err != nil {
-		return err
-	}
-	held.Touch()
-	held.Release()
-	return nil
 }

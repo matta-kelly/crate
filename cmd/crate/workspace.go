@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/machine"
@@ -24,7 +22,6 @@ type workspace struct {
 	root string
 	repo string
 	name string
-	home change.Home // its change
 }
 
 // openWorkspace reads the checkout that holds the caller's folder and settles its name.
@@ -53,14 +50,7 @@ func openWorkspace() (*workspace, error) {
 	if err := system.CheckName(name); err != nil {
 		return nil, err
 	}
-	home, err := change.Open(root)
-	if err != nil {
-		return nil, err
-	}
-	if home.Name != "" {
-		name = home.Name // a folder that moved keeps the name it began with
-	}
-	return &workspace{root: root, repo: declared, name: name, home: home}, nil
+	return &workspace{root: root, repo: declared, name: name}, nil
 }
 
 // head is the commit the checkout is at; "" when it has none.
@@ -81,24 +71,6 @@ func (w *workspace) system(kind string, out io.Writer, rec *record.Run, pass []s
 		spec.Router = router.New(machine.Default())
 	}
 	return system.New(machine.Default(), spec)
-}
-
-// level brings the workspace level with its folder, and gives it with its change still held.
-func (w *workspace) level(ctx context.Context, out io.Writer, rec *record.Run) (*system.System, *change.Held, error) {
-	if err := w.home.Make(); err != nil {
-		return nil, nil, err
-	}
-	held, err := change.Hold(ctx, w.home.ID)
-	if err != nil {
-		return nil, nil, err
-	}
-	s := w.system(system.Work, out, rec, nil)
-	s.Own(&w.home)
-	if err := s.Level(ctx, held); err != nil {
-		held.Release()
-		return nil, nil, err
-	}
-	return s, held, nil
 }
 
 // gitMounts is the checkout's git folder when it lies outside the checkout, read-only at the same path, as the queue's

@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/fault"
@@ -46,7 +45,6 @@ type Spec struct {
 	Kind        string
 	Name        string
 	Checkout    string
-	Home        *change.Home // a person's workspace's change, which owns all that Level makes
 	Mounts      []Mount
 	Env         []string
 	Pass        []string // names the dev server takes from the caller's env by name alone (crate up -e); nil for none
@@ -79,9 +77,6 @@ type System struct {
 
 // New makes a system on m. It starts nothing.
 func New(m machine.Machine, spec Spec) *System { return &System{m: m, spec: spec} }
-
-// Own names the change whose workspace this is.
-func (s *System) Own(home *change.Home) { s.spec.Home = home }
 
 // keepBudget is ctx with the budget of waiting for a busy store of the run it belongs to, made now when it has none, and
 // keeps it, so the down of this system waits within the same one and not within a budget of its own.
@@ -300,6 +295,17 @@ func (s *System) Run(ctx context.Context, argv, env []string, stdin io.Reader, s
 		return code, nil
 	}
 	return 0, err
+}
+
+// Services makes the services again, with the tools member left running.
+func (s *System) Services() error {
+	_, services, err := s.read()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit.Up())
+	defer cancel()
+	return s.play(ctx, services, true)
 }
 
 // Logs writes a member's output to out: the tools member's, an app's by its name, or a service's.

@@ -460,6 +460,32 @@ func TestWorkspacesReachTheirOwnServicesAndNotAnothers(t *testing.T) {
 
 // --- the services made again ---
 
+// A running workspace's services are made again: their pod is new, and the tools member, with the same start
+// time, reaches them by the same name.
+func TestServicesAreMadeAgainUnderTheSameMember(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, worldOpts{Kind: system.Work, Services: true})
+	w.up()
+	oldPod := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}")
+	before := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}} {{.State.StartedAt}}")
+
+	if err := w.sys.Services(); err != nil {
+		t.Fatalf("Services: expected the services made again, got %v", err)
+	}
+
+	newPod := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}")
+	if newPod == oldPod {
+		t.Errorf("the pod: expected a new one, still %s", oldPod)
+	}
+	after := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}} {{.State.StartedAt}}")
+	if after != before {
+		t.Errorf("the tools member: expected the same start time, before %q, after %q", before, after)
+	}
+	if got := w.mustRun("wget", "-qO-", "http://postgres:5432/"); !strings.Contains(got, "ok") {
+		t.Errorf("the new postgres: expected \"ok\", got %q", got)
+	}
+}
+
 // --- an attempt ---
 
 // An attempt reaches its own services, no address outside, and no other workspace by name or address; its
