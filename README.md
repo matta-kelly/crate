@@ -44,7 +44,8 @@ In a checkout:
 | `url` | Prints the workspace's URLs, one per line |
 | `logs [tools\|<app>\|<service>]` | Prints a member's output |
 | `services` | Plays the services again |
-| `down` | Removes all of the workspace, its data too. The folder stays |
+| `down [<path>]` | Removes all of the workspace, its data too. The folder stays |
+| `status [-at <time>] [<path>]` | Says of each workspace what the clean-up does with it, and does nothing |
 | `name` | Prints the workspace's name |
 | `land [--no-wait]` | Lands HEAD through the merge queue ([The merge queue](#the-merge-queue)) |
 | `dev-image <hash\|ref\|local> [--rev <commit>]` | Finds or makes the dev image ([The dev image](#the-dev-image)) |
@@ -67,7 +68,8 @@ In a checkout:
   - `-e NAME` passes this shell's `NAME` by name, so a secret's value is never in argv
 - `url`: with the machine's `[router] domain`, the HTTPS names the node's proxy serves. With none, the `.localhost`
   names
-- `down`: a second `down` changes nothing
+- `down`: a second `down` changes nothing. With a path, it ends the workspace of a folder that is no longer there, and it
+  refuses while a folder is at that path
 
 On the server, as the account that holds the bare repos. These verbs also send their record to the system journal
 ([The record](#the-record)):
@@ -85,12 +87,21 @@ On the server, as the account that holds the bare repos. These verbs also send t
 ## A workspace
 
 `<workspace>` below is the workspace's name: `<name>-<folder>`, from crate.toml's `name` and the checkout's folder.
-It is `<name>` alone when the folder is the name. The first `up` keeps it, so a folder that moves keeps its workspace.
+It is `<name>` alone when the folder is the name. A workspace keeps its name until its `down`, though crate.toml's changes.
 
-A workspace belongs to one git directory (the checkout's own), by an id that the first `up` keeps there, and each thing
-it makes has a label of that id. A copy of a folder is another workspace. When another workspace has the name, or things
-with no id have it (made before crate gave ids), `up`, `run` and `down` say `conflict` with what has it, and change
-nothing.
+A workspace belongs to its folder's real, absolute path, and each thing it makes has that path as its label
+(`crate.folder`). So:
+
+- a copy of a folder is another workspace
+- a folder that moves starts with new data. The old data waits at the old path: move the folder back to find it, or end it
+  at once with `crate down <old path>`
+- a folder made again at a path finds what is there, made to match what it asks for. `crate down` gives it a clean start
+- when another workspace has the name, or things with no such label have it, `up`, `run` and `down` say `conflict` with what
+  has it, and change nothing
+
+`crate round` is the clean-up. It stops a workspace that nobody used or edited for a day, and its data stays. It removes one
+whose folder is gone for a week, by a look each day. When the folder above it is not there either (a disk that is not
+mounted), or cannot be read, it does nothing. `crate round -at <time>` only says what it would do then.
 
 ```
 <workspace>

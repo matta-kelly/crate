@@ -17,6 +17,7 @@ import (
 const standIn = `#!/bin/bash
 S=$(dirname "$0")/things
 echo "$*" >>$S/calls
+case $(readlink /proc/$$/cwd) in *"(deleted)") exit 1 ;; esac # as podman does
 if [ -s $S/fail ] && [[ "$*" == "$(head -1 $S/fail)"* ]]; then eval "$(tail -n +2 $S/fail)"; fi
 rows() { local all=("$S/$1"/*); [ -e "${all[0]}" ] || all=(/dev/null); echo "[$(cat "${all[@]}" | paste -sd,)]"; }
 put() { # kind name labels
@@ -130,31 +131,26 @@ func (w *one) untouched(when string, was []string) {
 func TestANameHasOneOwner(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct {
-		do   func(w *one, dir string) // it leaves another folder at dir
+		do   func(w *one, first string)
 		says string
 	}{
-		"another worktree where it was": {func(w *one, dir string) {
-			w.in(w.root, "git", "worktree", "move", dir, w.at("moved"))
-			w.in(w.root, "git", "worktree", "add", "-q", "-b", "second", dir)
-		}, "folder "},
-		"and only its volumes are left": {func(w *one, dir string) {
-			w.in(w.root, "git", "worktree", "move", dir, w.at("moved"))
-			w.in(w.root, "git", "worktree", "add", "-q", "-b", "second", dir)
-			w.put("same", "pod.yaml", strings.ReplaceAll(born, "pgdata", "other")) // it asks for none of them
-			w.put("same", "crate.toml", strings.Replace(w.toml("same", 0), "node_modules", "mine", 1))
+		"another folder": {func(w *one, first string) {}, "of the folder "},
+		"another folder, with only its volumes left": {func(w *one, first string) {
+			w.put("y/same", "pod.yaml", strings.ReplaceAll(born, "pgdata", "other")) // it asks for none of them
+			w.put("y/same", "crate.toml", strings.Replace(w.toml("y/same", 0), "node_modules", "mine", 1))
 			w.lose()
-		}, "volume "},
-		"it is from before there were ids": {func(w *one, dir string) {
-			w.relabel("*", `"crate.`, `"old.`)
-			must(w.t, os.Remove(w.at("clone/.git/worktrees/same/crate-id")))
-		}, "from before crate gave ids"},
+		}, "the volume "},
+		"one that is not there": {func(w *one, first string) { must(w.t, os.Rename(first, w.at("moved"))) }, "crate down "},
+		"things of no folder":   {func(w *one, first string) { w.relabel("*", `"crate.`, `"old.`) }, "with no folder's label"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newStandIn(t, nil)
-			dir := w.worktree("same")
-			w.ok(dir, "up")
-			c.do(w, dir)
+			first := w.worktree("x/same")
+			w.in(w.root, "git", "worktree", "add", "-q", "-b", "second", w.at("y/same"))
+			dir := w.at("y/same")
+			w.ok(first, "up")
+			c.do(w, first)
 			w.quiet()
 			was := w.kept()
 			for _, verb := range [][]string{{"down"}, {"up"}, {"run", "true"}, {"up", "--attempt"}, {"services"}, {"down"}} {
@@ -162,15 +158,91 @@ func TestANameHasOneOwner(t *testing.T) {
 				w.refused(c.says, dir, verb...)
 			}
 			w.untouched("refused", was)
-			if strings.Contains(c.says, "before") {
-				w.lose()
-				files, _ := filepath.Glob(w.things() + "/volume/*")
-				for _, f := range files {
-					must(t, os.Remove(f))
-				}
-			}
 		})
 	}
+}
+
+// A thing that has the name of one that the folder asks for is in the way, though nothing on it says which workspace's it is.
+func TestAThingOfAPartsNameAloneIsAConflict(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	dir := w.worktree("part")
+	w.in(w.dir, "podman", "volume", "create", w.name+"-part-pgdata")
+	was := w.kept()
+	w.refused("the volume "+w.name+"-part-pgdata, with no folder's label", dir, "up")
+	w.untouched("refused", was)
+}
+
+// A network is in the way of no container: the tools member of a workspace may have the name of another's network.
+func TestAConflictIsOfOneKind(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	a, tools := w.worktree("a"), w.worktree("a-tools")
+	w.ok(a, "up")
+	was := w.kept()
+	w.ok(tools, "up")
+	w.ok(a, "run", "true")
+	w.ok(tools, "run", "true")
+	w.ok(tools, "down")
+	if now := w.kept(); !slices.Equal(now, was) {
+		t.Errorf("the other one, up and down: expected\n%q, got\n%q", was, now)
+	}
+}
+
+// A volume that the folder no longer asks for is data, and stays until the change's end. A container is not.
+func TestUpRemovesNoVolumeThatTheFolderNoLongerAsksFor(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, map[string]string{"pod.yaml": born + "---\n" + strings.NewReplacer("postgres", "more", "pgdata", "moredata").Replace(born)})
+	w.ok(w.root, "up")
+	w.put("clone", "pod.yaml", born)
+	w.ok(w.root, "up")
+	kept := strings.Join(w.kept(), "")
+	if strings.Contains(kept, "clone-more\"") || !strings.Contains(kept, "clone-moredata\"") {
+		t.Errorf("expected the pod gone and its volume kept, got\n%s", kept)
+	}
+	w.ok(w.root, "down")
+	if left := w.kept(); len(left) > 0 {
+		t.Errorf("down leaves %q", left)
+	}
+}
+
+// crate.toml's name changes, and the workspace keeps the one it was made by until its down: no volume is left behind.
+func TestAWorkspaceKeepsItsNameUntilItsDown(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	dir := w.worktree("kept")
+	w.ok(dir, "up")
+	was := w.kept()
+	text, _ := os.ReadFile(filepath.Join(dir, "crate.toml"))
+	w.put("kept", "crate.toml", strings.Replace(string(text), w.name, w.name+"-new", 1))
+	w.ok(dir, "run", "true")
+	if now := w.kept(); !slices.Equal(now, was) {
+		t.Errorf("a new name in crate.toml: expected\n%q, got\n%q", was, now)
+	}
+	w.ok(dir, "down")
+	if got := w.ok(dir, "name"); got != w.name+"-new-kept" {
+		t.Errorf("after its down it is called %q", got)
+	}
+}
+
+// A container that runs keeps the folder it began with, so for another folder at its place it is made again.
+func TestAContainerIsMadeAgainForAnotherFolderAtItsPlace(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	dir := w.worktree("again")
+	w.ok(dir, "up")
+	tools := func() string {
+		text, _ := os.ReadFile(filepath.Join(w.things(), "container", w.name+"-again-tools"))
+		return string(text)
+	}
+	was := tools()
+	w.in(w.dir, "mv", dir, w.at("first")) // it is held, as a container that runs holds it, so its inode is not used again
+	w.in(w.dir, "cp", "-a", w.at("first"), dir)
+	w.ok(dir, "run", "true")
+	if now := tools(); now == was || now == "" {
+		t.Errorf("the tools member was %q, and is %q", was, now)
+	}
+	must(t, os.RemoveAll(w.at("first")))
 }
 
 // What is known by the name alone, a removal takes only when nothing of another change has the name.
@@ -180,7 +252,7 @@ func TestARemovalLeavesWhatIsAnothersByName(t *testing.T) {
 	dir := w.worktree("shared")
 	w.ok(dir, "up")
 	id, _ := w.only()
-	other := strings.Repeat("z", 16)
+	other := "/another/shared"
 	w.relabel("pod", id, other)
 	w.relabel("container", id, other)
 	w.relabel("network", id, other)
@@ -229,13 +301,13 @@ func TestACopyIsAnotherChange(t *testing.T) {
 	if now := w.kept(); !slices.Equal(now, was) {
 		t.Errorf("a copy, up and down: expected\n%q, got\n%q", was, now)
 	}
-	// one of a worktree has the git directory of the first
+	// one of a worktree, which has the git directory of the first
 	first := w.worktree("first")
 	w.ok(first, "up")
 	w.in(w.dir, "cp", "-a", first, w.at("second"))
 	was = w.kept()
-	for _, verb := range []string{"up", "run true", "down"} {
-		w.refused("make a worktree instead", w.at("second"), strings.Fields(verb)...)
+	for _, verb := range []string{"down", "up", "run true", "down"} {
+		w.ok(w.at("second"), strings.Fields(verb)...)
 	}
 	if now := w.kept(); !slices.Equal(now, was) {
 		t.Errorf("a copy of a worktree: expected\n%q, got\n%q", was, now)
@@ -257,7 +329,6 @@ func TestAChangeGoesAfterAWeekOfRoundsThatFindNoFolder(t *testing.T) {
 	dir := w.worktree("gone")
 	w.ok(dir, "up")
 	id, _ := w.only()
-	note := "state/crate/changes/" + id
 	here := func(when string) {
 		t.Helper()
 		if !strings.Contains(strings.Join(w.kept(), ""), "volume") && len(w.kept()) < 2 {
@@ -273,30 +344,36 @@ func TestAChangeGoesAfterAWeekOfRoundsThatFindNoFolder(t *testing.T) {
 	}
 	w.aged(id, week)
 	must(t, os.Rename(dir, w.at("away")))
-	w.ok(w.dir, "round", "-id", id)
+	w.round(id)
 	here("in use")
-	if w.crateFile(note, "absent") != "" {
+	if w.crateFile(note(id), "absent") != "" {
 		t.Error("a round that found it in use goes on with its week")
 	}
 	w.put("away", "done", "")
 	must(t, busy.Wait())
 
-	for d := range 10 { // by a clock that is not the machine's, nothing is learned
-		w.round(id, time.Duration(d)*24*time.Hour)
-	}
-	here("rounds of another date")
-	if w.crateFile(note, "absent") != "" {
+	at := func(d time.Duration) string { return time.Now().Add(d).Format(time.RFC3339) }
+	w.ok(w.dir, "round", "-at", at(week), id)
+	if w.crateFile(note(id), "absent") != "" {
 		t.Error("a round of another date was kept as a look")
 	}
-	w.ok(w.dir, "round", "-id", id)
-	w.ok(w.dir, "round", "-id", id)
+	w.aged(id, week)
+	before := w.kept()
+	w.quiet()
+	if said := w.ok(w.dir, "round", "-at", at(0), id); !strings.Contains(said, ": remove.") {
+		t.Errorf("a round of a date says %q", said)
+	}
+	w.untouched("a round of a date", before)
+	must(t, os.Remove(filepath.Join(w.dir, note(id), "absent")))
+	w.round(id)
+	w.round(id)
 	here("two looks")
 	for name, verb := range map[string]string{"up": "up", "run": "run true", "services": "services"} {
 		w.aged(id, week)
 		must(t, os.Rename(w.at("away"), dir))
 		w.ok(dir, strings.Fields(verb)...)
 		must(t, os.Rename(dir, w.at("away")))
-		w.ok(w.dir, "round", "-id", id)
+		w.round(id)
 		here("a week with a use, by " + name)
 	}
 
@@ -306,8 +383,8 @@ func TestAChangeGoesAfterAWeekOfRoundsThatFindNoFolder(t *testing.T) {
 		for _, script := range []string{"exit 125", "exit 0", "echo null; exit 0"} {
 			w.aged(id, week)
 			w.fail(call, script)
-			for at, verb := range map[string]string{w.dir: "round -id " + id, w.at("away"): "up", w.at("away") + "/": "down"} {
-				if r := w.crate(at, strings.Fields(verb)...); r.code == 0 {
+			for _, verb := range []string{"round " + id, "down " + id} {
+				if r := w.crate(w.dir, strings.Fields(verb)...); r.code == 0 {
 					t.Errorf("podman %s does %q, and %s passed", call, script, verb)
 				}
 			}
@@ -319,27 +396,33 @@ func TestAChangeGoesAfterAWeekOfRoundsThatFindNoFolder(t *testing.T) {
 	}
 	must(t, os.RemoveAll(w.at("away")))
 	w.aged(id, week)
-	w.ok(w.dir, "round", "-id", id)
+	// a list that fails once the containers are gone: what is left is not known, so the change is not forgotten
+	w.fail("volume ls", `[ -n "$(ls $S/pod)" ] || exit 125`)
+	if r := w.crate(w.dir, "round", id); r.code == 0 || w.crateFile(note(id), "name") == "" {
+		t.Errorf("a removal that could not look again: exit %d, and its notes %q", r.code, w.crateFile(note(id), "name"))
+	}
+	w.fail("", "")
+	w.aged(id, week)
+	w.round(id)
 	if left := w.kept(); len(left) > 0 {
 		t.Errorf("a week of looks leaves %q", left)
 	}
 }
 
-// A clone that moved is in no list of git's, and its volumes say where it was made. crate knows where it was used last.
-func TestAMovedCloneWithOnlyItsVolumesLeftKeepsThem(t *testing.T) {
+// What a round saw before it was alone in a change is old: the change may have ended since.
+func TestARoundReadsTheChangeAgainOnceItIsAlone(t *testing.T) {
 	t.Parallel()
 	w := newStandIn(t, nil)
-	w.ok(w.root, "up")
-	id, _ := w.only()
-	must(t, os.Rename(w.root, w.at("moved")))
-	w.ok(w.at("moved"), "up")
-	w.lose()
-	w.aged(id, week)
-	w.quiet()
-	was := w.kept()
-	w.ok(w.dir, "round", "-id", id)
-	w.untouched("a round", was)
-	w.ok(w.at("moved"), "up") // so its end finds it
+	dir := w.worktree("old")
+	w.ok(dir, "up")
+	w.idle(dir, day)
+	w.fail("network ls", `echo "[$(cat $S/network/*)]"; sleep 0.5; rm -f $S/{pod,container,volume,network}/* $S/fail; exit 0`)
+	must(t, os.WriteFile(filepath.Join(w.things(), "calls"), nil, 0o644))
+	w.round(dir)
+	calls, _ := os.ReadFile(filepath.Join(w.things(), "calls"))
+	if strings.Contains(string(calls), "stop") {
+		t.Errorf("it stops what is gone:\n%s", calls)
+	}
 }
 
 // An attempt is one until its down, and a second up of it changes nothing. One that is refused takes no turn from others.
@@ -368,21 +451,6 @@ func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
 	w.ok(dir, "down")
 	if now := w.kept(); !slices.Equal(now, person) {
 		t.Errorf("the down of an attempt: expected\n%q, got\n%q", person, now)
-	}
-}
-
-// podman makes a volume for an emptyDir, by whatever name, and gives it no label: crate makes it first, so it is found.
-func TestAnEmptyDirIsItsChangesWhateverItsName(t *testing.T) {
-	t.Parallel()
-	w := newStandIn(t, map[string]string{"pod.yaml": strings.ReplaceAll(born, "WORKSPACE-pgdata", "opc-scratch")})
-	w.ok(w.root, "up")
-	_, has := w.only()
-	if !slices.ContainsFunc(has, func(s string) bool { return strings.HasPrefix(s, "volume opc-scratch") }) {
-		t.Errorf("its emptyDir is not among its things: %q", has)
-	}
-	w.ok(w.root, "down")
-	if left := w.kept(); len(left) > 0 {
-		t.Errorf("down leaves %q", left)
 	}
 }
 

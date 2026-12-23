@@ -20,10 +20,9 @@ import (
 	"github.com/matta-kelly/crate/internal/process"
 )
 
-// The labels on all that a workspace makes: its change's id (a thing with none is no change's, whatever its name is), its
-// name, its folder, that folder's own git directory, what the thing was made from, a pod's containers by name, and the app
-// that a pod is.
-const idLabel, nameLabel, folderLabel, adminLabel = "crate.id", "crate.name", "crate.folder", "crate.git"
+// The labels on all that a workspace makes: its folder, which is its change (a thing with none is no change's, whatever its
+// name is), its name, what the thing was made from, a pod's containers by name, and the app that a pod is.
+const folderLabel, nameLabel = "crate.folder", "crate.name"
 const keyLabel, containersLabel, appLabel = "crate.key", "crate.containers", "crate.app"
 
 // The kinds of a part. A half is a container that a killed podman left in its storage: it never ran, and has no label.
@@ -38,8 +37,8 @@ type Thing struct {
 	Whole      bool // all of it runs
 }
 
-// ID is the change it belongs to, "" for none.
-func (t Thing) ID() change.ID { return change.ID(t.Labels[idLabel]) }
+// Folder is the change it belongs to, "" for none.
+func (t Thing) Folder() string { return t.Labels[folderLabel] }
 
 // Inventory is all that podman keeps on this machine, pods first. A list that fails, or is no list, fails the whole: half
 // an answer reads as things that are gone.
@@ -81,46 +80,43 @@ func list(ctx context.Context, kind string, args []string) (things []Thing, err 
 }
 
 // Of is the things of one change.
-func Of(things []Thing, id change.ID) []Thing {
-	return slices.DeleteFunc(slices.Clone(things), func(t Thing) bool { return id == "" || t.ID() != id })
+func Of(things []Thing, folder string) []Thing {
+	return slices.DeleteFunc(slices.Clone(things), func(t Thing) bool { return folder == "" || t.Folder() != folder })
 }
 
-// others are the things of a workspace's name that are not the change's: another change's by its label, or one from before
-// there were ids, by what crate called the network and the tools member.
-func others(things []Thing, id change.ID, name string) []Thing {
+// others are the things of a workspace's name that are not the change's: another change's by its label, or one with no
+// label, by what crate called the network and the tools member. A network is in the way of no container.
+func others(things []Thing, folder, name string) []Thing {
 	return slices.DeleteFunc(slices.Clone(things), func(t Thing) bool {
-		named := t.Labels[nameLabel] == name || t.Kind == networkKind && t.Name == name || t.Name == name+"-tools"
-		return !named || t.Kind == halfKind || id != "" && t.ID() == id
+		named := t.Labels[nameLabel] == name || t.Kind == networkKind && t.Name == name || t.Kind == containerKind && t.Name == name+"-tools"
+		return !named || t.Folder() == folder
 	})
 }
 
 // conflict says what has the name, to an owner whose folder asks for it too.
 func conflict(name string, theirs []Thing) error {
-	var has []string
+	var has, hints []string
 	for _, t := range theirs {
-		of := fmt.Sprintf("of change %s, folder %s", t.ID(), t.Labels[folderLabel])
-		if t.ID() == "" {
-			of = "with no id: from before crate gave ids, or not crate's"
+		of := "of the folder " + t.Folder()
+		hint := fmt.Sprintf("the folder %s is not there. If it moved here, move it back to find its data again, or end that at once: crate down %[1]s", t.Folder())
+		if t.Folder() == "" {
+			of = "with no folder's label: from before crate gave one, or not crate's. Only you can end it, by hand"
+		} else if there, err := change.There(t.Folder()); err == nil && !there && !slices.Contains(hints, hint) {
+			hints = append(hints, hint)
 		}
-		has = append(has, fmt.Sprintf("the %s %s, %s", t.Kind, t.Name, of))
+		has = append(has, fmt.Sprintf("  the %s %s, %s", t.Kind, t.Name, of))
 	}
-	return fmt.Errorf("conflict: %s is in use by what is not this folder's, and nothing of it was changed or removed:\n  %s\ncrate never takes these: end them from their own folder, or by hand if they have no id", name, strings.Join(has, "\n  "))
+	return fmt.Errorf("conflict: %s is in use by what is not this folder's, and nothing of it was changed or removed:\n%s", name, strings.Join(append(has, hints...), "\n"))
 }
 
 // Read is what is known of the change now, with the things podman keeps.
-func Read(things []Thing, id change.ID) change.Facts {
-	var folders, admins []string
-	name, running := "", false
-	for _, t := range Of(things, id) {
-		folders, admins, running = append(folders, t.Labels[folderLabel]), append(admins, t.Labels[adminLabel]), running || t.Running
-		name = t.Labels[nameLabel]
-	}
-	return change.Read(id, name, folders, admins, running)
+func Read(things []Thing, folder string) change.Facts {
+	return change.Read(folder, NameOf(things, folder), slices.ContainsFunc(Of(things, folder), func(t Thing) bool { return t.Running }))
 }
 
 // NameOf is the name of a change's workspace, by the first of its things.
-func NameOf(things []Thing, id change.ID) string {
-	for _, t := range Of(things, id) {
+func NameOf(things []Thing, folder string) string {
+	for _, t := range Of(things, folder) {
 		return t.Labels[nameLabel]
 	}
 	return ""
@@ -128,8 +124,8 @@ func NameOf(things []Thing, id change.ID) string {
 
 // Stop stops all that runs of the change held. Its data stays.
 func Stop(ctx context.Context, held *change.Held, things []Thing) error {
-	return held.While(networkKind, change.Note(held.ID, networkKind), func() (err error) {
-		for _, t := range Of(things, held.ID) {
+	return held.While(networkKind, change.Note(held.Folder, networkKind), func() (err error) {
+		for _, t := range Of(things, held.Folder) {
 			how := map[string]string{podKind: "pod stop -t 10", containerKind: "stop -t 0"}[t.Kind] // a tools member only sleeps
 			if t.Running {
 				err = errors.Join(err, podman(ctx, io.Discard, append(strings.Fields(how), t.Ref)...))
@@ -174,7 +170,7 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 		return err
 	}
 	all, err = Inventory(ctx) // again, as podman removes some volumes with a pod
-	for _, t := range Of(all, held.ID) {
+	for _, t := range Of(all, held.Folder) {
 		err = errors.Join(err, drop(ctx, t, out))
 	}
 	if err == nil {
@@ -190,7 +186,7 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 // What has no label is the change's by its name alone: a half-made container, the slice, the routes, the DNS file, the
 // fetched folder and the secrets. So none of that goes while a thing that is not the change's has the name.
 func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router, out io.Writer) (err error) {
-	mine, own := Of(all, held.ID), len(others(all, held.ID, held.Name)) == 0
+	mine, own := Of(all, held.Folder), len(others(all, held.Folder, held.Name)) == 0
 	if own {
 		halves := []string{held.Name + "-tools"}
 		for _, t := range mine {
@@ -213,7 +209,7 @@ func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router,
 		return err
 	}
 	if own { // the slice stops first: in it, the netavark of a podman that was killed may still write the file
-		kind := map[bool]string{false: Work, true: Attempt}[change.Note(held.ID, attemptNote) != ""]
+		kind := map[bool]string{false: Work, true: Attempt}[change.Note(held.Folder, attemptNote) != ""]
 		err = errors.Join(router.Remove(held.Name, held.Name), machine.Default().Unplace(kind, held.Name),
 			dropSecrets(ctx, held, nil, out), os.RemoveAll(fetchedDir(held.Name)))
 	}
@@ -240,7 +236,7 @@ func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router,
 
 // dropSecrets removes the podman secrets that the change's plays made, by its note, but those in keep. They have no label.
 func dropSecrets(ctx context.Context, held *change.Held, keep []string, out io.Writer) error {
-	gone := slices.DeleteFunc(strings.Fields(change.Note(held.ID, secretsNote)), func(name string) bool { return slices.Contains(keep, name) })
+	gone := slices.DeleteFunc(strings.Fields(change.Note(held.Folder, secretsNote)), func(name string) bool { return slices.Contains(keep, name) })
 	if len(gone) == 0 {
 		return nil
 	}

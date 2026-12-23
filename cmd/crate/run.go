@@ -43,7 +43,7 @@ func runVerb(args []string) error {
 		return err
 	}
 	s := w.system(system.Spec{Kind: system.Work, Out: os.Stderr, Command: true})
-	held, err := s.Level(context.Background(), &w.home)
+	held, err := s.Level(context.Background())
 	if err != nil {
 		return err
 	}

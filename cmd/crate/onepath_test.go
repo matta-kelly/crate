@@ -7,6 +7,7 @@ package main_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -23,7 +24,6 @@ import (
 )
 
 const (
-	soon = time.Minute
 	day  = 25 * time.Hour     // past the day after which a quiet change stops
 	week = 8 * 24 * time.Hour // past the week after which one with no folder goes
 )
@@ -101,8 +101,7 @@ func newWorld(t *testing.T, path, image string, files map[string]string) *one {
 	return w
 }
 
-// end ends each change of this world: by a down in each of its folders, and, of one that has none, by a round after a
-// week of looks.
+// end ends each change of this world: by a down in each of its folders, and by a down of its path for one that has none.
 func (w *one) end() {
 	_ = filepath.WalkDir(w.dir, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && d.Name() == ".git" {
@@ -113,17 +112,31 @@ func (w *one) end() {
 		}
 		return nil
 	})
-	for id := range w.all() {
-		w.aged(id, week)
-		w.crate(w.dir, "round", "-id", id)
+	for folder := range w.all() {
+		w.crate(w.dir, "down", folder)
 	}
 }
 
 // aged has the rounds of this change have found no folder for so long, the last of them an hour ago.
-func (w *one) aged(id string, d time.Duration) {
+func (w *one) aged(folder string, d time.Duration) {
 	w.t.Helper()
 	at := func(ago time.Duration) string { return time.Now().Add(-ago).Format(time.RFC3339) }
-	w.put("state/crate/changes/"+id, "absent", at(d)+" "+at(time.Hour))
+	w.put(note(folder), "absent", at(d)+" "+at(time.Hour))
+}
+
+// note is the folder of crate's notes of a change.
+func note(folder string) string {
+	return "state/crate/changes/" + fmt.Sprintf("%x", sha256.Sum256([]byte(folder)))[:32]
+}
+
+// idle has nobody use or edit the change for so long.
+func (w *one) idle(folder string, d time.Duration) {
+	w.t.Helper()
+	then := time.Now().Add(-d)
+	for _, file := range strings.Fields(w.in(folder, "git", "ls-files")) {
+		must(w.t, os.Chtimes(filepath.Join(folder, file), then, then))
+	}
+	must(w.t, os.Chtimes(w.at("state/crate/changes/"+w.name+"-"+filepath.Base(folder)+".lock"), then, then))
 }
 
 func (w *one) at(folder string) string { return filepath.Join(w.dir, folder) }
@@ -227,13 +240,13 @@ func (w *one) word(dir string) string {
 	return word
 }
 
-// round is the timer's round for the change at this time from now, and gives what it said.
-func (w *one) round(id string, from time.Duration) string {
+// round is the timer's round for the change, and gives what it said.
+func (w *one) round(folder string) string {
 	w.t.Helper()
-	return w.ok(w.dir, "round", "-id", id, "-at", time.Now().Add(from).Format(time.RFC3339))
+	return w.ok(w.dir, "round", folder)
 }
 
-// all is what podman keeps of this world, by change: "<kind> <name> <id>", and "runs <kind>" for what runs.
+// all is what podman keeps of this world, by its folder: "<kind> <name> <id>", and "runs <kind>" for what runs.
 func (w *one) all() map[string][]string {
 	w.t.Helper()
 	found := map[string][]string{}
@@ -247,7 +260,7 @@ func (w *one) all() map[string][]string {
 			w.t.Fatal(err)
 		}
 		for _, r := range rows {
-			if id := r.Labels["crate.id"]; strings.HasPrefix(r.Labels["crate.name"], w.name+"-") {
+			if id := r.Labels["crate.folder"]; strings.HasPrefix(r.Labels["crate.name"], w.name+"-") {
 				found[id] = append(found[id], fmt.Sprintf("%s %s%s %s", kind, r.Name, strings.Join(r.Names, ""), r.ID))
 				if r.Status == "Running" || r.State == "running" {
 					found[id] = append(found[id], "runs "+kind)
@@ -260,15 +273,15 @@ func (w *one) all() map[string][]string {
 }
 
 // only is the one change of this world and what it has.
-func (w *one) only() (id string, has []string) {
+func (w *one) only() (folder string, has []string) {
 	w.t.Helper()
 	all := w.all()
 	if len(all) != 1 {
 		w.t.Fatalf("expected one change, got %v", all)
 	}
-	for id, has = range all {
+	for folder, has = range all {
 	}
-	return id, has
+	return folder, has
 }
 
 func running(has []string) bool {
@@ -293,17 +306,19 @@ func TestCase1ANewFolderAtALandedCommitIsNotTouched(t *testing.T) {
 	dir := w.worktree("new")
 	w.landed("new")
 	word := w.word(dir)
-	id, was := w.only()
+	_, was := w.only()
 	for _, when := range []string{"before the first edit", "after it"} {
-		w.round(id, soon)
+		w.round(dir)
 		if _, has := w.only(); !slices.Equal(has, was) {
 			t.Errorf("%s: a round changed %q to %q", when, was, has)
 		}
 		w.put("new", "code.txt", "edited\n")
 	}
 	// quiet for a week, it is stopped, and up brings it back with its data
-	w.round(id, week)
-	w.round(id, 2*week)
+	for range 2 {
+		w.idle(dir, week)
+		w.round(dir)
+	}
 	w.keeps("after two quiet weeks", was)
 	if _, has := w.only(); running(has) {
 		t.Errorf("a quiet change still runs: %q", has)
@@ -314,7 +329,7 @@ func TestCase1ANewFolderAtALandedCommitIsNotTouched(t *testing.T) {
 	w.keeps("started again", was)
 }
 
-func TestCase2AFolderThatMovesKeepsItsWorkspace(t *testing.T) {
+func TestCase2AFolderThatMovesStartsWithNewDataAndFindsTheOldWhereItWas(t *testing.T) {
 	t.Parallel()
 	for name, move := range map[string]func(w *one, from, to string){
 		"mv":                func(w *one, from, to string) { w.in(w.dir, "mv", from, to) },
@@ -323,27 +338,53 @@ func TestCase2AFolderThatMovesKeepsItsWorkspace(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newOne(t, nil)
-			dir, to := w.worktree("before"), w.at("after")
+			dir, to, same := w.worktree("before"), w.at("after"), w.at("other/before")
+			must(t, os.Mkdir(w.at("other"), 0o755))
 			word := w.word(dir)
-			id, was := w.only()
+			_, was := w.only()
 			move(w, dir, to)
-			w.round(id, soon)
+			w.round(dir)
 			w.keeps("just moved", was)
-			if name != "mv" { // git knows where it is, though nobody used it there
-				w.round(id, week)
-				w.keeps("moved, and not used for a week", was)
+			if at := w.word(to); at == word {
+				t.Error("in its new place it has the data of the old one")
 			}
-			if again := w.word(to); again != word {
-				t.Errorf("its data was %s, and is %s", word, again)
+			if has := w.all()[dir]; !slices.Equal(stopped(has), stopped(was)) {
+				t.Errorf("the old data: expected\n%q, got\n%q", was, has)
 			}
-			w.ok(to, "run", "test", "-e", "/made") // by setup, in a container that is a new one here
-			_, was = w.only()
-			w.in(w.root, "git", "worktree", "prune") // which forgets a folder moved by hand, though it is in use
-			t.Cleanup(func() { os.RemoveAll(to) })   // so no down ends it, but a week of looks does
-			w.round(id, soon)
-			w.round(id, week)
-			w.keeps("used from its new place, and pruned", was)
+			w.ok(to, "down")
+			move(w, to, dir)
+			if again := w.word(dir); again != word {
+				t.Errorf("moved back, its data was %s, and is %s", word, again)
+			}
+			w.refused("a folder is at", w.dir, "down", dir)
+			move(w, dir, same) // by the same name, which the old place holds
+			w.refused("crate down "+dir, same, "up")
+			w.ok(w.dir, "down", dir)
+			if at := w.word(same); at == word {
+				t.Error("after the end of the old place, its data is there")
+			}
 		})
+	}
+}
+
+// A worktree made again at its place has what is there, and its commands meet the new folder, not the one that was deleted.
+func TestCase2AWorktreeMadeAgainAtItsPlaceIsItself(t *testing.T) {
+	t.Parallel()
+	w := newOne(t, nil)
+	dir := w.worktree("again")
+	word := w.word(dir)
+	w.in(w.root, "git", "worktree", "remove", "--force", dir)
+	w.in(w.root, "git", "worktree", "add", "-q", "-b", "second", dir)
+	w.put("again", "code.txt", "second\n")
+	if got := w.ok(dir, "run", "cat", "code.txt"); got != "second" {
+		t.Errorf("a command in it reads %q", got)
+	}
+	if again := w.word(dir); again != word {
+		t.Errorf("its data was %s, and is %s", word, again)
+	}
+	w.ok(dir, "down")
+	if again := w.word(dir); again == word {
+		t.Error("after a down, its data is there")
 	}
 }
 
@@ -352,7 +393,6 @@ func TestCase3ARunMeetsNoRoundAndNoOtherRunsChange(t *testing.T) {
 	w := newOne(t, nil)
 	dir := w.worktree("busy")
 	w.word(dir)
-	id, _ := w.only()
 
 	// rounds that find it quiet, as fast as they come, against runs that start
 	stop, rounds := make(chan struct{}), make(chan int)
@@ -364,7 +404,8 @@ func TestCase3ARunMeetsNoRoundAndNoOtherRunsChange(t *testing.T) {
 				rounds <- n
 				return
 			default:
-				_ = w.command(w.dir, "round", "-id", id, "-at", time.Now().Add(day).Format(time.RFC3339)).Run()
+				w.idle(dir, day)
+				_ = w.command(w.dir, "round", dir).Run()
 				n++
 			}
 		}
@@ -539,7 +580,6 @@ func killAndCheck(t *testing.T, w, near *one, names string, kills int) {
 			most       time.Duration // about as long as the call takes
 		}{{"up", "kube play", 600}, {"up", "run", 400}, {"down", "pod rm", 300}, {"up", "network create", 80}, {"round", "pod stop", 200}, {"down", "network rm", 80}}[tries%6]
 		args := []string{k.verb}
-		id, _ := w.only()
 		switch k.call {
 		case "kube play", "run": // by a new definition of the service, and of the tools member
 			w.put("kill", "pod.yaml", strings.Replace(born, `"0"`, strconv.Quote(strconv.Itoa(tries)), 1))
@@ -558,7 +598,8 @@ func killAndCheck(t *testing.T, w, near *one, names string, kills int) {
 			}
 			near.ok(by, "down")
 		case "pod stop":
-			args = []string{"round", "-id", id, "-at", time.Now().Add(day).Format(time.RFC3339)}
+			w.idle(dir, day)
+			args = append(args, dir)
 		}
 		delay := k.most * time.Millisecond * time.Duration(tries*7%16) / 16
 		if w.kill(names, k.call, delay, dir, args...) {
@@ -670,8 +711,8 @@ spec:
 		return w.ok(dir, "run", "sh", "-c", "until pg_isready -qh postgres; do sleep 0.2; done; psql -qtAh postgres -U postgres -c \""+text+"\"")
 	}
 	sql("create table t (n int); insert into t values (41)")
-	id, _ := w.only()
-	w.round(id, day)
+	w.idle(dir, day)
+	w.round(dir)
 	if _, has := w.only(); running(has) {
 		t.Fatalf("it still runs: %q", has)
 	}
@@ -689,58 +730,63 @@ func TestCase8NothingIsRemovedOnASignThatMayLie(t *testing.T) {
 	w := newOne(t, nil)
 	dir := w.worktree("deep/er/work")
 	word := w.word(dir)
-	id, was := w.only()
+	_, was := w.only()
 
-	w.in(w.dir, "cp", "-a", dir, w.at("copy"))
-	w.refused("a copy of a worktree", w.at("copy"), "up")
-	w.refused("a copy of a worktree", w.at("copy"), "down")
-	w.keeps("a folder copied from it", was)
+	copied := w.at("copy")
+	w.in(w.dir, "cp", "-a", dir, copied) // it has the git directory of the first
+	if w.word(copied) == word {
+		t.Error("a copy has the data of the first")
+	}
+	w.ok(copied, "down")
+	w.keeps("a copy of it, up and down", was)
 
 	// a git that fails (a podman that does: onepath_standin_test.go)
 	w.put("bin", "git", "#!/bin/sh\nexit 128\n")
 	must(t, os.Chmod(w.at("bin/git"), 0o755))
+	w.idle(dir, week)
 	w.path = w.at("bin") + ":" + w.base
-	w.round(id, week)
+	w.round(dir)
 	w.path = w.base
 	if _, has := w.only(); !slices.Equal(has, was) || !running(has) {
 		t.Errorf("a git that fails: expected nothing changed, got %q", has)
 	}
 
-	// a disk that does not answer, for as long as a week
-	if err := os.Chmod(w.at("deep"), 0); err != nil {
-		t.Fatal(err)
-	}
-	w.round(id, soon)
-	w.round(id, week)
-	if _, has := w.only(); !slices.Equal(has, was) {
-		t.Errorf("a disk that does not answer: expected nothing changed, got %q", has)
-	}
-	_ = os.Chmod(w.at("deep"), 0o755)
+	w.put("deep/er/work", "code.txt", "code-1\n") // an edit, so it is not quiet
 
-	// the folder's parent is gone, and back within the week, which then begins again
-	if err := os.Rename(w.at("deep"), w.at("away")); err != nil {
-		t.Fatal(err)
+	// a disk that does not answer, and one that is not mounted, for as long as a week
+	for name, c := range map[string]struct{ do, undo func() error }{
+		"does not answer": {func() error { return os.Chmod(w.at("deep"), 0) }, func() error { return os.Chmod(w.at("deep"), 0o755) }},
+		"is not mounted":  {func() error { return os.Rename(w.at("deep"), w.at("away")) }, func() error { return os.Rename(w.at("away"), w.at("deep")) }},
+	} {
+		must(t, c.do())
+		w.aged(dir, week)
+		w.round(dir)
+		must(t, c.undo())
+		w.round(dir) // which finds the folder, so its week is over
+		if _, has := w.only(); !slices.Equal(has, was) {
+			t.Errorf("a disk that %s: expected nothing changed, got %q", name, has)
+		}
 	}
-	round := func() { w.ok(w.dir, "round", "-id", id) }
-	round()
+
+	// the folder is gone, and back within the week, which then begins again
+	must(t, os.Rename(dir, w.at("away")))
+	w.round(dir)
 	w.keeps("no folder", was)
 	if _, has := w.only(); running(has) {
 		t.Errorf("no folder, and it runs: %q", has)
 	}
-	_ = os.Rename(w.at("away"), w.at("deep"))
-	round()
+	must(t, os.Rename(w.at("away"), dir))
+	w.round(dir)
 	if again := w.word(dir); again != word {
 		t.Errorf("its data was %s, and is %s", word, again)
 	}
 	_, was = w.only()
-	if err := os.RemoveAll(w.at("deep")); err != nil {
-		t.Fatal(err)
-	}
-	w.aged(id, 6*24*time.Hour)
-	round()
+	must(t, os.RemoveAll(dir))
+	w.aged(dir, 6*24*time.Hour)
+	w.round(dir)
 	w.keeps("six days with no folder", was)
-	w.aged(id, 7*24*time.Hour+time.Minute)
-	round()
+	w.aged(dir, 7*24*time.Hour+time.Minute)
+	w.round(dir)
 	if left := w.all(); len(left) > 0 {
 		t.Errorf("a week with no folder: %v", left)
 	}

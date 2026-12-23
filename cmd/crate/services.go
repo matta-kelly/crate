@@ -23,7 +23,7 @@ func servicesVerb(args []string) error {
 	if err != nil {
 		return err
 	}
-	held, err := w.system(system.Spec{Kind: system.Work, Out: os.Stderr}).Services(context.Background(), &w.home)
+	held, err := w.system(system.Spec{Kind: system.Work, Out: os.Stderr}).Services(context.Background())
 	if err == nil {
 		held.Release()
 	}

@@ -2,6 +2,7 @@ package change
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -10,12 +11,11 @@ import (
 // apart the most time between two looks of that week: past it, nobody looked, and the folder may have been there.
 const quiet, absent, apart = 24 * time.Hour, 7 * 24 * time.Hour, 24 * time.Hour
 
-// Facts is one change as it was read. What was not read is zero, and changes nothing: with no Folder and not Gone, whether
-// it has a folder is not known.
+// Facts is one change as it was read. What was not read is zero, and changes nothing: neither There nor Gone is a folder
+// that nobody could look for.
 type Facts struct {
-	ID             ID
-	Folder         string    // where it is on the disk
-	Gone           bool      // the disk answered, and it is nowhere
+	Folder         string    // the change
+	There, Gone    bool      // the disk answered, and its folder is at its path, or is not
 	Running        bool      // something of it runs
 	Last           time.Time // its last use, or the last edit of its files
 	Absent, Looked time.Time // the first and the last look, in a row, that found no folder
@@ -37,8 +37,8 @@ type Action struct {
 // Decide is what the timer does with a change. A wrong stop costs seconds, so a guess is enough. A removal is a week later.
 func Decide(f Facts, now time.Time) Action {
 	switch {
-	case f.ID == "" || f.Folder == "" && !f.Gone:
-		return Action{Do: Nothing, Why: "whether its folder is there is not known", Absent: f.Absent, Looked: f.Looked}
+	case f.Folder == "" || !f.There && !f.Gone:
+		return Action{Do: Nothing, Why: "whether its folder is there is not known: a disk may not be. If it is gone for good, crate down " + f.Folder + " ends it", Absent: f.Absent, Looked: f.Looked}
 	case !f.Gone && f.Running && !f.Last.IsZero() && now.Sub(f.Last) >= quiet:
 		return Action{Do: Stop, Why: "nobody uses or edits it"}
 	case !f.Gone:
@@ -50,7 +50,7 @@ func Decide(f Facts, now time.Time) Action {
 	a := Action{Do: Nothing, Absent: cmp.Or(f.Absent, now), Looked: now}
 	a.Why = "it has had no folder since " + a.Absent.Format(time.RFC3339)
 	if now.Sub(a.Absent) >= absent {
-		a.Do, a.Proof = Remove, Ended{f.ID}
+		a.Do, a.Proof = Remove, Ended{folder: f.Folder}
 	} else if f.Running {
 		a.Do = Stop
 	}
@@ -58,16 +58,27 @@ func Decide(f Facts, now time.Time) Action {
 }
 
 // Ended is the proof that a change ended, and every removal takes one. Only this package makes one: Decide after a week
-// with no folder, Asked for the owner, Landed for a change that is whole on main. The zero Ended proves nothing.
-type Ended struct{ id ID }
+// with no folder, Asked and Left for the owner, Landed for a change that is whole on main. The zero Ended proves nothing.
+type Ended struct {
+	folder, sent string   // sent is the commit that landed, "" when none did: then the folder never goes
+	left         []string // the commits that nothing but the landed folder holds
+}
 
 // Asked is the proof that the owner asked for the end of the change.
-func Asked(id ID) Ended { return Ended{id} }
+func Asked(folder string) Ended { return Ended{folder: folder} }
+
+// Left is the proof that the owner asked for it from outside, when no folder is at its path.
+func Left(folder string) (Ended, error) {
+	if there, err := There(folder); err != nil || there {
+		return Ended{}, errors.Join(err, fmt.Errorf("a folder is at %s, or it cannot be read: only crate down in it ends what it runs", folder))
+	}
+	return Asked(folder), nil
+}
 
 // Of refuses a proof that is not of the change held, and a holder who is not alone in it.
 func (e Ended) Of(h *Held) error {
-	if e.id == "" || h == nil || h.ID != e.id || !h.alone {
-		return fmt.Errorf("nothing is removed: the proof is for change %q, and it must be the one held, by one who is alone in it", e.id)
+	if e.folder == "" || h == nil || h.Folder != e.folder || !h.alone {
+		return fmt.Errorf("nothing is removed: the proof is for change %q, and it must be the one held, by one who is alone in it", e.folder)
 	}
 	return nil
 }

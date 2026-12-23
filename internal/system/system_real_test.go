@@ -24,7 +24,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/machine/machinetest"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/system"
@@ -260,25 +259,15 @@ func (w *world) gate() bool { return w.kind == system.Check || w.kind == system.
 // level is a person's or an attempt's up, or, with command, what comes before a run.
 func (w *world) level(command bool) error {
 	w.t.Helper()
-	home, err := change.Open(w.root)
-	if err != nil {
-		w.t.Fatal(err)
-	}
 	w.sys = w.system(command)
-	held, err := w.sys.Level(context.Background(), &home)
+	held, err := w.sys.Level(context.Background())
 	if err == nil {
 		held.Release()
 	}
 	return err
 }
 
-func (w *world) end() error {
-	home, err := change.Open(w.root)
-	if err != nil {
-		return err
-	}
-	return w.system(false).Down(context.Background(), &home)
-}
+func (w *world) end() error { return w.system(false).Down(context.Background(), false) }
 
 // down is a person's down, which leaves nothing.
 func (w *world) down() {
@@ -512,11 +501,7 @@ func TestServicesAreMadeAgainUnderTheSameMember(t *testing.T) {
 	oldPod := w.podmanOK("pod", "inspect", w.name+"-postgres", "--format", "{{.Id}}")
 	before := w.podmanOK("inspect", w.name+"-tools", "--format", "{{.Id}} {{.State.StartedAt}}")
 
-	home, err := change.Open(w.root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	held, err := w.sys.Services(context.Background(), &home)
+	held, err := w.sys.Services(context.Background())
 	if err != nil {
 		t.Fatalf("Services: expected the services made again, got %v", err)
 	}

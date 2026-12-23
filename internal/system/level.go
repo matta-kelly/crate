@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
@@ -34,15 +35,10 @@ const attemptNote, passedNote, againNote, secretsNote = "attempt", "passed", "ag
 
 // Level makes the workspace what its folder asks for now, changes nothing that is so already, and never removes a volume.
 // It gives the change held as a command's, so what the caller runs meets just that, and the caller releases it.
-func (s *System) Level(ctx context.Context, home *change.Home) (held *change.Held, err error) {
+func (s *System) Level(ctx context.Context) (held *change.Held, err error) {
 	ctx = s.keepBudget(ctx)
 	s.resolveEngine(ctx)
-	if home.ID == "" {
-		if err := home.Keep(""); err != nil {
-			return nil, err
-		}
-	}
-	if change.Note(home.ID, attemptNote) != "" { // it is one until its down, whoever asks
+	if change.Note(s.spec.Checkout, attemptNote) != "" { // it is one until its down, whoever asks
 		s.spec.Kind = Attempt
 	}
 	if len(s.spec.Pass) > 0 {
@@ -52,7 +48,7 @@ func (s *System) Level(ctx context.Context, home *change.Home) (held *change.Hel
 	if s.spec.Kind == Attempt { // the machine counts these
 		if err = s.turn(); err == nil {
 			defer func() { // it is an attempt's for as long as its network is there, and no turn of one that was refused
-				if s.slot.Bind(); change.Note(home.ID, attemptNote) == "" {
+				if s.slot.Bind(); change.Note(s.spec.Checkout, attemptNote) == "" {
 					s.slot.Release()
 				}
 			}()
@@ -60,7 +56,7 @@ func (s *System) Level(ctx context.Context, home *change.Home) (held *change.Hel
 	}
 	alone := s.passed+s.again != ""
 	if err == nil {
-		held, err = s.lock(ctx, home, alone)
+		held, err = s.lock(ctx, alone)
 	}
 	step.End(err)
 	if err != nil {
@@ -73,7 +69,7 @@ func (s *System) Level(ctx context.Context, home *change.Home) (held *change.Hel
 	up, cancel := context.WithTimeout(ctx, limit.Up())
 	defer cancel()
 	for {
-		same, err := s.level(up, home, held, alone)
+		same, err := s.level(up, held, alone)
 		if same {
 			return held, held.Share()
 		}
@@ -82,68 +78,67 @@ func (s *System) Level(ctx context.Context, home *change.Home) (held *change.Hel
 			return nil, err
 		}
 		alone = true
-		if held, err = s.lock(ctx, home, alone); err != nil {
+		if held, err = s.lock(ctx, alone); err != nil {
 			return nil, err
 		}
 	}
 }
 
 // Services makes the services again, with their data, and the rest as Level does.
-func (s *System) Services(ctx context.Context, home *change.Home) (*change.Held, error) {
+func (s *System) Services(ctx context.Context) (*change.Held, error) {
 	s.again = stamp()
-	return s.Level(ctx, home)
+	return s.Level(ctx)
 }
 
 func stamp() string { return fmt.Sprint(time.Now().UnixNano()) }
 
-// Down ends the change for its owner: all it runs and its data, never its folder, and nothing that is not its own.
-func (s *System) Down(ctx context.Context, home *change.Home) error {
-	if home.ID != "" {
-		held, err := s.lock(ctx, home, true)
-		if err != nil {
-			return err
-		}
-		defer held.Release()
-		ctx, cancel := context.WithTimeout(ctx, limit.Up())
-		defer cancel()
-		if err := Remove(ctx, held, change.Asked(home.ID), s.spec.Router, s.out()); err != nil {
+// Down ends the change for its owner: all it runs and its data, never its folder, and nothing that is not its own. With
+// left, it is asked for from outside, and ends only a change that no folder is there for.
+func (s *System) Down(ctx context.Context, left bool) error {
+	held, err := s.lock(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer held.Release()
+	proof := change.Asked(s.spec.Checkout)
+	if left {
+		if proof, err = change.Left(s.spec.Checkout); err != nil {
 			return err
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, limit.Up())
+	defer cancel()
+	if err := Remove(ctx, held, proof, s.spec.Router, s.out()); err != nil {
+		return err
+	}
 	things, err := Inventory(ctx)
-	if theirs := others(things, home.ID, s.spec.Name); err == nil && len(theirs) > 0 {
+	if theirs := others(things, s.spec.Checkout, s.spec.Name); err == nil && !left && len(theirs) > 0 {
 		return conflict(s.spec.Name, theirs)
 	}
 	return err
 }
 
 // lock holds the workspace's name for the change, and says so when it has to wait for it. Its folder is seen by that.
-func (s *System) lock(ctx context.Context, home *change.Home, alone bool) (*change.Held, error) {
+func (s *System) lock(ctx context.Context, alone bool) (*change.Held, error) {
 	soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	held, err := change.Hold(soon, home.ID, s.spec.Name, alone)
+	held, err := change.Hold(soon, s.spec.Checkout, s.spec.Name, alone)
 	if err != nil && ctx.Err() == nil {
 		fmt.Fprintf(s.out(), "crate: %s waits for the crate commands that are in it\n", s.spec.Name)
 		long, cancel := context.WithTimeout(ctx, limit.Up())
 		defer cancel()
-		held, err = change.Hold(long, home.ID, s.spec.Name, alone)
+		held, err = change.Hold(long, s.spec.Checkout, s.spec.Name, alone)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return held, change.Seen(home.ID)
+	return held, change.Seen(s.spec.Checkout)
 }
 
 // level compares each part with what is there, and says whether they are the same. With act it makes them the same,
 // but after a podman that was killed or failed it only clears what that left, and the next look makes it all again.
-func (s *System) level(ctx context.Context, home *change.Home, held *change.Held, act bool) (same bool, err error) {
-	if !act && home.Moved() {
-		return false, nil
-	}
+func (s *System) level(ctx context.Context, held *change.Held, act bool) (same bool, err error) {
 	things, err := Inventory(ctx)
-	if act {
-		err = errors.Join(err, held.Settle(home))
-	}
 	if err != nil {
 		return false, err
 	}
@@ -151,33 +146,33 @@ func (s *System) level(ctx context.Context, home *change.Home, held *change.Held
 	for _, t := range things {
 		have[t.Kind+" "+t.Name] = t
 	}
-	passed := cmp.Or(s.passed, change.Note(home.ID, passedNote))
-	parts, secrets, err := s.parts(ctx, home, passed)
+	passed := cmp.Or(s.passed, change.Note(s.spec.Checkout, passedNote))
+	parts, secrets, err := s.parts(ctx, passed)
 	if err != nil {
 		return false, err
 	}
-	theirs := others(things, home.ID, s.spec.Name) // by name, whether the folder asks for it or not
+	theirs := others(things, s.spec.Checkout, s.spec.Name) // by name, whether the folder asks for it or not
 	for _, p := range parts {
-		if t, there := have[p.kind+" "+p.name]; there && t.ID() != home.ID && !slices.ContainsFunc(theirs, func(o Thing) bool { return o.Ref == t.Ref }) {
+		if t, there := have[p.kind+" "+p.name]; there && t.Folder() != s.spec.Checkout && !slices.ContainsFunc(theirs, func(o Thing) bool { return o.Ref == t.Ref }) {
 			theirs = append(theirs, t)
 		}
 	}
 	if len(theirs) > 0 {
 		return false, conflict(s.spec.Name, theirs)
 	}
-	if s.spec.Kind == Attempt && change.Note(home.ID, attemptNote) == "" && len(Of(things, home.ID)) > 0 {
+	if s.spec.Kind == Attempt && change.Note(s.spec.Checkout, attemptNote) == "" && len(Of(things, s.spec.Checkout)) > 0 {
 		return false, fmt.Errorf("this checkout's workspace %s is up: an attempt runs in a worktree of its own, so run crate down first", s.spec.Name)
 	}
 	wanted := strings.Join(secrets, " ")
-	whole := change.Note(home.ID, networkKind) != ""
+	whole := change.Note(s.spec.Checkout, networkKind) != ""
 	if !whole && !act {
 		return false, nil
 	}
 	if act {
 		_, err = s.place()
-		err = errors.Join(err, home.Keep(s.spec.Name), held.SetNote(passedNote, passed),
-			held.SetNote(againNote, cmp.Or(s.again, change.Note(home.ID, againNote))),
-			held.SetNote(secretsNote, strings.TrimSpace(change.Note(home.ID, secretsNote)+" "+wanted)))
+		err = errors.Join(err, held.SetNote(change.NameNote, s.spec.Name), held.SetNote(passedNote, passed),
+			held.SetNote(againNote, cmp.Or(s.again, change.Note(s.spec.Checkout, againNote))),
+			held.SetNote(secretsNote, strings.TrimSpace(change.Note(s.spec.Checkout, secretsNote)+" "+wanted)))
 		if s.spec.Kind == Attempt {
 			err = errors.Join(err, held.SetNote(attemptNote, "yes"))
 		}
@@ -188,14 +183,14 @@ func (s *System) level(ctx context.Context, home *change.Home, held *change.Held
 	if !whole {
 		return false, held.While(networkKind, "whole", func() error { return dropAll(ctx, held, things, s.spec.Router, s.out()) })
 	}
-	for _, t := range Of(things, home.ID) { // what the folder does not ask for now goes, but never its data
+	for _, t := range Of(things, s.spec.Checkout) { // what the folder does not ask for now goes, but never its data
 		if t.Kind != volumeKind && !slices.ContainsFunc(parts, func(p part) bool { return p.kind == t.Kind && p.name == t.Name }) {
 			parts = append(parts, part{kind: t.Kind, name: t.Name, key: "gone", undoes: "gone", make: func() error { return drop(ctx, t, s.out()) }})
 		}
 	}
 	differs := func(p part) bool {
 		t, there := have[p.kind+" "+p.name]
-		switch note := change.Note(home.ID, p.name); {
+		switch note := change.Note(s.spec.Checkout, p.name); {
 		case p.kind == stepKind:
 			return note != p.key && !(s.spec.Command && note == unwell+p.key)
 		case !there || t.Labels[keyLabel] != p.key:
@@ -205,7 +200,7 @@ func (s *System) level(ctx context.Context, home *change.Home, held *change.Held
 		}
 		return !t.Whole
 	}
-	if !act && (slices.ContainsFunc(parts, differs) || change.Note(home.ID, secretsNote) != wanted) {
+	if !act && (slices.ContainsFunc(parts, differs) || change.Note(s.spec.Checkout, secretsNote) != wanted) {
 		return false, nil
 	}
 	var step *record.Step
@@ -257,12 +252,15 @@ func (s *System) level(ctx context.Context, home *change.Home, held *change.Held
 	return err == nil, err
 }
 
+// setupName is the step of [tools] setup, and its note.
+const setupName = "setup"
+
 // unwell begins the note of an app that did not pass its health command: up asks again, and a command does not wait for it.
 const unwell = "unwell "
 
 // parts is all the workspace is made of, in the order it is made: its network, its services, its tools member and its
 // setup, its apps, which run what setup made, and the routes to them. secrets are podman's, which the apps' plays make.
-func (s *System) parts(ctx context.Context, home *change.Home, passed string) (parts []part, secrets []string, err error) {
+func (s *System) parts(ctx context.Context, passed string) (parts []part, secrets []string, err error) {
 	decl, services, err := s.read()
 	if err != nil {
 		return nil, nil, err
@@ -276,14 +274,15 @@ func (s *System) parts(ctx context.Context, home *change.Home, passed string) (p
 	// what the folder now holds of them that is not. The last path is no file: with no path at all, git gives all edits
 	edits, err6 := change.Git(s.spec.Checkout, slices.Concat([]string{"diff", "--no-ext-diff", "--binary", "HEAD", "--"}, decl.Dev.Inputs, []string{".git/none"})...)
 	setup := specKey([]string{s.setupKey(decl, folders), edits})
-	if err := errors.Join(fault.Change(err1), err2, err3, err4, err5, err6); err != nil {
+	mounted, err7 := s.mounted()
+	if err := errors.Join(fault.Change(err1), err2, err3, err4, err5, err6, err7); err != nil {
 		return nil, nil, err
 	}
 	when, names := "", strings.Fields(passed) // when names were passed, then each
 	if len(names) > 0 {
 		when, names = names[0], names[1:]
 	}
-	again := cmp.Or(s.again, change.Note(home.ID, againNote))
+	again := cmp.Or(s.again, change.Note(s.spec.Checkout, againNote))
 	at, app := "", "" // the step of the record that what is added now belongs to
 	add := func(kind, name, key, undoes string, do func() error) {
 		parts = append(parts, part{kind, name, key, undoes, at, app, do})
@@ -291,7 +290,7 @@ func (s *System) parts(ctx context.Context, home *change.Home, passed string) (p
 	ground := func(kind, name, undoes string, args ...string) {
 		key := strings.Join(args, " ")
 		add(kind, name, key, undoes, func() error {
-			_, err := s.call(ctx, slices.Concat([]string{kind, "create"}, args, s.labels(home, key), []string{name})...)
+			_, err := s.call(ctx, slices.Concat([]string{kind, "create"}, args, s.labels(key), []string{name})...)
 			return err
 		})
 	}
@@ -302,7 +301,7 @@ func (s *System) parts(ctx context.Context, home *change.Home, passed string) (p
 		add(podKind, name, key, "ready "+name, func() error {
 			text, err := document()
 			if err == nil {
-				text, err = label(text, name, append(s.labels(home, key), "--label="+appLabel+"="+app))
+				text, err = label(text, name, append(s.labels(key), "--label="+appLabel+"="+app))
 			}
 			if err != nil {
 				return err
@@ -321,24 +320,24 @@ func (s *System) parts(ctx context.Context, home *change.Home, passed string) (p
 	ground(networkKind, s.spec.Name, "routes", network...)
 	for _, service := range services {
 		for _, v := range emptyDirs(service.Document) {
-			ground(volumeKind, v, "setup") // made here, since kube play takes one that is there, and labels none it makes
+			ground(volumeKind, v, setupName) // made here, since kube play takes one that is there, and labels none it makes
 		}
 		pod(service.Name, service.Document, service.Alias, again, func() (string, error) { return service.Document, nil })
 	}
 	at = record.Tools
 	for _, v := range tools.Volumes {
-		ground(volumeKind, v.Name, "setup")
+		ground(volumeKind, v.Name, setupName)
 	}
 	tools.Network, tools.Env = s.spec.Name, append(tools.Env, env...)
-	key := specKey(s.runArgs(tools))
-	tools.Labels = s.labels(home, key)
-	add(containerKind, tools.Name, key, "setup", func() error {
+	key := specKey(append(s.runArgs(tools), mounted))
+	tools.Labels = s.labels(key)
+	add(containerKind, tools.Name, key, setupName, func() error {
 		tools.Placement = s.placed
 		_, err := s.call(ctx, s.runArgs(tools)...)
 		return err
 	})
 	if at = record.Setup; decl.Tools.Setup != "" {
-		add(stepKind, "setup", setup, "", func() error { return s.setup(ctx, decl.Tools.Setup) })
+		add(stepKind, setupName, setup, "", func() error { return s.setup(ctx, decl.Tools.Setup) })
 	}
 	var routes []router.Route
 	for _, sh := range apps {
@@ -355,7 +354,7 @@ func (s *System) parts(ctx context.Context, home *change.Home, passed string) (p
 		for _, v := range slices.Concat(emptyDirs(r.Document), r.Files) {
 			ground(volumeKind, v, "")
 		}
-		key := pod(r.Pod, r.Document, app+",alias="+r.Pod, setup, func() (string, error) {
+		key := pod(r.Pod, r.Document, app+",alias="+r.Pod, setup+mounted, func() (string, error) {
 			for _, name := range names {
 				if _, there := os.LookupEnv(name); !there {
 					return "", fmt.Errorf("app %s is to be made again, and up -e gave it %s, whose value crate keeps nowhere: run crate up with each -e again", sh.app.Name, name)
@@ -385,10 +384,22 @@ func (s *System) parts(ctx context.Context, home *change.Home, passed string) (p
 	return parts, secrets, nil
 }
 
+// mounted is what the disk knows the mounted folders by. A container that runs keeps the folder it began with, though that was
+// deleted and another is at its path now, so it is made again for that one.
+func (s *System) mounted() (which string, err error) {
+	for _, m := range append([]Mount{{Path: s.spec.Checkout}}, s.spec.Mounts...) {
+		info, err := os.Stat(m.Path)
+		if err != nil {
+			return "", err
+		}
+		which += fmt.Sprint(info.Sys().(*syscall.Stat_t).Ino, " ")
+	}
+	return which, nil
+}
+
 // labels are those of a thing of the workspace, made from key, as podman's flags.
-func (s *System) labels(home *change.Home, key string) []string {
-	return []string{"--label=" + idLabel + "=" + string(home.ID), "--label=" + nameLabel + "=" + s.spec.Name, "--label=" + keyLabel + "=" + key,
-		"--label=" + folderLabel + "=" + home.Folder, "--label=" + adminLabel + "=" + home.Admin}
+func (s *System) labels(key string) []string {
+	return []string{"--label=" + folderLabel + "=" + s.spec.Checkout, "--label=" + nameLabel + "=" + s.spec.Name, "--label=" + keyLabel + "=" + key}
 }
 
 // label puts the labels, and one with its containers' names, on a document's Pod, which is the first of it.
@@ -412,8 +423,7 @@ func label(document, name string, labels []string) (string, error) {
 	return strings.Join(documents, "\n---\n"), err
 }
 
-// emptyDirs are the names of the volumes that podman makes for a document's emptyDirs, but those in memory. A name that a
-// definition gives one is podman's name for it too, whatever it is.
+// emptyDirs are the names of the volumes that podman makes for a document's emptyDirs, but those in memory.
 func emptyDirs(document string) (names []string) {
 	var pod struct {
 		Spec struct {

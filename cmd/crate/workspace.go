@@ -3,11 +3,13 @@ package main
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/declaration"
@@ -17,20 +19,22 @@ import (
 	"github.com/matta-kelly/crate/internal/system"
 )
 
-// workspace is one checkout's running copy of its repo: its folder, its repo's name, its own, and its change.
+// workspace is one checkout's running copy of its repo: its folder, which is its change, its repo's name and its own.
 type workspace struct {
 	root string
 	repo string
 	name string
-	home change.Home
 }
 
-// openWorkspace reads the checkout that holds the caller's folder and settles its name: the one its first up kept, so a
-// folder that moves keeps its workspace, else the one its folder gives.
+// openWorkspace reads the checkout that holds the caller's folder and settles its name: the one its first up kept, else
+// the one crate.toml and its folder give.
 func openWorkspace() (*workspace, error) {
 	root, err := devimage.Toplevel(".")
 	if err != nil {
 		return nil, err
+	}
+	if there, err := change.There(root); err != nil || !there || !utf8.ValidString(root) {
+		return nil, errors.Join(err, fmt.Errorf("crate knows a workspace by its folder's path, and %q does not read back as it is", root))
 	}
 	data, err := os.ReadFile(filepath.Join(root, "crate.toml"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -48,15 +52,11 @@ func openWorkspace() (*workspace, error) {
 			return nil, err
 		}
 	}
-	home, err := change.Open(root)
-	if err != nil {
-		return nil, err
-	}
-	name := cmp.Or(home.Name, system.Name(declared, filepath.Base(root)))
+	name := cmp.Or(change.Note(root, change.NameNote), system.Name(declared, filepath.Base(root)))
 	if err := system.CheckName(name); err != nil {
 		return nil, err
 	}
-	return &workspace{root: root, repo: declared, name: name, home: home}, nil
+	return &workspace{root: root, repo: declared, name: name}, nil
 }
 
 // head is the commit the checkout is at; "" when it has none.

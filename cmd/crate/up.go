@@ -45,7 +45,7 @@ func up(args []string) error {
 		kind = system.Attempt
 	}
 	rec := record.Start(record.Person(), os.Stderr, record.Line{Layer: kind, Repo: w.repo, System: w.name, Commit: w.head()})
-	held, err := w.system(system.Spec{Kind: kind, Out: os.Stderr, Record: rec, Pass: pass}).Level(context.Background(), &w.home)
+	held, err := w.system(system.Spec{Kind: kind, Out: os.Stderr, Record: rec, Pass: pass}).Level(context.Background())
 	if err != nil {
 		rec.End(record.VerdictOf(err), record.Detail{Reason: err.Error()})
 		return err

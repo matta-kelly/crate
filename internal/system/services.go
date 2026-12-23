@@ -68,11 +68,11 @@ func ServicesOf(data []byte, systemName string) ([]Service, error) {
 				}
 			}
 		}
-		alias := strings.TrimPrefix(name, "WORKSPACE-")
+		alias, text := strings.TrimPrefix(name, "WORKSPACE-"), strings.ReplaceAll(doc, "WORKSPACE", systemName)
 		services = append(services, Service{
 			Name:     systemName + "-" + alias,
 			Alias:    alias,
-			Document: strings.ReplaceAll(doc, "WORKSPACE", systemName),
+			Document: text,
 		})
 	}
 	return services, nil
