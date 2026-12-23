@@ -71,6 +71,9 @@ func (s *System) Level(ctx context.Context) (held *change.Held, err error) {
 	for {
 		same, err := s.level(up, held, alone)
 		if same {
+			if s.skipped {
+				fmt.Fprintln(s.out(), "crate: setup has not passed for what this folder holds now, so the command runs in an environment that does not match it")
+			}
 			return held, held.Share()
 		}
 		held.Release()
@@ -221,6 +224,10 @@ func (s *System) level(ctx context.Context, held *change.Held, act bool) (same b
 			parts = append(parts, part{kind: t.Kind, name: t.Name, key: "gone", undoes: "gone", make: func() error { return drop(ctx, t, s.out()) }})
 		}
 	}
+	if at := slices.IndexFunc(parts, func(p part) bool { return p.name == setupName }); s.spec.NoSetup && at >= 0 && change.Note(s.spec.Checkout, setupName) != parts[at].key {
+		s.skipped, parts, wanted = true, parts[:at], change.Note(s.spec.Checkout, secretsNote) // its apps wait for setup too, and stay as they are
+		secrets = strings.Fields(wanted)
+	}
 	differs := func(p part) bool {
 		t, there := have[p.kind+" "+p.name]
 		switch note := change.Note(s.spec.Checkout, p.name); {
@@ -274,6 +281,9 @@ func (s *System) level(ctx context.Context, held *change.Held, act bool) (same b
 		if err != nil && ctx.Err() == nil && s.spec.Command && p.kind == stepKind && p.app != "" {
 			fmt.Fprintf(s.out(), "crate: the command runs, though not all of its workspace does: %v\n", err)
 			err = held.SetNote(note, unwell+text)
+		}
+		if err != nil && ctx.Err() == nil && p.name == setupName {
+			err = fmt.Errorf("%w\nto mend it from inside the workspace: crate run --no-setup <command>", err)
 		}
 		if err != nil {
 			return false, err

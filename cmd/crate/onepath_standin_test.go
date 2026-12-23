@@ -153,7 +153,7 @@ func TestANameHasOneOwner(t *testing.T) {
 			c.do(w, first)
 			w.quiet()
 			was := w.kept()
-			for _, verb := range [][]string{{"down"}, {"up"}, {"run", "true"}, {"up", "--attempt"}, {"services"}, {"down"}} {
+			for _, verb := range [][]string{{"down"}, {"up"}, {"run", "true"}, {"run", "--no-setup", "true"}, {"up", "--attempt"}, {"services"}, {"down"}} {
 				w.refused("conflict: ", dir, verb...)
 				w.refused(c.says, dir, verb...)
 			}

@@ -454,9 +454,17 @@ func TestCase4ASetupThatFailedRunsAgainAndTheDataStays(t *testing.T) {
 	w.put("setup", "package-lock.json", "bad\n")
 	w.refused("setup:", dir, "up")
 	w.refused("setup:", dir, "up")
+	w.refused("crate run --no-setup", dir, "run", "true")
+	in := w.crate(dir, "run", "--no-setup", "cat", "node_modules/setups", "package-lock.json") // the way in to mend it
+	if in.code != 0 || in.out != "ran\nbad\n" || !strings.Contains(in.err, "does not match") {
+		t.Errorf("a command with no setup: exit %d, %q\n%s", in.code, in.out, in.err)
+	}
 	w.refused("setup:", dir, "run", "true")
 	w.put("setup", "package-lock.json", "lock-1\n") // the one that passed before the bad one began
 	w.ok(dir, "up")
+	if in := w.crate(dir, "run", "--no-setup", "true"); in.code != 0 || in.err != "" {
+		t.Errorf("--no-setup where all matches: exit %d, %q", in.code, in.err)
+	}
 	if got := w.ok(dir, "run", "cat", "node_modules/setups"); got != "ran\nran" {
 		t.Errorf("expected setup to have passed twice, got %q", got)
 	}

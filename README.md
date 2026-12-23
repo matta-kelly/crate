@@ -40,7 +40,7 @@ In a checkout:
 | Command | Does |
 | --- | --- |
 | `up [--attempt] [-e NAME]...` | Makes the workspace what its folder asks for now |
-| `run [-e NAME]... [--] <argv...>` | Does what `up` does, then runs a command in the tools member |
+| `run [--no-setup] [-e NAME]... [--] <argv...>` | Does what `up` does, then runs a command in the tools member |
 | `url` | Prints the workspace's URLs, one per line |
 | `logs [tools\|<app>\|<service>]` | Prints a member's output |
 | `services` | Plays the services again |
@@ -61,6 +61,8 @@ In a checkout:
 - `run`
   - nothing changes the workspace while a command runs in it. An `up`, a `run` or a `down` that must change it waits
     until the command ends
+  - a setup that fails holds every command back. `--no-setup` is the way in to mend it: crate says that the environment
+    does not match, leaves setup and the apps as they are, and runs the command
   - an app that is not healthy is said once, and does not hold the command back
   - the command runs in the caller's folder
   - its exit is the command's. Its stdin is the caller's (a pipe or a terminal). Its stdout and stderr stay apart. So

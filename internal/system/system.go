@@ -52,6 +52,7 @@ type Spec struct {
 	Out         io.Writer
 	Router      Router            // the machine's router, of a person's workspace and an attempt
 	Command     bool              // Level is for a command, which an app that does not run well does not hold back
+	NoSetup     bool              // Level leaves out a setup that has not passed, and what comes after it
 	Image       string            // the tools member's image when the caller has one; "" for the repo's dev image
 	Record      *record.Run       // the run that records Hold's, Image's and Up's steps; nil for none
 	Annotations map[string]string // each built app's image annotations (ship.Annotations); nil for none
@@ -71,6 +72,7 @@ type System struct {
 	playedApps            []declaration.App
 	placed                machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
 	remote                func() bool       // whether podman is a client of a remote engine; engineRemote when nil
+	skipped               bool              // setup had not passed, and Level left it out (NoSetup)
 	passed, again         string            // when names were passed now (up -e) with each, and when the services were asked for again
 	engineKnown, engineIs bool              // the answer of engineRemote, kept by resolveEngine
 	budget                *process.Budget   // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its down
