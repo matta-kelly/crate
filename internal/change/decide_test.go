@@ -1,100 +1,94 @@
-package change
+package change_test
 
 import (
-	"errors"
-	"reflect"
+	"context"
 	"testing"
 	"time"
 
-	"github.com/matta-kelly/crate/internal/limit"
+	"github.com/matta-kelly/crate/internal/change"
 )
 
-// What the timer does with a change, for each state it can find one in. The answers are the design's: a stop needs a good
-// guess, a removal a week without a folder, and what is not known stops and removes nothing.
+// What the timer does with a change, for each state it can find one in: a stop needs a good guess, a removal a week with
+// no folder, and what was not read stops and removes nothing.
 func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekWithNoFolder(t *testing.T) {
+	const hour, day, week = time.Hour, 24 * time.Hour, 7 * 24 * time.Hour
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	ago := func(d time.Duration) Fact[time.Time] { return Known(now.Add(-d)) }
-	no := errors.New("the disk is away")
-	never := Gone[time.Time]()
-	lost := Unknown[time.Time](no)
-	hour, day, week := time.Hour, limit.Quiet(), limit.Absent()
-	here, away, unread := Known("/w/a"), Gone[string](), Unknown[string](no)
-	runs, still, unseen := Known(true), Known(false), Unknown[bool](no)
-
-	rows := []struct {
-		name string
-		f    Facts
-		want []Do
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	never := time.Time{}
+	for _, row := range []struct {
+		name   string
+		f      change.Facts
+		do     change.Do
+		absent time.Time // kept for the next look
 	}{
-		{"in use", Facts{Folder: here, Used: ago(hour), Edited: ago(hour), Absent: never, Running: runs}, nil},
-		{"just short of a day quiet", Facts{Folder: here, Used: ago(day - 1), Edited: ago(week), Absent: never, Running: runs}, nil},
-		{"quiet for a day", Facts{Folder: here, Used: ago(day), Edited: ago(day), Absent: never, Running: runs}, []Do{Stop}},
-		{"not used for a week, edited now", Facts{Folder: here, Used: ago(week), Edited: ago(0), Absent: never, Running: runs}, nil},
-		{"quiet for a week, and stopped", Facts{Folder: here, Used: ago(week), Edited: ago(week), Absent: never, Running: still}, nil},
-		{"no folder, first seen", Facts{Folder: away, Used: ago(hour), Edited: lost, Absent: never, Running: runs}, []Do{NoteAbsent, Stop}},
-		{"no folder, just short of a week", Facts{Folder: away, Used: ago(hour), Edited: lost, Absent: ago(week - 1), Running: still}, nil},
-		{"no folder, started again by hand", Facts{Folder: away, Used: ago(hour), Edited: lost, Absent: ago(hour), Running: runs}, []Do{Stop}},
-		{"no folder for a week", Facts{Folder: away, Used: ago(week), Edited: lost, Absent: ago(week), Running: still}, []Do{Remove}},
-		{"no folder for a week, and runs", Facts{Folder: away, Used: ago(week), Edited: lost, Absent: ago(week), Running: runs}, []Do{Remove}},
-		{"its folder is back after a week", Facts{Folder: here, Used: ago(hour), Edited: ago(hour), Absent: ago(week), Running: runs}, []Do{ClearAbsent}},
-		{"the disk not read, after a week", Facts{Folder: unread, Used: ago(week), Edited: lost, Absent: ago(week), Running: runs}, []Do{ClearAbsent}},
-		{"the disk not read", Facts{Folder: unread, Used: ago(week), Edited: lost, Absent: never, Running: runs}, nil},
-		{"the absence not read", Facts{Folder: away, Used: ago(week), Edited: lost, Absent: lost, Running: still}, nil},
-		{"podman not read", Facts{Folder: here, Used: ago(week), Edited: ago(week), Absent: never, Running: unseen}, nil},
-		{"the last use not read", Facts{Folder: here, Used: lost, Edited: ago(week), Absent: never, Running: runs}, nil},
-		{"the last edit not read", Facts{Folder: here, Used: ago(week), Edited: lost, Absent: never, Running: runs}, nil},
-		{"nothing read", Facts{}, nil},
-	}
-	for _, row := range rows {
+		{"in use", change.Facts{Folder: "/w/a", Last: ago(hour), Running: true}, change.Nothing, never},
+		{"just short of a day quiet", change.Facts{Folder: "/w/a", Last: ago(day - 1), Running: true}, change.Nothing, never},
+		{"quiet for a day", change.Facts{Folder: "/w/a", Last: ago(day), Running: true}, change.Stop, never},
+		{"quiet for weeks, and stopped", change.Facts{Folder: "/w/a", Last: ago(9 * week)}, change.Nothing, never},
+		{"the last use not read", change.Facts{Folder: "/w/a", Running: true}, change.Nothing, never},
+		{"no folder, first seen", change.Facts{Gone: true, Running: true}, change.Stop, now},
+		{"no folder, just short of a week", change.Facts{Gone: true, Absent: ago(week - 1)}, change.Nothing, ago(week - 1)},
+		{"no folder, and started again", change.Facts{Gone: true, Absent: ago(hour), Running: true}, change.Stop, ago(hour)},
+		{"no folder for a week", change.Facts{Gone: true, Absent: ago(week)}, change.Remove, ago(week)},
+		{"no folder for a week, and it runs", change.Facts{Gone: true, Absent: ago(week), Running: true}, change.Remove, ago(week)},
+		{"its folder is back after a week", change.Facts{Folder: "/w/a", Last: ago(hour), Absent: ago(week), Running: true}, change.Nothing, never},
+		{"the disk not read, after a week", change.Facts{Absent: ago(week), Running: true}, change.Nothing, never},
+		{"nothing read", change.Facts{}, change.Nothing, never},
+	} {
 		t.Run(row.name, func(t *testing.T) {
-			row.f.ID = "00000000000000aa"
-			var got []Do
-			for _, a := range Decide(row.f, now) {
-				got = append(got, a.Do)
-				id, _, err := a.Proof.For()
-				if (a.Do == Remove) != (err == nil && id == row.f.ID) {
-					t.Errorf("%v: its proof is for %q (%v)", a.Do, id, err)
-				}
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			row.f.ID = "aaaaaaaaaaaaaaaa"
+			a := change.Decide(row.f, now)
+			if a.Do != row.do || !a.Absent.Equal(row.absent) {
+				t.Errorf("expected %s with absent %v, got %s with %v (%s)", row.do, row.absent, a.Do, a.Absent, a.Why)
 			}
-			if !reflect.DeepEqual(got, row.want) {
-				t.Errorf("expected %v, got %v", row.want, got)
+			held := hold(t, row.f.ID, true)
+			if err := a.Proof.Of(held); (err == nil) != (row.do == change.Remove) {
+				t.Errorf("%s came with a proof that says %v", a.Do, err)
 			}
 		})
 	}
-	if got := Decide(Facts{Folder: away, Absent: ago(week), Running: runs}, now); got != nil {
-		t.Errorf("what has no id: expected nothing, got %v", got)
+	if a := change.Decide(change.Facts{Gone: true, Absent: ago(week), Running: true}, now); a.Do != change.Nothing {
+		t.Errorf("what has no id: expected nothing, got %s", a.Do)
 	}
 }
 
-// A land ends a change only when the commit it sent is on main, the folder is still at it, and nothing is unsaved.
-func TestALandEndsOnlyWhatLandedWhole(t *testing.T) {
-	id := ID("00000000000000aa")
-	clean := Known([]string(nil))
-	rows := []struct {
-		name    string
-		id      ID
-		sent    string
-		onMain  bool
-		head    string
-		unsaved Fact[[]string]
-		ends    bool
+// A proof is for the one change it was made for, in the hand of one who is alone in it.
+func TestAProofIsForTheChangeHeldAlone(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const id, other = change.ID("aaaaaaaaaaaaaaaa"), change.ID("bbbbbbbbbbbbbbbb")
+	alone, shared := hold(t, id, true), hold(t, other, false)
+	for name, c := range map[string]struct {
+		proof change.Ended
+		held  *change.Held
+		ok    bool
 	}{
-		{"landed whole", id, "abc", true, "abc", clean, true},
-		{"not landed", id, "abc", false, "abc", clean, false},
-		{"a later commit", id, "abc", true, "def", clean, false},
-		{"an unsaved file", id, "abc", true, "abc", Known([]string{"?? a"}), false},
-		{"unsaved not read", id, "abc", true, "abc", Fact[[]string]{}, false},
-		{"nothing sent", id, "", true, "", clean, false},
-		{"no id", "", "abc", true, "abc", clean, false},
-	}
-	for _, row := range rows {
-		proof, err := Landed(row.id, row.sent, row.onMain, row.head, row.unsaved)
-		_, _, none := proof.For()
-		if (err == nil) != row.ends || (none == nil) != row.ends {
-			t.Errorf("%s: expected ends %v, got %v, %v", row.name, row.ends, err, none)
+		"the change held":      {change.Asked(id), alone, true},
+		"another change":       {change.Asked(other), alone, false},
+		"beside other holders": {change.Asked(other), shared, false},
+		"the zero proof":       {change.Ended{}, alone, false},
+		"no id":                {change.Asked(""), alone, false},
+		"nothing held":         {change.Asked(id), nil, false},
+		"the zero hold":        {change.Asked(""), &change.Held{}, false},
+	} {
+		if err := c.proof.Of(c.held); (err == nil) != c.ok {
+			t.Errorf("%s: expected ok %v, got %v", name, c.ok, err)
 		}
 	}
-	if _, _, err := (Ended{}).For(); err == nil {
-		t.Error("the zero proof is for a change")
+	if err := alone.Share(); err != nil {
+		t.Fatal(err)
 	}
+	if change.Asked(id).Of(alone) == nil {
+		t.Error("one who was alone, and is no longer, may still remove")
+	}
+}
+
+func hold(t *testing.T, id change.ID, alone bool) *change.Held {
+	t.Helper()
+	held, err := change.Hold(context.Background(), id, alone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(held.Release)
+	return held
 }
