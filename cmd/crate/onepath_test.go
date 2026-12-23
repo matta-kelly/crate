@@ -180,10 +180,13 @@ func (w *one) refused(why, dir string, args ...string) {
 	}
 }
 
+// ask waits a few seconds, as up does not wait for a service to listen, and says what it answers.
+const ask = "for i in $(seq 50); do wget -T 2 -qO- http://postgres:5432/born && exit; sleep 0.1; done; exit 1"
+
 // word is what the workspace's service answers, by its name: the same word for as long as its data is the same.
 func (w *one) word(dir string) string {
 	w.t.Helper()
-	word := w.ok(dir, "run", "wget", "-qO-", "http://postgres:5432/born")
+	word := w.ok(dir, "run", "sh", "-c", ask)
 	if len(word) != 36 {
 		w.t.Fatalf("postgres answers %q", word)
 	}
@@ -332,7 +335,7 @@ func TestCase3ARunMeetsNoRoundAndNoOtherRunsChange(t *testing.T) {
 		}
 	}()
 	for i := range 8 {
-		if r := w.crate(dir, "run", "sh", "-c", "sleep 0.3; wget -qO- http://postgres:5432/born"); r.code != 0 {
+		if r := w.crate(dir, "run", "sh", "-c", "sleep 0.3; "+ask); r.code != 0 {
 			t.Errorf("run %d met a round: exit %d\n%s%s", i, r.code, r.out, r.err)
 		}
 	}
