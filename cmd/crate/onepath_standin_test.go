@@ -521,6 +521,27 @@ func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
 	}
 }
 
+// podman makes a volume for an emptyDir, by whatever name, and gives it no label: crate makes it first, so it is found.
+func TestAnEmptyDirIsItsChangesWhateverItsName(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, map[string]string{"pod.yaml": strings.ReplaceAll(born, "WORKSPACE-pgdata", "opc-scratch")})
+	w.ok(w.root, "up")
+	other := w.worktree("other")
+	w.ok(other, "up")
+	for folder, has := range w.all() {
+		if !slices.ContainsFunc(has, func(s string) bool {
+			return strings.HasPrefix(s, "volume "+w.name+"-"+filepath.Base(folder)+"-opc-scratch ")
+		}) {
+			t.Errorf("its emptyDir is not among the things of %s: %q", folder, has)
+		}
+	}
+	w.ok(other, "down")
+	w.ok(w.root, "down")
+	if left := w.kept(); len(left) > 0 {
+		t.Errorf("down leaves %q", left)
+	}
+}
+
 // A definition's secret is in no file at any time, so none is left when crate is killed.
 func TestASecretIsInNoFile(t *testing.T) {
 	t.Parallel()

@@ -147,6 +147,7 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 			}
 		}
 	}
+	ownVolumes(spec, system)
 	if dev != nil {
 		if err := refuseHost(root, spec); err != nil {
 			return Render{}, err
@@ -195,6 +196,33 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 	}
 	out.Document = strings.Join(text, "---\n")
 	return out, nil
+}
+
+// ownVolumes puts the system's name before that of each emptyDir of a Pod's spec which does not have it, since podman makes a
+// volume of just that name, and two workspaces' are not one. It says whether it changed any.
+func ownVolumes(spec *yaml.Node, system string) (changed bool) {
+	list := func(n *yaml.Node, key string) []*yaml.Node {
+		if n = field(n, key); n == nil {
+			return nil
+		}
+		return n.Content
+	}
+	for _, v := range list(spec, "volumes") {
+		name := scalar(v, "name")
+		if field(v, "emptyDir") == nil || strings.HasPrefix(name, system+"-") {
+			continue
+		}
+		changed = true
+		setScalar(v, "name", system+"-"+name)
+		for _, c := range slices.Concat(list(spec, "initContainers"), list(spec, "containers")) {
+			for _, m := range list(c, "volumeMounts") {
+				if scalar(m, "name") == name {
+					setScalar(m, "name", system+"-"+name)
+				}
+			}
+		}
+	}
+	return changed
 }
 
 // allowedAnnotations are the annotations a definition's Pod may carry in a workspace: those the repos' definitions use.

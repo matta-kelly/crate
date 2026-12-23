@@ -69,6 +69,17 @@ func ServicesOf(data []byte, systemName string) ([]Service, error) {
 			}
 		}
 		alias, text := strings.TrimPrefix(name, "WORKSPACE-"), strings.ReplaceAll(doc, "WORKSPACE", systemName)
+		var pod yaml.Node
+		if err := yaml.Unmarshal([]byte(text), &pod); err != nil {
+			return nil, fmt.Errorf("services file: %v: %s", err, doc)
+		}
+		if ownVolumes(field(documentRoot(&pod), "spec"), systemName) {
+			own, err := yaml.Marshal(&pod)
+			if err != nil {
+				return nil, err
+			}
+			text = string(own)
+		}
 		services = append(services, Service{
 			Name:     systemName + "-" + alias,
 			Alias:    alias,
