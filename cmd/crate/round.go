@@ -18,8 +18,7 @@ func init() {
 	register("round", func(args []string) error { return look("round", args) })
 }
 
-// look says of each change on this machine, or of one, what it is and what the timer does with it now. round, the timer's
-// verb, then does it. -at takes another time for now.
+// look says of each change, or of one, what it is and what the timer does with it now, or at -at. round then does it.
 func look(verb string, args []string) error {
 	usage := "crate " + verb + " [-id <id>] [-at <RFC3339>]"
 	flags := flag.NewFlagSet(verb, flag.ContinueOnError)

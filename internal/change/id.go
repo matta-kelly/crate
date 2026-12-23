@@ -24,8 +24,7 @@ type Home struct {
 	last   string // the folder it was last used from
 }
 
-// idFile holds the id, the folder it was last used from and the name, a line each. No commit holds it.
-const idFile = "crate-id"
+const idFile = "crate-id" // the id, the folder it was last used from and the name, a line each. No commit holds it
 
 // Open reads the change of the checkout at root, and writes nothing. A folder copied with its git directory, or with a
 // link to one, has the id of the folder it was copied from: it is refused while that one is there.
@@ -40,8 +39,7 @@ func Open(root string) (Home, error) {
 	return h, nil
 }
 
-// Keep keeps the name for the rest of the change's life, gives the change its id when it has none, and says that it is
-// used from its folder now.
+// Keep keeps the name for good, makes the id when there is none, and says that the change is used from its folder now.
 func (h *Home) Keep(name string) error {
 	place := os.Rename
 	if h.ID == "" {

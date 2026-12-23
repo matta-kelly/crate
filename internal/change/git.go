@@ -16,8 +16,8 @@ import (
 
 // Read is what git, the disk and crate's own state say of the change now. folders are those its things were made for, and
 // admins their git directories, which name the folder that a worktree was moved to.
-func Read(id ID, folders, admins []string) Facts {
-	f := Facts{ID: id}
+func Read(id ID, folders, admins []string, running bool) Facts {
+	f := Facts{ID: id, Running: running}
 	f.Absent, _ = time.Parse(time.RFC3339, Note(id, "absent"))
 	f.Folder, f.Gone = find(id, folders, admins)
 	used, err := os.Stat(filepath.Join(dir(id), "lock"))
@@ -52,7 +52,7 @@ func find(id ID, folders, admins []string) (folder string, gone bool) {
 
 // edited is the last edit of a file that git tracks, zero when git does not say. What an app writes beside them is no edit.
 func edited(folder string) (last time.Time) {
-	files, _ := git(folder, "ls-files", "-z")
+	files, _ := Git(folder, "ls-files", "-z")
 	for _, file := range strings.FieldsFunc(files, func(r rune) bool { return r == 0 }) {
 		if info, err := os.Lstat(filepath.Join(folder, file)); err == nil && info.ModTime().After(last) {
 			last = info.ModTime()
@@ -64,10 +64,10 @@ func edited(folder string) (last time.Time) {
 // Landed is the proof that the change landed whole: the server keeps refs/landed/<sent>, the folder is still at that
 // commit, and nothing in it is unsaved. Else the error says what it holds. It reads each of these itself.
 func (h Home) Landed(sent string) (Ended, error) {
-	if _, err := git(h.Folder, "ls-remote", "--exit-code", "server", "refs/landed/"+sent); err != nil || sent == "" {
+	if _, err := Git(h.Folder, "ls-remote", "--exit-code", "server", "refs/landed/"+sent); err != nil || sent == "" {
 		return Ended{}, errors.Join(fmt.Errorf("the server does not say that %.7s landed", sent), err)
 	}
-	if head, err := git(h.Folder, "rev-parse", "HEAD"); err != nil || head != sent {
+	if head, err := Git(h.Folder, "rev-parse", "HEAD"); err != nil || head != sent {
 		return Ended{}, errors.Join(fmt.Errorf("it is at %.7s, and %.7s is what landed", head, sent), err)
 	}
 	if left, err := h.unsaved(); err != nil || len(left) > 0 {
@@ -91,7 +91,7 @@ func (h Home) unsaved() (left []string, err error) {
 		{"ls-files", "-z", "--others", "--exclude-per-directory=.gitignore", "--ignored"},
 		{"ls-files", "-z", "-v"},
 	} {
-		out, err := git(h.Folder, args...)
+		out, err := Git(h.Folder, args...)
 		if err != nil || i == 0 && !strings.HasPrefix(out, "## ") { // the branch's line is always there: no text is no answer
 			return nil, errors.Join(err, errors.New("whether anything is unsaved is not known"))
 		}
@@ -109,8 +109,8 @@ func (h Home) unsaved() (left []string, err error) {
 	return left, nil
 }
 
-// git is git's stdout in folder. It takes no lock that another git waits for.
-func git(folder string, args ...string) (string, error) {
+// Git is git's stdout in folder. It takes no lock that another git waits for.
+func Git(folder string, args ...string) (string, error) {
 	return process.Output(context.Background(), process.Call{Name: folder + ": git " + args[0], Prog: "git",
 		Args: append([]string{"--no-optional-locks", "-C", folder}, args...), Limit: limit.Git()})
 }

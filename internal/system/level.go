@@ -3,7 +3,6 @@ package system
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,8 +10,6 @@ import (
 
 	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/fault"
-	"github.com/matta-kelly/crate/internal/limit"
-	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/router"
 	"go.yaml.in/yaml/v3"
 )
@@ -26,9 +23,8 @@ type part struct {
 	make       func() error
 }
 
-// Level makes the workspace what its folder asks for now, and changes nothing that is so already. It gives the change
-// held as a command's, so what the caller runs meets just that, and the caller releases it. It never removes a volume,
-// and a step that fails is left as it is: the next Level goes on from there.
+// Level makes the workspace what its folder asks for now, changes nothing that is so already, and never removes a volume.
+// It gives the change held as a command's, so what the caller runs meets just that, and the caller releases it.
 func (s *System) Level(ctx context.Context, home *change.Home) (*change.Held, error) {
 	ctx = s.keepBudget(ctx)
 	s.resolveEngine(ctx)
@@ -53,11 +49,14 @@ func (s *System) Level(ctx context.Context, home *change.Home) (*change.Held, er
 		if err != nil {
 			return nil, err
 		}
-		fmt.Fprintf(s.out(), "crate: %s changes, once no command runs in it\n", s.spec.Name)
+		if !alone {
+			fmt.Fprintf(s.out(), "crate: %s changes, once no command runs in it\n", s.spec.Name)
+		}
 	}
 }
 
-// level compares each part with what is there, and says whether they are the same. With act it makes them the same.
+// level compares each part with what is there, and says whether they are the same. With act it makes them the same,
+// but after a podman that was killed or failed it only clears what that left, and the next look makes it all again.
 func (s *System) level(ctx context.Context, home *change.Home, held *change.Held, act bool) (same bool, err error) {
 	things, err := Inventory(ctx)
 	if err != nil {
@@ -67,28 +66,29 @@ func (s *System) level(ctx context.Context, home *change.Home, held *change.Held
 	for _, t := range things {
 		have[t.Kind+" "+t.Name] = t
 	}
-	network := change.Note(home.ID, networkKind)
-	if have[networkKind+" "+network].ID() != home.ID {
-		network = s.spec.Name + "-" + strings.ToLower(rand.Text()[:8])
-	}
-	parts, err := s.parts(ctx, home, network, things)
+	parts, err := s.parts(ctx, home)
 	for _, p := range parts {
 		if t, there := have[p.kind+" "+p.name]; there && t.ID() != home.ID {
 			err = errors.Join(err, fmt.Errorf("conflict, so nothing is changed: the %s %s is of change %q, folder %q (none: from before there were ids), and crate down there ends it", p.kind, p.name, t.ID(), t.Labels[folderLabel]))
 		}
 	}
-	if act && err == nil {
+	whole := change.Note(home.ID, networkKind) != ""
+	if err != nil || !whole && !act {
+		return false, err
+	}
+	if !whole {
+		return false, held.While(networkKind, "whole", func() error { return dropAll(ctx, owned(things, home.ID, nil), s.spec.Name, s.spec.Router) })
+	}
+	if act {
 		_, err = s.place()
-		err = errors.Join(err, home.Keep(s.spec.Name))
-		mine := Of(things, home.ID)
-		for _, t := range append(halves(things, mine), mine...) { // what the folder does not ask for now, but never its data
-			if t.Kind != volumeKind && t.Kind != networkKind && !slices.Contains(names(parts), t.Kind+" "+t.Name) {
-				err = errors.Join(err, held.While(networkKind, network, func() error { return drop(ctx, t) }))
-			}
+		if err = errors.Join(err, home.Keep(s.spec.Name)); err != nil {
+			return false, err
 		}
 	}
-	if err != nil {
-		return false, err
+	for _, t := range Of(things, home.ID) { // what the folder does not ask for now goes, but never its data
+		if t.Kind != volumeKind && !slices.Contains(names(parts), t.Kind+" "+t.Name) {
+			parts = append(parts, part{t.Kind, t.Name, "gone", "gone", func() error { return drop(ctx, t) }})
+		}
 	}
 	for _, p := range parts {
 		t, there := have[p.kind+" "+p.name]
@@ -110,9 +110,7 @@ func (s *System) level(ctx context.Context, home *change.Home, held *change.Held
 		}
 		note, text := p.name, p.key
 		if p.kind != stepKind {
-			// podman keeps one DNS file for a network's name, and a podman that is killed can leave it wrong for good. So with
-			// no note of its network, the change gets one with a new name, and every member is made again on that
-			note, text = networkKind, network
+			note, text = networkKind, "whole"
 			if err := held.SetNote(p.undoes, ""); err != nil {
 				return false, err
 			}
@@ -125,52 +123,51 @@ func (s *System) level(ctx context.Context, home *change.Home, held *change.Held
 }
 
 // parts is all the workspace is made of, in the order it is made: its network and volumes, its services, its tools member
-// and its setup, its apps, which run what setup made, and the routes to them. things is what is there now.
-func (s *System) parts(ctx context.Context, home *change.Home, network string, things []Thing) (parts []part, err error) {
+// and its setup, its apps, which run what setup made, and the routes to them.
+func (s *System) parts(ctx context.Context, home *change.Home) (parts []part, err error) {
 	decl, services, err := s.read()
 	if err != nil {
 		return nil, err
 	}
 	folders, err1 := decl.Tools.Folders()
-	err1 = fault.Change(err1)
 	apps, err2 := s.shapes(decl)
 	tools, err3 := s.toolsSpec(decl, folders)
 	env, err4 := s.appEnv(apps)
 	routerEnv, err5 := s.routerEnv(apps)
-	setup, err6 := s.madeFrom(s.setupKey(decl, folders), decl.Dev.Inputs)
-	if err := errors.Join(err1, err2, err3, err4, err5, err6); err != nil {
+	// setup is made from the image, which holds the [dev] inputs (they name the lockfiles) as they are committed, and from
+	// what the folder now holds of them that is not. The last path is no file: with no path at all, git gives all edits
+	edits, err6 := change.Git(s.spec.Checkout, slices.Concat([]string{"diff", "--no-ext-diff", "--binary", "HEAD", "--"}, decl.Dev.Inputs, []string{".git/none"})...)
+	setup := specKey([]string{s.setupKey(decl, folders), edits})
+	if err := errors.Join(fault.Change(err1), err2, err3, err4, err5, err6); err != nil {
 		return nil, err
 	}
-	ground := func(kind, name string, args ...string) {
-		parts = append(parts, part{kind, name, "", "setup", func() error {
+	ground := func(kind, name, undoes string, args ...string) {
+		parts = append(parts, part{kind, name, "", undoes, func() error {
 			return podman(ctx, slices.Concat([]string{kind, "create"}, args, s.labels(home, ""), []string{name})...)
 		}})
 	}
 	pod := func(name, document, setup, aliases string) (key string) {
-		args := []string{"--replace", "--network", network + ":alias=" + aliases}
+		args := []string{"--replace", "--network", s.spec.Name + ":alias=" + aliases}
 		key = specKey(append(args, document, setup))
 		labelled, bad := label(document, name, s.labels(home, key))
 		err = errors.Join(err, bad)
 		parts = append(parts, part{podKind, name, key, "ready " + name, func() error { return s.playDocument(ctx, labelled, args, s.placed) }})
 		return key
 	}
-	step := func(name, key string, do func() error) {
-		parts = append(parts, part{stepKind, name, key, "", do})
-	}
-
-	ground(networkKind, network, "--opt", "isolate=strict")
+	step := func(name, key string, do func() error) { parts = append(parts, part{stepKind, name, key, "", do}) }
+	ground(networkKind, s.spec.Name, "routes", "--opt", "isolate=strict")
 	for _, v := range tools.Volumes {
-		ground(volumeKind, v.Name)
+		ground(volumeKind, v.Name, "setup")
 	}
 	for _, service := range services {
 		for _, v := range volumesOf(service.Document) {
 			if strings.HasPrefix(v, s.spec.Name+"-") { // any other belongs to the repo, and is no change's
-				ground(volumeKind, v) // made here, since kube play takes one that is there, and labels none it makes
+				ground(volumeKind, v, "setup") // made here, since kube play takes one that is there, and labels none it makes
 			}
 		}
 		pod(service.Name, service.Document, "", service.Alias)
 	}
-	tools.Network, tools.Env = network, append(tools.Env, env...)
+	tools.Network, tools.Env = s.spec.Name, append(tools.Env, env...)
 	key := specKey(s.runArgs(tools))
 	tools.Labels = s.labels(home, key)
 	parts = append(parts, part{containerKind, tools.Name, key, "setup", func() error {
@@ -198,23 +195,15 @@ func (s *System) parts(ctx context.Context, home *change.Home, network string, t
 			routes = append(routes, router.Route{Name: p.Name, Target: r.Pod, Port: p.Port})
 		}
 	}
-	step("routes", specKey(append(names(parts), fmt.Sprint(routes))), func() (err error) {
-		for _, t := range Of(things, home.ID) { // nothing of the workspace is on another network now, so those go
-			if t.Kind == networkKind && t.Name != network {
-				err = errors.Join(err, s.spec.Router.Remove(s.spec.Name, t.Name), drop(ctx, t))
-			}
-		}
-		if err != nil || len(routes) == 0 {
-			return err
-		}
-		return s.spec.Router.Add(s.spec.Name, network, routes)
-	})
+	if len(routes) > 0 {
+		step("routes", specKey([]string{fmt.Sprint(routes)}), func() error { return s.spec.Router.Add(s.spec.Name, s.spec.Name, routes) })
+	}
 	return parts, err
 }
 
 // Names is all that the folder's definition makes, as "<kind> <name>", as it was named before there were ids (Remove).
 func (s *System) Names() ([]string, error) {
-	parts, err := s.parts(context.Background(), &change.Home{}, s.spec.Name, nil)
+	parts, err := s.parts(context.Background(), &change.Home{})
 	return names(parts), err
 }
 
@@ -250,15 +239,4 @@ func label(document, name string, labels []string) (string, error) {
 	first, err := yaml.Marshal(&pod)
 	documents[0] = string(first)
 	return strings.Join(documents, "\n---\n"), err
-}
-
-// madeFrom is the key of what setup makes: base, which holds the image and so the [dev] inputs as they are committed,
-// and what the folder now holds of those inputs (they name the lockfiles) that is not.
-func (s *System) madeFrom(base string, inputs []string) (string, error) {
-	if len(inputs) == 0 {
-		return base, nil
-	}
-	edits, err := process.Output(context.Background(), process.Call{Name: "git diff", Prog: "git", Limit: limit.Git(),
-		Args: append([]string{"-C", s.spec.Checkout, "--no-optional-locks", "diff", "--no-ext-diff", "--binary", "HEAD", "--"}, inputs...)})
-	return specKey([]string{base, edits}), err
 }

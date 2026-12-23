@@ -48,10 +48,8 @@ func Hold(ctx context.Context, id ID, alone bool) (*Held, error) {
 			}
 		}
 		f.Close()
-		select {
-		case <-ctx.Done():
+		if time.Sleep(20 * time.Millisecond); ctx.Err() != nil {
 			return nil, fmt.Errorf("change %s is in use: %w", id, ctx.Err())
-		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }
@@ -67,8 +65,7 @@ func (h *Held) Share() error {
 // Release lets go of the lock.
 func (h *Held) Release() { h.file.Close() }
 
-// Note is one of a change's notes, "" for none. One that cannot be read is none: a note only says that something is done,
-// or since when, so without it the work is done again, or the week begins again.
+// Note is one of a change's notes, "" for none or one not read: then what it says is done is done again.
 func Note(id ID, name string) string {
 	data, _ := os.ReadFile(filepath.Join(dir(id), name))
 	return string(data)

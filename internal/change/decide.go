@@ -33,8 +33,7 @@ type Action struct {
 	Absent time.Time
 }
 
-// Decide is what the timer does with a change. It stops one that is quiet or has no folder: a wrong stop costs seconds,
-// as the next run starts it with its data. It removes only one that has had no folder for a week.
+// Decide is what the timer does with a change. A wrong stop costs seconds, so a guess is enough. A removal is a week later.
 func Decide(f Facts, now time.Time) Action {
 	switch {
 	case f.ID == "" || f.Folder == "" && !f.Gone:
