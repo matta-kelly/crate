@@ -408,8 +408,8 @@ func (w *one) kill(names, call string, delay time.Duration, dir string, args ...
 		all := descendants(cmd.Process.Pid)
 		for _, pid := range all {
 			line, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-			argv := strings.Split(string(line), "\x00")
-			called = called || len(argv) > 1 && filepath.Base(argv[0]) == "podman" && argv[1] == call
+			prog, args, _ := strings.Cut(strings.ReplaceAll(string(line), "\x00", " "), " ")
+			called = called || filepath.Base(prog) == "podman" && strings.HasPrefix(args, call+" ")
 		}
 		if !called || killed {
 			continue
@@ -444,63 +444,142 @@ func descendants(pid int) []int {
 	return all
 }
 
-// Each kind of kill, at moments spread over each of the podman calls of an up, from nothing and over a workspace whose
-// service changed. Then one up must be enough.
+// Each kind of kill, at moments spread over the podman calls of an up, a down and a round's stop. After each, one up is
+// enough. And the harm of a kill may be another's: podman gives the addresses of a network that went to the next one, so
+// a neighbour takes them now and then, and its postgres is its own alone. ONE_PATH_KILLS is the number of each kind.
 func TestCase5AfterAKillTheNextUpFinishes(t *testing.T) {
 	t.Parallel()
-	kills, err := strconv.Atoi(os.Getenv("ONE_PATH_KILLS"))
-	if err != nil {
-		// a killed podman can leave its network's DNS file, which holds the network's address, after the network is gone.
-		// The next network on this machine that gets the address, whose ever it is, then has no names
-		t.Skip("each kill can harm another network of this machine: set ONE_PATH_KILLS to how many of each kind to do")
+	kills := 6
+	if n, err := strconv.Atoi(os.Getenv("ONE_PATH_KILLS")); err == nil {
+		kills = n
 	}
-	for name, names := range map[string]string{"podman": "podman", "crate and all it runs": "crate podman systemd-run netavark"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			w := newOne(t, nil)
-			dir := w.worktree("kill")
-			word, hit, missed := w.word(dir), 0, 0
-			for i := range kills {
-				cold := i%8 == 7
-				if cold {
-					w.ok(dir, "down")
-				} else {
-					w.put("kill", "pod.yaml", strings.Replace(born, `"0"`, strconv.Quote(strconv.Itoa(i)), 1))
-				}
-				call := []string{"kube", "run", "kube", "network"}[i%4]
-				delay := 600 * time.Millisecond * time.Duration(i) / time.Duration(kills)
-				if w.kill(names, call, delay, dir, "up") {
-					hit++
-				} else {
-					missed++ // the call ended before the delay did
-				}
-				again := w.word(dir)
-				if again != word && !cold {
-					t.Errorf("kill %d, %v into podman %s: its data was %s, and is %s", i, delay, call, word, again)
-				}
-				word = again
-				// a name that a dead container still has answers now and then, so each address it gives must answer
-				w.ok(dir, "run", "sh", "-c", `set -e; at=$(nslookup -type=a postgres | sed -n "/^Name/,\$ s/^Address.*: //p"); test -n "$at"; for a in $at; do wget -T 2 -qO- http://$a:5432/born; done`)
-				_, has := w.only()
-				if networks := slices.DeleteFunc(has, func(s string) bool { return !strings.HasPrefix(s, "network") }); len(networks) != 1 {
-					t.Errorf("kill %d: expected one network, got %q", i, networks)
-				}
+	storage := func(w *one) (names []string) { // what only podman's storage knows, whose name may be just a pod's id
+		for _, line := range strings.Split(w.in(w.dir, "podman", "ps", "-a", "--external", "--format", "{{.Names}} {{.State}}"), "\n") {
+			if name, half := strings.CutSuffix(line, " storage"); half {
+				names = append(names, name)
 			}
-			t.Logf("%d of %d ups were killed", hit, kills)
-			if hit < missed {
-				t.Error("most kills met no up, so this showed little")
-			}
-			// and a down that is killed is finished by the next one
-			w.kill(names, "pod", 50*time.Millisecond, dir, "down")
+		}
+		return names
+	}
+	var worlds []*one
+	watch := newOne(t, nil)
+	before := storage(watch)
+	t.Run("kills", func(t *testing.T) {
+		for name, names := range map[string]string{"podman": "podman", "crate and all it runs": "crate podman systemd-run netavark"} {
+			w, near := newOne(t, nil), newOne(t, nil)
+			worlds = append(worlds, w, near)
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				w.t, near.t = t, t
+				killAndCheck(t, w, near, names, kills)
+			})
+		}
+	})
+	for _, w := range worlds {
+		w.t = t
+		if dead := w.dns(); len(dead) > 0 {
+			t.Errorf("DNS files are left of networks that are gone: %v", dead)
+		}
+	}
+	// another test may just be making a container, so what is left is what stays
+	left := func() []string {
+		return slices.DeleteFunc(storage(watch), func(name string) bool { return slices.Contains(before, name) })
+	}
+	first := left()
+	for range 20 {
+		if first = slices.DeleteFunc(first, func(name string) bool { return !slices.Contains(left(), name) }); len(first) == 0 {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Errorf("half-made containers are left: %v", first)
+}
+
+func killAndCheck(t *testing.T, w, near *one, names string, kills int) {
+	dir, by := w.worktree("kill"), near.worktree("near")
+	word, hit, tries, taken, visits := w.word(dir), 0, 0, 0, 0
+	for ; hit < kills && tries < 4*kills; tries++ {
+		k := []struct {
+			verb, call string
+			most       time.Duration // about as long as the call takes
+		}{{"up", "kube play", 600}, {"up", "run", 400}, {"down", "pod rm", 300}, {"up", "network create", 80}, {"round", "pod stop", 200}, {"down", "network rm", 80}}[tries%6]
+		args := []string{k.verb}
+		id, _ := w.only()
+		switch k.call {
+		case "kube play", "run": // by a new definition of the service, and of the tools member
+			w.put("kill", "pod.yaml", strings.Replace(born, `"0"`, strconv.Quote(strconv.Itoa(tries)), 1))
+			w.put("kill", "crate.toml", w.toml("kill", tries))
+		case "network create":
+			freed := w.gateway("kill")
 			w.ok(dir, "down")
-			if left := w.all(); len(left) > 0 {
-				t.Errorf("after a killed down and another: %v", left)
+			near.ok(by, "up")
+			visits++
+			if near.gateway("near") == freed {
+				taken++
 			}
-			if half := w.halves(); len(half) > 0 {
-				t.Errorf("half-made containers are left: %v", half)
+			for i := range 4 { // asked from an address after another
+				near.put("near", "crate.toml", near.toml("near", i))
+				near.oneAddress(by)
 			}
-		})
+			near.ok(by, "down")
+		case "pod stop":
+			args = []string{"round", "-id", id, "-at", time.Now().Add(day).Format(time.RFC3339)}
+		}
+		delay := k.most * time.Millisecond * time.Duration(tries*7%16) / 16
+		if w.kill(names, k.call, delay, dir, args...) {
+			hit++
+		}
+		again := w.word(dir)
+		if again != word && k.verb != "down" && k.call != "network create" {
+			t.Errorf("%v into podman %s: its data was %s, and is %s", delay, k.call, word, again)
+		}
+		word = again
+		w.oneAddress(dir)
 	}
+	t.Logf("%d kills in %d tries, and a neighbour took the freed addresses %d of %d times", hit, tries, taken, visits)
+	if hit < kills {
+		t.Errorf("expected %d kills", kills)
+	}
+	w.ok(dir, "down")
+	if left := w.all(); len(left) > 0 {
+		t.Errorf("down leaves %v", left)
+	}
+}
+
+// oneAddress says that postgres has one address, and that it answers.
+func (w *one) oneAddress(dir string) {
+	w.t.Helper()
+	w.word(dir)
+	out := w.ok(dir, "run", "sh", "-c", `nslookup -type=a postgres | sed -n "/^Name/,\$ s/^Address.*: //p" | sort -u`)
+	if len(strings.Fields(out)) != 1 {
+		w.t.Errorf("postgres has the addresses %q", out)
+	}
+	w.ok(dir, "run", "wget", "-T", "2", "-qO-", "http://"+out+":5432/born")
+}
+
+// toml is the folder's crate.toml, with one more volume of this number, so the tools member is made again.
+func (w *one) toml(folder string, n int) string {
+	w.t.Helper()
+	text, err := os.ReadFile(filepath.Join(w.dir, folder, "crate.toml"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return regexp.MustCompile("volumes = .*").ReplaceAllString(string(text), fmt.Sprintf(`volumes = ["node_modules", "more%d"]`, n%4))
+}
+
+// gateway is the first address of the folder's workspace's network.
+func (w *one) gateway(folder string) string {
+	return w.in(w.dir, "podman", "network", "inspect", "--format", "{{range .Subnets}}{{.Gateway}}{{end}}", w.name+"-"+folder)
+}
+
+// dns are podman's DNS files of this world's networks.
+func (w *one) dns() []string {
+	root := w.in("/", "podman", "info", "--format", "{{.Store.RunRoot}}")
+	found, err := filepath.Glob(filepath.Join(root, "networks", "aardvark-dns", w.name+"-*"))
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return found
 }
 
 // halves are the containers of this world that only podman's storage knows, as a killed podman leaves them.
