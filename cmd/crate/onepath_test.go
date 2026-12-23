@@ -690,6 +690,81 @@ func TestCase5AHalfMadeContainerIsNoHindrance(t *testing.T) {
 	}
 }
 
+// queue has the server land what enters its queue, as crate's does, once the file hold is gone. "waiting" is there meanwhile.
+func (w *one) queue() {
+	w.t.Helper()
+	w.in(w.root, "git", "push", "-q", "server", "main")
+	w.put("server.git/hooks", "post-receive", `#!/bin/sh
+while read old new ref; do
+	touch `+w.at("waiting")+`
+	while [ -e `+w.at("hold")+` ]; do sleep 0.02; done
+	git update-ref refs/heads/main $new && git update-ref refs/landed/$new $new && git update-ref -d $ref
+done
+`)
+	must(w.t, os.Chmod(w.at("server.git/hooks/post-receive"), 0o755))
+}
+
+// land runs crate land in the folder, does something while it waits for its verdict, and gives what it said.
+func (w *one) land(dir string, while func()) string {
+	w.t.Helper()
+	w.put(".", "hold", "")
+	_ = os.Remove(w.at("waiting"))
+	cmd := w.command(dir, "land")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	must(w.t, cmd.Start())
+	for end := time.Now().Add(time.Minute); w.crateFile("", "waiting") == "" && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	while()
+	must(w.t, os.Remove(w.at("hold")))
+	if err := cmd.Wait(); err != nil {
+		w.t.Errorf("crate land in %s: %v\n%s", filepath.Base(dir), err, out.String())
+	}
+	return out.String()
+}
+
+func TestCase6ALandedFolderGoesAndOneWithMoreStays(t *testing.T) {
+	t.Parallel()
+	w := newOne(t, nil)
+	w.queue()
+	dir := w.worktree("land")
+	word := w.word(dir)
+	folder, was := w.only()
+
+	// a command is in the workspace when the land has its verdict, and writes one more file before it ends
+	w.put("land", "code.txt", "code-2\n")
+	w.commit("land", "two")
+	busy := w.command(dir, "run", "sh", "-c", "touch build/in; while [ ! -e build/done ]; do sleep 0.1; done; echo more >late.txt")
+	busy.Stdin = strings.NewReader("")
+	w.put("land", "build/ignored", "")
+	must(t, busy.Start())
+	for w.crateFile("land", "build/in") == "" {
+		time.Sleep(20 * time.Millisecond)
+	}
+	said := w.land(dir, func() {
+		time.AfterFunc(5*time.Second, func() { _ = os.WriteFile(filepath.Join(dir, "build/done"), nil, 0o644) })
+	})
+	must(t, busy.Wait())
+	if !strings.Contains(said, "waits for the crate commands") || !strings.Contains(said, "kept: it holds late.txt") {
+		t.Errorf("a land beside a command said\n%s", said)
+	}
+	w.keeps("kept for a file", was)
+	if again := w.word(dir); again != word {
+		t.Errorf("its data was %s, and is %s", word, again)
+	}
+
+	// then all of it is committed, and lands
+	w.commit("land", "three")
+	said = w.land(dir, func() {})
+	if left := w.all()[folder]; len(left) > 0 || w.crateFile("", "land") != "" {
+		t.Errorf("a landed folder leaves %v\n%s", left, said)
+	}
+	if got := w.in(w.root, "git", "log", "--format=%s", "-1"); got != "three" {
+		t.Errorf("the main clone is at %q", got)
+	}
+}
+
 func TestCase7AStoppedPostgresKeepsItsRows(t *testing.T) {
 	t.Parallel()
 	pod := `apiVersion: v1

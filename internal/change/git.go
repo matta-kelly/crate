@@ -88,6 +88,47 @@ func Landed(folder, sent string) (Ended, error) {
 	return Ended{folder: folder, sent: sent, left: strings.Fields(left)}, nil
 }
 
+// leftRefs holds, for 30 days (git's own time for them), the commits that only a landed folder held, by the day it went.
+const leftRefs = "refs/crate/left/"
+
+// RemoveFolder removes the folder of a change that landed, and its branch, once the repo holds what only the folder held.
+func (h *Held) RemoveFolder(proof Ended) error {
+	if err := proof.Of(h); err != nil || proof.sent == "" {
+		return errors.Join(err, errors.New("only a folder that landed goes"))
+	}
+	repo, err := Git(h.Folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	branch, _ := Git(h.Folder, "symbolic-ref", "-q", "--short", "HEAD")
+	old, err := Git(repo, "for-each-ref", "--format=%(refname)", leftRefs)
+	var edits strings.Builder
+	for _, commit := range proof.left {
+		fmt.Fprintf(&edits, "update %s%s/%s %s\n", leftRefs, time.Now().Format(time.DateOnly), commit, commit)
+	}
+	for _, ref := range strings.Fields(old) {
+		if day, _, _ := strings.Cut(strings.TrimPrefix(ref, leftRefs), "/"); day < time.Now().AddDate(0, 0, -30).Format(time.DateOnly) {
+			fmt.Fprintf(&edits, "delete %s\n", ref)
+		}
+	}
+	if err == nil {
+		_, err = gitIn(repo, edits.String(), limit.Git(), "update-ref", "--stdin")
+	}
+	if err == nil {
+		_, err = gitIn(repo, "", limit.GitRemote(), "worktree", "remove", h.Folder) // it may be large
+	}
+	if err == nil {
+		err = os.Chdir(repo) // the caller was in the folder most likely, and nothing runs in one that is gone
+	}
+	if err != nil {
+		return err
+	}
+	if at, _ := Git(repo, "rev-parse", "refs/heads/"+branch); branch != "" && at == proof.sent {
+		_, err = Git(repo, "branch", "-q", "-D", branch)
+	}
+	return err
+}
+
 // unsaved is what the folder holds that would be lost with it: an edit, a file that no rule of its commit calls no work, and
 // a repo. admin is its own git directory.
 func unsaved(folder, admin string) (holds []string, err error) {

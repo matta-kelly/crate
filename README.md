@@ -487,9 +487,14 @@ it: a change enters the queue, the queue checks it on top of the changes ahead o
 `crate land [--no-wait]` runs in a checkout whose remote `server` is the bare repo. HEAD enters the queue, and the push
 prints the check's output and the verdict.
 
-- landed: it exits 0. HEAD's branch moves to main, and the repo's main checkout fast-forwards
+- landed: it exits 0, and the repo's main checkout fast-forwards
   - a linked worktree that landed is removed, with its workspace and its branch
-  - a worktree that holds a change or an untracked file is kept, and crate says so
+  - it is kept, and crate says for what, when it holds more than what landed, by a look after the verdict: a later commit,
+    an edit, a file that no rule of the commit ignores, an ignored file with `.env` in its path, or a repo
+  - the commits that only the worktree's log held (an amend and a rebase leave some) stay in the repo for 30 days, as
+    `refs/crate/left/<day>/<commit>`. `git log <commit>` shows one
+  - the main clone is never removed. In it, and in a worktree that is kept, the branch moves to main, unless it has a later
+    commit
 - not landed: it exits 1
 - `--no-wait` returns once HEAD is queued
 - a change already in the queue is waited for

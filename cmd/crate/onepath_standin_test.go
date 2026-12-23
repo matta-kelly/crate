@@ -425,6 +425,73 @@ func TestARoundReadsTheChangeAgainOnceItIsAlone(t *testing.T) {
 	}
 }
 
+// A land ends the folder and its data only when the folder holds just what landed, by what is read after the wait.
+func TestALandKeepsWhatCameWhileItWaited(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		while string // done in the folder while the land waits
+		stop  string // done when its containers stop
+		holds string // why it is kept, "" when it goes
+	}{
+		"nothing":            {"true", "", ""},
+		"an ignored file":    {"mkdir -p build; echo x >build/out", "", ""},
+		"a commit":           {"echo x >>code.txt; git commit -qam later", "", "is what landed"},
+		"an edit":            {"echo x >>code.txt", "", "code.txt"},
+		"a new file":         {"echo x >new.txt", "", "new.txt"},
+		"a file of settings": {"echo x >.env", "", ".env"},
+		"a file as it stops": {"true", "echo x >new.txt", "new.txt"},
+		"a rebase begun":     {"mkdir $(git rev-parse --git-dir)/rebase-merge", "", "rebase-merge"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newStandIn(t, nil)
+			w.queue()
+			dir := w.worktree("land")
+			w.ok(dir, "up")
+			was := w.kept()
+			w.put("land", "code.txt", "code-2\n")
+			lost := w.commit("land", "two")
+			w.in(dir, "git", "commit", "-q", "--amend", "-m", "two again")
+			sent := w.in(dir, "git", "rev-parse", "HEAD")
+			if c.stop != "" {
+				w.fail("pod stop", "(cd "+dir+"; "+c.stop+")")
+			}
+			said := w.land(dir, func() { w.in(dir, "bash", "-ec", c.while) })
+			if c.holds == "" {
+				if left := w.kept(); len(left) > 0 || w.crateFile("", "land") != "" || strings.Contains(w.in(w.root, "git", "branch"), "land") {
+					t.Errorf("a landed folder leaves %q\n%s", left, said)
+				}
+				if got := w.in(w.root, "git", "for-each-ref", "--format=%(objectname)", "refs/crate/left/"); got != lost {
+					t.Errorf("the commit that an amend left is %s, and the repo keeps %q", lost, got)
+				}
+				return
+			}
+			if now := w.kept(); !slices.Equal(now, was) || !strings.Contains(said, c.holds) || w.crateFile("land", "crate.toml") == "" {
+				t.Errorf("expected it kept for %q, got\n%q\n%s", c.holds, now, said)
+			}
+			if name == "a commit" && w.in(dir, "git", "log", "-1", "--format=%s %P") != "later "+sent {
+				t.Error("the commit made while it waited is off its branch")
+			}
+			w.in(dir, "bash", "-ec", "rm -rf $(git rev-parse --git-dir)/rebase-merge")
+		})
+	}
+	// a main clone never goes, nor does a commit made in it while it waited
+	w := newStandIn(t, nil)
+	w.queue()
+	w.ok(w.root, "up")
+	was := w.kept()
+	w.put("clone", "code.txt", "code-2\n")
+	sent := w.commit("clone", "two")
+	said := w.land(w.root, func() { w.in(w.root, "git", "commit", "-q", "--allow-empty", "-m", "later") })
+	if got := w.in(w.root, "git", "log", "-1", "--format=%s %P"); got != "later "+sent {
+		t.Errorf("the main clone is at %q\n%s", got, said)
+	}
+	w.land(w.root, func() {})
+	if now := w.kept(); !slices.Equal(now, was) || w.crateFile("clone", "crate.toml") == "" {
+		t.Errorf("a main clone that landed: expected\n%q, got\n%q", was, now)
+	}
+}
+
 // An attempt is one until its down, and a second up of it changes nothing. One that is refused takes no turn from others.
 func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
 	t.Parallel()

@@ -130,7 +130,7 @@ else not_ok "a worktree that landed is removed, with its branch" "$out"; fi
 git worktree add -q -b keep "$tmp/keep" main
 (cd "$tmp/keep" && echo e >e && git add e && git commit -qm e && echo note >note)
 out=$(cd "$tmp/keep" && "$root/bin/crate" land 2>&1)
-if [ -f "$tmp/keep/note" ] && git show-ref -q --verify refs/heads/keep && grep -q "$tmp/keep kept: it holds changes or untracked files" <<<"$out"; then
+if [ -f "$tmp/keep/note" ] && git show-ref -q --verify refs/heads/keep && grep -q "$tmp/keep kept: it holds note" <<<"$out"; then
   ok "a worktree that landed with an untracked file stays, and says why"
 else not_ok "a worktree that landed with an untracked file stays, and says why" "$out"; fi
 git worktree remove --force "$tmp/keep" && git branch -q -D keep

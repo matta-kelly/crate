@@ -118,6 +118,39 @@ func (s *System) Down(ctx context.Context, left bool) error {
 	return err
 }
 
+// Land ends the change whose folder landed as the commit sent: its folder and its branch, then all it runs and its data.
+// Else it is kept, and the error says why. What is read before the lock only saves a wait for it.
+func (s *System) Land(ctx context.Context, sent string) error {
+	if _, err := change.Landed(s.spec.Checkout, sent); err != nil {
+		return err
+	}
+	held, err := s.lock(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer held.Release()
+	ctx, cancel := context.WithTimeout(ctx, limit.Up())
+	defer cancel()
+	things, err := Inventory(ctx)
+	if err == nil {
+		err = Stop(ctx, held, things) // so that nothing of it writes in the folder from here
+	}
+	if err != nil {
+		return err
+	}
+	proof, err := change.Landed(s.spec.Checkout, sent)
+	if err == nil {
+		err = held.RemoveFolder(proof)
+	}
+	if err != nil {
+		return err
+	}
+	if err := Remove(ctx, held, proof, s.spec.Router, s.out()); err != nil {
+		fmt.Fprintf(s.out(), "crate: the folder is gone, and not all that ran for it: crate down %s ends the rest\n%v\n", s.spec.Checkout, err)
+	}
+	return nil
+}
+
 // lock holds the workspace's name for the change, and says so when it has to wait for it. Its folder is seen by that.
 func (s *System) lock(ctx context.Context, alone bool) (*change.Held, error) {
 	soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)

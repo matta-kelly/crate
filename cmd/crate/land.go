@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -9,6 +10,9 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/matta-kelly/crate/internal/change"
+	"github.com/matta-kelly/crate/internal/system"
 )
 
 func init() { register("land", landVerb) }
@@ -17,9 +21,9 @@ const landUsage = "crate [-C <path>] land [--no-wait]"
 
 // landVerb puts HEAD on main through the repo's merge queue, on its remote server: HEAD enters the queue as
 // refs/queue/<sha>, and the push waits for crate's verdict, printing the check's output as it comes. The land is done
-// when the server keeps refs/landed/<sha>, at the main commit it landed as; HEAD's branch then moves to main, and the
-// repo's main checkout fast-forwards. A linked worktree that landed is done, so it goes: its workspace, the worktree
-// and its branch. --no-wait returns once HEAD is queued. Not landed exits 1, crate's verdict line above it.
+// when the server keeps refs/landed/<sha>, at the main commit it landed as. A linked worktree that landed is done, so it
+// goes with its workspace and its branch, unless it holds what did not land. Else HEAD's branch moves to main. The repo's
+// main checkout fast-forwards. --no-wait returns once HEAD is queued. Not landed exits 1, crate's verdict line above it.
 func landVerb(args []string) error {
 	flags := flag.NewFlagSet("land", flag.ContinueOnError)
 	noWait := flags.Bool("no-wait", false, "")
@@ -75,12 +79,36 @@ func landVerb(args []string) error {
 	}
 	main, _ := gitOut("rev-parse", "--short", "server/main")
 	fmt.Printf("crate land: %s landed; main is %s on the server, and GitHub gets it once it is green\n", sha[:7], main)
-	if err := gitRun(io.Discard, "reset", "-q", "--keep", "server/main"); err != nil {
+	dir, first := mustOut("rev-parse", "--show-toplevel"), mainCheckout()
+	branch, _ := gitOut("symbolic-ref", "-q", "--short", "HEAD")
+	if err := endLanded(sha); err == nil {
+		fmt.Printf("crate land: %s removed, with its workspace and branch %s; the repo is %s\n", dir, branch, first)
+	} else {
+		if !errors.Is(err, change.MainClone) {
+			fmt.Fprintf(os.Stderr, "crate land: %s kept: %v\n", dir, err)
+		}
+		moveToMain(sha)
+	}
+	fastForwardMain(first)
+	return nil
+}
+
+// endLanded ends this checkout, its folder and what it runs, when sha is all it holds. Else the error says why it is kept.
+func endLanded(sha string) error {
+	w, err := openWorkspace()
+	if err != nil {
+		return err
+	}
+	return w.system(system.Spec{Kind: system.Work, Out: os.Stderr}).Land(context.Background(), sha)
+}
+
+// moveToMain moves HEAD's branch from sha to where it landed. One that has moved on since has a commit that did not land.
+func moveToMain(sha string) {
+	if mustOut("rev-parse", "HEAD") != sha {
+		fmt.Fprintf(os.Stderr, "crate land: HEAD not moved to server/main: it is no longer at %s\n", sha[:7])
+	} else if err := gitRun(io.Discard, "reset", "-q", "--keep", "server/main"); err != nil {
 		fmt.Fprintln(os.Stderr, "crate land: HEAD not moved to server/main: uncommitted changes in the same files")
 	}
-	fastForwardMain()
-	removeLandedWorktree()
-	return nil
 }
 
 // notLandedText is what crate land says when the server kept no refs/landed/<sha>, by the server's output said: its
@@ -91,42 +119,6 @@ func notLandedText(sha, said string) string {
 		return fmt.Sprintf("crate land: %s was not checked: crate could not check it, and the change is not at fault (crate's verdict is above). Land it again", sha[:7])
 	}
 	return fmt.Sprintf("crate land: %s did not land; crate's verdict is above. Fix it, commit, and land again", sha[:7])
-}
-
-// removeLandedWorktree ends a linked worktree whose branch has landed: its workspace comes down, the worktree is
-// removed, and its branch is deleted. The repo's main checkout, its first worktree, is never removed. A worktree
-// that is not at server/main, or holds any change or untracked file, stays, and the reason is said: nothing is lost.
-func removeLandedWorktree() {
-	dir, err := gitOut("rev-parse", "--show-toplevel")
-	if err != nil {
-		return
-	}
-	first := mainCheckout()
-	if first == "" || first == dir {
-		return
-	}
-	if head, _ := gitOut("rev-parse", "HEAD"); head != mustOut("rev-parse", "server/main") {
-		fmt.Fprintf(os.Stderr, "crate land: %s kept: it is not at main\n", dir)
-		return
-	}
-	if status, _ := gitOut("status", "--porcelain"); status != "" {
-		fmt.Fprintf(os.Stderr, "crate land: %s kept: it holds changes or untracked files\n", dir)
-		return
-	}
-	branch, _ := gitOut("symbolic-ref", "-q", "--short", "HEAD")
-	if err := downVerb(nil); err != nil {
-		fmt.Fprintf(os.Stderr, "crate land: %s kept: its workspace did not come down: %v\n", dir, err)
-		return
-	}
-	if err := gitRun(os.Stderr, "-C", first, "worktree", "remove", dir); err != nil {
-		fmt.Fprintf(os.Stderr, "crate land: %s kept: git did not remove it\n", dir)
-		return
-	}
-	if branch != "" {
-		// The branch is at server/main, which has landed, so deleting it loses nothing.
-		_ = gitRun(io.Discard, "-C", first, "branch", "-q", "-D", branch)
-	}
-	fmt.Printf("crate land: %s removed, with its workspace and branch %s; the repo is %s\n", dir, branch, first)
 }
 
 // mainCheckout is the repo's main checkout: its first worktree.
@@ -153,8 +145,7 @@ func queued(ref string) bool {
 
 // fastForwardMain moves the repo's main checkout, its first worktree, to server/main when it has main checked out and
 // the move is a clean fast-forward. One with its own commits, or an uncommitted change in the same files, stays.
-func fastForwardMain() {
-	dir := mainCheckout()
+func fastForwardMain(dir string) {
 	if dir == "" {
 		return
 	}

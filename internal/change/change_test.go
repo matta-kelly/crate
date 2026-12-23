@@ -107,6 +107,58 @@ func TestALandedFolderIsKeptForWhatOnlyItHolds(t *testing.T) {
 	})
 }
 
+// The folder goes with its branch. A commit that only it held, as an amend leaves one, is the repo's for 30 days, and with no
+// such ref the folder stays.
+func TestALandedFolderLeavesItsCommitsToTheRepo(t *testing.T) {
+	refs := func(r *repo) string {
+		return r.sh("clone", "git for-each-ref --format='%(refname) %(objectname)' refs/crate/")
+	}
+	ago := func(days int) string { return time.Now().AddDate(0, 0, -days).Format(time.DateOnly) }
+	for name, lost := range map[string]string{
+		"by its HEAD":              "git checkout -q --detach; echo x >>code; git commit -qam lost; git rev-parse HEAD; git checkout -q w",
+		"by its branch's log only": "was=$(git rev-parse HEAD); lost=$(git commit-tree -m lost -p w w^{tree}); echo $lost; cd ../clone; git update-ref refs/heads/w $lost; git update-ref refs/heads/w $was",
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRepo(t)
+			commit := r.sh("w", lost)
+			for _, days := range []int{29, 31} {
+				r.sh("clone", "git update-ref refs/crate/left/"+ago(days)+"/x HEAD")
+			}
+			proof, err := change.Landed(r.at("w"), r.sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := hold(t, r.at("w"), true)
+			if err := held.RemoveFolder(proof); err != nil {
+				t.Fatal(err)
+			}
+			if left := r.sh(".", "ls; git -C clone branch --format='%(refname:short)'"); left != "clone\nserver.git\nstate\nmain" {
+				t.Errorf("expected the folder and its branch gone, got %q", left)
+			}
+			got := refs(r)
+			if !strings.Contains(got, "left/"+ago(0)+"/"+commit+" "+commit) || !strings.Contains(got, ago(29)) || strings.Contains(got, ago(31)) {
+				t.Errorf("expected %.7s of today and the one of 29 days, got\n%s", commit, got)
+			}
+		})
+	}
+	r := newRepo(t)
+	r.sh("w", "git checkout -q --detach; echo x >>code; git commit -qam lost; git checkout -q w; git update-ref refs/crate HEAD") // so nothing goes below it
+	proof, err := change.Landed(r.at("w"), r.sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := hold(t, r.at("w"), true)
+	if err := held.RemoveFolder(proof); err == nil {
+		t.Error("the folder went, and its commit is nowhere")
+	}
+	if err := held.RemoveFolder(change.Asked(r.at("w"))); err == nil {
+		t.Error("the folder went by an owner's word, and nothing says that it landed")
+	}
+	if got := r.sh("w", "git rev-parse w"); got != r.sent {
+		t.Errorf("the folder that stays is at %s", got)
+	}
+}
+
 // Gone is said only when the disk says that nothing is at the change's path, and the folder above it is there.
 func TestAFolderIsGoneOnlyWhenTheDiskSaysSo(t *testing.T) {
 	for _, row := range []struct {
