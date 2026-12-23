@@ -166,23 +166,7 @@ func (s *System) app(ctx context.Context, folders []string, sh shaped, routerEnv
 		}
 		image = "localhost/" + s.appPod(a.Name)
 	} else {
-		dev = &Dev{Image: s.image, Checkout: s.spec.Checkout, Command: a.Command, Env: slices.Clone(s.spec.Env)}
-		if len(folders) == 0 {
-			folders = []string{member.DefaultFolder}
-		}
-		for _, folder := range folders {
-			dev.Volumes = append(dev.Volumes, DevVolume{Name: member.VolumeName(s.spec.Name, folder), Path: filepath.Join(s.spec.Checkout, folder)})
-		}
-		for _, mount := range s.spec.Mounts {
-			dev.Mounts = append(dev.Mounts, mount.Path)
-		}
-		// a name passed by up -e: its value from crate's env, into the play's file, never into argv
-		for _, name := range s.spec.Pass {
-			dev.Env = append(dev.Env, name+"="+os.Getenv(name))
-		}
-		if routerEnv != "" {
-			dev.Env = append(dev.Env, routerEnv)
-		}
+		dev = s.dev(a, folders, routerEnv)
 	}
 	r, err := s.shape(a, image, dev)
 	if err != nil {
@@ -195,6 +179,28 @@ func (s *System) app(ctx context.Context, folders []string, sh shaped, routerEnv
 	err = s.playApp(ctx, a.Name, r, dev != nil)
 	step.End(err)
 	return r, err
+}
+
+// dev is the workspace's change to the app's definition, with routerEnv, the workspace's CRATE_ROUTER, when it has one.
+func (s *System) dev(a declaration.App, folders []string, routerEnv string) *Dev {
+	dev := &Dev{Image: s.image, Checkout: s.spec.Checkout, Command: a.Command, Env: slices.Clone(s.spec.Env)}
+	if len(folders) == 0 {
+		folders = []string{member.DefaultFolder}
+	}
+	for _, folder := range folders {
+		dev.Volumes = append(dev.Volumes, DevVolume{Name: member.VolumeName(s.spec.Name, folder), Path: filepath.Join(s.spec.Checkout, folder)})
+	}
+	for _, mount := range s.spec.Mounts {
+		dev.Mounts = append(dev.Mounts, mount.Path)
+	}
+	// a name passed by up -e: its value from crate's env, into the play's file, never into argv
+	for _, name := range s.spec.Pass {
+		dev.Env = append(dev.Env, name+"="+os.Getenv(name))
+	}
+	if routerEnv != "" {
+		dev.Env = append(dev.Env, routerEnv)
+	}
+	return dev
 }
 
 // playApp plays the rendered app unless its container runs already, and waits for its health. A dev server that takes

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,163 +14,109 @@ import (
 	"github.com/matta-kelly/crate/internal/process"
 )
 
-// Find is where the change's folder is on the disk: one of folders, those its things were made for, or where a git
-// directory of repos says that the worktree with its id is now. A folder that is there counts, whatever git says of it,
-// unless it has another change's id. Gone is only for a disk that answered for each.
-func Find(id ID, folders, repos []string) Fact[string] {
-	for _, repo := range repos {
-		admins, err := os.ReadDir(filepath.Join(repo, "worktrees"))
-		if err != nil && !missing(err) {
-			return Unknown[string](err)
-		}
-		for _, admin := range admins {
-			admin := filepath.Join(repo, "worktrees", admin.Name())
-			if kept, err := readID(admin); missing(err) || (err == nil && kept.ID != id) {
-				continue
-			} else if err != nil {
-				return Unknown[string](err)
-			}
-			if data, err := os.ReadFile(filepath.Join(admin, "gitdir")); err == nil {
-				folders = append(folders, filepath.Dir(strings.TrimSpace(string(data))))
-			}
+// Read is what git, the disk and crate's own state say of the change now. folders are those its things were made for, and
+// admins their git directories, which name the folder that a worktree was moved to.
+func Read(id ID, folders, admins []string) Facts {
+	f := Facts{ID: id}
+	f.Absent, _ = time.Parse(time.RFC3339, Note(id, "absent"))
+	f.Folder, f.Gone = find(id, folders, admins)
+	used, err := os.Stat(filepath.Join(dir(id), "lock"))
+	if edited := edited(f.Folder); err == nil && !edited.IsZero() {
+		f.Last = slices.MaxFunc([]time.Time{edited, used.ModTime()}, time.Time.Compare)
+	}
+	return f
+}
+
+// find asks the disk, not git, whether the change has a folder: git still lists one that was deleted, and forgets one that
+// was moved by hand. A folder that is there counts, unless it holds another change's id.
+func find(id ID, folders, admins []string) (folder string, gone bool) {
+	for _, admin := range admins {
+		data, err := os.ReadFile(filepath.Join(admin, "gitdir")) // a main clone has none
+		if err == nil {
+			folders = append(folders, filepath.Dir(from(admin, string(data))))
+		} else if !missing(err) {
+			return "", false
 		}
 	}
 	for _, folder := range folders {
-		if _, err := os.Stat(folder); missing(err) {
-			continue
-		} else if err != nil {
-			return Unknown[string](err)
+		if _, err := os.Stat(folder); folder == "" || err != nil && !missing(err) {
+			return "", false
+		} else if err == nil {
+			if other, err := homeAt(folder); err != nil || other.ID == "" || other.ID == id {
+				return folder, false
+			}
 		}
-		if other, err := idAt(folder); err == nil && other != "" && other != id {
-			continue
-		}
-		return Known(folder)
 	}
-	return Gone[string]()
+	return "", len(folders) > 0 // with no folder to ask for, nothing says that it is gone
 }
 
-// Edited is the last edit of a file that git tracks in the folder. What an app writes beside them, its logs, is no edit.
-func Edited(folder Fact[string]) Fact[time.Time] {
-	dir, ok := folder.Get()
-	if !ok {
-		return Unknown[time.Time](errors.New("its folder is " + folder.String()))
-	}
-	files, err := git(dir, "ls-files", "-z")
-	if err != nil {
-		return Unknown[time.Time](err)
-	}
-	var last time.Time
-	for _, file := range strings.Split(files, "\x00") {
-		if info, err := os.Lstat(filepath.Join(dir, file)); err == nil && file != "" && info.ModTime().After(last) {
+// edited is the last edit of a file that git tracks, zero when git does not say. What an app writes beside them is no edit.
+func edited(folder string) (last time.Time) {
+	files, _ := git(folder, "ls-files", "-z")
+	for _, file := range strings.FieldsFunc(files, func(r rune) bool { return r == 0 }) {
+		if info, err := os.Lstat(filepath.Join(folder, file)); err == nil && info.ModTime().After(last) {
 			last = info.ModTime()
 		}
 	}
-	return Known(last)
+	return last
 }
 
-// underWay is each file of a worktree's git directory that says git is in the middle of something, or keeps an edit.
-var underWay = map[string]string{
-	"rebase-merge":     "a rebase under way",
-	"rebase-apply":     "a rebase or am under way",
-	"MERGE_HEAD":       "a merge under way",
-	"MERGE_AUTOSTASH":  "an autostash",
-	"CHERRY_PICK_HEAD": "a cherry-pick under way",
-	"REVERT_HEAD":      "a revert under way",
-	"BISECT_LOG":       "a bisect under way",
+// Landed is the proof that the change landed whole: the server keeps refs/landed/<sent>, the folder is still at that
+// commit, and nothing in it is unsaved. Else the error says what it holds. It reads each of these itself.
+func (h Home) Landed(sent string) (Ended, error) {
+	if _, err := git(h.Folder, "ls-remote", "--exit-code", "server", "refs/landed/"+sent); err != nil || sent == "" {
+		return Ended{}, errors.Join(fmt.Errorf("the server does not say that %.7s landed", sent), err)
+	}
+	if head, err := git(h.Folder, "rev-parse", "HEAD"); err != nil || head != sent {
+		return Ended{}, errors.Join(fmt.Errorf("it is at %.7s, and %.7s is what landed", head, sent), err)
+	}
+	if left, err := h.unsaved(); err != nil || len(left) > 0 {
+		return Ended{}, errors.Join(fmt.Errorf("it holds %s", strings.Join(left, ", ")), err)
+	}
+	return Ended{h.ID}, nil
 }
 
-// Left is what the folder holds that no commit does: changed, staged and untracked files, ignored files that are not
-// disposable, edits that git was told not to see, and a step of git's own that is under way.
-func (h Home) Left() Fact[[]string] {
-	var left []string
-	for name, what := range underWay {
-		if _, err := os.Lstat(filepath.Join(h.Admin, name)); err == nil {
-			left = append(left, what)
-		} else if !missing(err) {
-			return Unknown[[]string](err)
+// unsaved is what the folder holds that no commit does. What a .gitignore of the repo names is no work, but for an .env
+// file and a repo inside: one that only the person's own exclude file names is work, as nobody else knows of it.
+func (h Home) unsaved() (left []string, err error) {
+	// git is in the middle of something, or keeps an edit
+	for _, name := range []string{"rebase-merge", "rebase-apply", "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"} {
+		if exists(filepath.Join(h.Admin, name)) {
+			left = append(left, "git's "+name)
 		}
 	}
-	status, err := git(h.Folder, "status", "--porcelain", "-z", "--branch", "--untracked-files=all", "--ignored=matching")
-	if err != nil {
-		return Unknown[[]string](err)
-	}
-	// the branch's line is always there, so no text at all is no answer
-	lines := strings.Split(status, "\x00")
-	if !strings.HasPrefix(lines[0], "## ") {
-		return Unknown[[]string](errors.New("git status gave no answer"))
-	}
-	for _, line := range lines[1:] {
-		if line == "" {
-			continue
+	for i, args := range [][]string{
+		{"status", "-z", "--porcelain", "--branch", "--untracked-files=no"},
+		{"ls-files", "-z", "--others", "--exclude-per-directory=.gitignore"},
+		{"ls-files", "-z", "--others", "--exclude-per-directory=.gitignore", "--ignored"},
+		{"ls-files", "-z", "-v"},
+	} {
+		out, err := git(h.Folder, args...)
+		if err != nil || i == 0 && !strings.HasPrefix(out, "## ") { // the branch's line is always there: no text is no answer
+			return nil, errors.Join(err, errors.New("whether anything is unsaved is not known"))
 		}
-		if path, ignored := strings.CutPrefix(line, "!! "); ignored {
-			keep, err := h.keeps(path)
-			if err != nil {
-				return Unknown[[]string](err)
+		for _, line := range strings.Split(out, "\x00") {
+			switch {
+			case line == "" || strings.HasPrefix(line, "## "):
+			case i == 2 && !strings.HasPrefix(filepath.Base(line), ".env") && !strings.HasSuffix(line, "/"): // no repo inside
+			case i == 3 && !strings.ContainsRune("Ssh", rune(line[0])): // git was not told to look away from it
+			case i == 3 && !exists(filepath.Join(h.Folder, line[2:])): // a sparse checkout leaves it out
+			default:
+				left = append(left, strings.TrimSpace(line))
 			}
-			if keep != "" {
-				left = append(left, "the ignored "+keep)
-			}
-			continue
-		}
-		left = append(left, strings.TrimSpace(line))
-	}
-	flags, err := git(h.Folder, "ls-files", "-v", "-z")
-	if err != nil {
-		return Unknown[[]string](err)
-	}
-	for _, line := range strings.Split(flags, "\x00") {
-		if len(line) < 3 || (line[0] != 'S' && line[0] != 's' && line[0] != 'h') {
-			continue
-		}
-		path := line[2:]
-		if _, err := os.Lstat(filepath.Join(h.Folder, path)); missing(err) {
-			continue // a sparse checkout's
-		}
-		index, err := git(h.Folder, "rev-parse", ":"+path)
-		if err != nil {
-			return Unknown[[]string](err)
-		}
-		if now, err := git(h.Folder, "hash-object", "--", path); err != nil {
-			return Unknown[[]string](err)
-		} else if now != index {
-			left = append(left, "an edit hidden from git status: "+path)
 		}
 	}
-	return Known(left)
+	return left, nil
 }
 
-// keeps is what of an ignored path is not disposable, "" for nothing. The repo says what is by a .gitignore it has
-// committed, but for an .env file and a repo of its own, wherever they lie in it.
-func (h Home) keeps(path string) (string, error) {
-	said, err := git(h.Folder, "-c", "core.quotePath=false", "check-ignore", "-v", "--", path)
-	if err != nil {
-		return "", err
-	}
-	source, _, _ := strings.Cut(said, ":")
-	if filepath.Base(source) != ".gitignore" || filepath.IsAbs(source) {
-		return path, nil
-	}
-	if committed, err := git(h.Folder, "ls-tree", "--name-only", "HEAD", "--", source); err != nil || committed == "" {
-		return path, err
-	}
-	found := ""
-	err = filepath.WalkDir(filepath.Join(h.Folder, path), func(p string, d fs.DirEntry, err error) error {
-		if err == nil && (strings.HasPrefix(d.Name(), ".env") || d.Name() == ".git") {
-			found, _ = filepath.Rel(h.Folder, p)
-			return fs.SkipAll
-		}
-		return err
-	})
-	return found, err
+// git is git's stdout in folder. It takes no lock that another git waits for.
+func git(folder string, args ...string) (string, error) {
+	return process.Output(context.Background(), process.Call{Name: folder + ": git " + args[0], Prog: "git",
+		Args: append([]string{"--no-optional-locks", "-C", folder}, args...), Limit: limit.Git()})
 }
 
-// git is git's stdout in dir, its last newline taken away. It takes no lock that another git waits for.
-func git(dir string, args ...string) (string, error) {
-	out, err := process.Output(context.Background(), process.Call{Name: "git " + args[0], Prog: "git",
-		Args: append([]string{"--no-optional-locks", "-C", dir}, args...), Limit: limit.Git()})
-	if err != nil {
-		return "", fmt.Errorf("%s: %w", dir, err)
-	}
-	return out, nil
+// exists is false only when the disk says so.
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return !missing(err)
 }

@@ -1,151 +1,84 @@
+// Package change is what crate knows of one change, by its id: where its folder is, what in it is unsaved, who uses it
+// now, and what may be done with what it runs. It reads git, the disk and its own small state, and nothing of podman.
 package change
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
 // ID names one change for its whole life, whatever its folder is called.
 type ID string
 
-// Home is a change's folder and what is kept beside it: its id and the name of all it runs. A folder that never had an up
-// has neither.
+// Home is a change's folder, with the id and the name kept in its git directory. A folder that never had an up has neither.
 type Home struct {
 	ID     ID
-	Name   string // worked out once and kept, so a folder that moves keeps its data; "" until its first up
+	Name   string // of all it runs: worked out at its first up and kept, so a folder that moves keeps its data
 	Folder string // the checkout's root
-	Admin  string // its own git directory: a linked worktree's lies under Repo
-	Repo   string // the git directory its worktrees share
+	Admin  string // the folder's own git directory, which stays the same one when the folder moves
 	last   string // the folder it was last used from
 }
 
-// idFile holds the id, the folder it was last used from and the name, a line each, in the folder's own git directory. So
-// it moves with the worktree, and no commit holds it.
+// idFile holds the id, the folder it was last used from and the name, a line each. No commit holds it.
 const idFile = "crate-id"
-
-var validID = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // Open reads the change of the checkout at root, and writes nothing. A folder copied with its git directory, or with a
 // link to one, has the id of the folder it was copied from: it is refused while that one is there.
 func Open(root string) (Home, error) {
-	dirs, err := git(root, "rev-parse", "--path-format=absolute", "--absolute-git-dir", "--git-common-dir")
-	if err != nil {
-		return Home{}, err
+	h, err := homeAt(root)
+	if err != nil || h.ID == "" || h.last == root {
+		return h, err
 	}
-	admin, repo, ok := strings.Cut(dirs, "\n")
-	if !ok {
-		return Home{}, fmt.Errorf("git gave no git directory for %s: %q", root, dirs)
-	}
-	h := Home{Folder: root, Admin: filepath.Clean(admin), Repo: filepath.Clean(repo)}
-	kept, err := readID(h.Admin)
-	if missing(err) {
-		return h, nil
-	}
-	if err != nil {
-		return Home{}, err
-	}
-	h.ID, h.Name, h.last = kept.ID, kept.Name, kept.last
-	if h.last == root {
-		return h, nil
-	}
-	there, err := idAt(h.last)
-	if err != nil {
-		return Home{}, fmt.Errorf("the id of %s is also %s's, and whether that folder is there is not known: %w", root, h.last, err)
-	}
-	if there == h.ID {
-		return Home{}, fmt.Errorf("%s is a copy of %s and has its id, so crate does nothing in it: make a worktree instead (git worktree add)", root, h.last)
+	if other, err := homeAt(h.last); err != nil || other.ID == h.ID {
+		return Home{}, errors.Join(err, fmt.Errorf("%s has the id of %s, as a copy of it has, so crate does nothing in it: make a worktree instead (git worktree add)", root, h.last))
 	}
 	return h, nil
 }
 
-// Make gives the change its id when it has none, and says it is used from its folder now.
-func (h *Home) Make() error {
-	if h.ID != "" {
-		if h.last == h.Folder {
-			return nil
-		}
-		return h.write(os.Rename)
+// Keep keeps the name for the rest of the change's life, gives the change its id when it has none, and says that it is
+// used from its folder now.
+func (h *Home) Keep(name string) error {
+	place := os.Rename
+	if h.ID == "" {
+		h.ID, place = ID(strings.ToLower(rand.Text()[:16])), os.Link
 	}
-	raw := make([]byte, 8)
-	if _, err := rand.Read(raw); err != nil {
-		return err
-	}
-	h.ID = ID(hex.EncodeToString(raw))
-	err := h.write(os.Link)
-	if errors.Is(err, fs.ErrExist) { // another verb made it first
+	h.Name = name
+	err := write(filepath.Join(h.Admin, idFile), fmt.Sprintf("%s\n%s\n%s\n", h.ID, h.Folder, name), place)
+	if errors.Is(err, fs.ErrExist) { // a link is never put over another: another verb made the id first
 		*h, err = Open(h.Folder)
 	}
 	return err
 }
 
-// Keep keeps the name for the rest of the change's life.
-func (h *Home) Keep(name string) error {
-	if h.Name != "" {
-		return nil
+// homeAt reads the change at folder, whose .git is a git directory or a file that names one.
+func homeAt(folder string) (Home, error) {
+	h := Home{Folder: folder, Admin: filepath.Join(folder, ".git")}
+	if data, err := os.ReadFile(h.Admin); err == nil {
+		h.Admin = from(folder, strings.TrimPrefix(string(data), "gitdir: "))
 	}
-	h.Name = name
-	return h.write(os.Rename)
-}
-
-func readID(admin string) (Home, error) {
-	path := filepath.Join(admin, idFile)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Home{}, err
+	data, err := os.ReadFile(filepath.Join(h.Admin, idFile))
+	if missing(err) {
+		return h, nil
 	}
 	lines := strings.Split(string(data), "\n")
-	if len(lines) < 3 || !validID.MatchString(lines[0]) || !filepath.IsAbs(lines[1]) {
-		return Home{}, fmt.Errorf("%s holds no id, folder and name: %q", path, data)
+	if err != nil || len(lines) != 4 || len(lines[0]) != 16 {
+		return Home{}, errors.Join(err, fmt.Errorf("%s in %s holds no id, folder and name: %q", idFile, h.Admin, data))
 	}
-	return Home{ID: ID(lines[0]), last: lines[1], Name: lines[2]}, nil
+	h.ID, h.last, h.Name = ID(lines[0]), lines[1], lines[2]
+	return h, nil
 }
 
-// write puts the whole file in place at once, by a link (never over another) or a rename.
-func (h *Home) write(place func(from, to string) error) error {
-	f, err := os.CreateTemp(h.Admin, ".crate-id-")
-	if err != nil {
-		return err
+// from is the path that one of git's files names, which may be relative to base.
+func from(base, path string) string {
+	if path = strings.TrimSpace(path); filepath.IsAbs(path) {
+		return path
 	}
-	defer os.Remove(f.Name())
-	_, err = fmt.Fprintf(f, "%s\n%s\n%s\n", h.ID, h.Folder, h.Name)
-	if err := errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	h.last = h.Folder
-	return place(f.Name(), filepath.Join(h.Admin, idFile))
-}
-
-// idAt is the id of the checkout at folder, "" for none: its .git is a git directory, or names one, that keeps it.
-func idAt(folder string) (ID, error) {
-	admin := filepath.Join(folder, ".git")
-	info, err := os.Lstat(admin)
-	if missing(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		data, err := os.ReadFile(admin)
-		if err != nil {
-			return "", err
-		}
-		if admin = strings.TrimPrefix(strings.TrimSpace(string(data)), "gitdir: "); !filepath.IsAbs(admin) {
-			admin = filepath.Join(folder, admin)
-		}
-	}
-	kept, err := readID(admin)
-	if missing(err) {
-		return "", nil
-	}
-	return kept.ID, err
+	return filepath.Join(base, path)
 }
 
 func missing(err error) bool { return errors.Is(err, fs.ErrNotExist) }

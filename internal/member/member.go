@@ -41,9 +41,9 @@ type Spec struct {
 	Placement machine.Placement
 	CPUs      string
 	Memory    string
-	Pids      int // the most tasks it may have; 0 for the engine's own limit
-	Labels    map[string]string
-	Once      bool // runs its command in the foreground, and is removed when it ends
+	Pids      int      // the most tasks it may have; 0 for the engine's own limit
+	Labels    []string // as podman's flags
+	Once      bool     // runs its command in the foreground, and is removed when it ends
 }
 
 // ToolsOptions is what a tools member is made from.

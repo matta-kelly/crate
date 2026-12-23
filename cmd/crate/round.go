@@ -5,10 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"os"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
@@ -18,159 +14,73 @@ import (
 )
 
 func init() {
-	register("status", func(args []string) error { return look("status", args, false) })
-	register("round", func(args []string) error { return look("round", args, true) })
+	register("status", func(args []string) error { return look("status", args) })
+	register("round", func(args []string) error { return look("round", args) })
 }
 
-// look reads every change on this machine and says its state and what the timer does with it now. round, the timer's
+// look says of each change on this machine, or of one, what it is and what the timer does with it now. round, the timer's
 // verb, then does it. -at takes another time for now.
-func look(verb string, args []string, act bool) error {
-	usage := "crate " + verb + " [-at <RFC3339>]"
+func look(verb string, args []string) error {
+	usage := "crate " + verb + " [-id <id>] [-at <RFC3339>]"
 	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
-	at := flags.String("at", "", "")
+	only, at := flags.String("id", "", ""), flags.String("at", time.Now().Format(time.RFC3339), "")
 	if err := parseFlags(flags, usage, args); err != nil {
 		return err
 	}
-	now := time.Now()
-	if *at != "" {
-		var err error
-		if now, err = time.Parse(time.RFC3339, *at); err != nil {
-			return usagef("%s: %v", usage, err)
-		}
+	now, err := time.Parse(time.RFC3339, *at)
+	if err != nil || flags.NArg() > 0 {
+		return usagef("%s", usage)
 	}
-	ctx := context.Background()
-	things, err := system.Inventory(ctx)
+	things, err := system.Inventory(context.Background())
 	if err != nil {
 		return err
 	}
-	var ids []change.ID
-	others := map[string]int{}
+	seen, others := map[change.ID]bool{}, 0
 	for _, t := range things {
 		if id := t.ID(); id == "" {
-			others[t.Kind]++
-		} else if !slices.Contains(ids, id) {
-			ids = append(ids, id)
+			others++
+		} else if !seen[id] && (*only == "" || *only == string(id)) {
+			seen[id] = true
+			err = errors.Join(err, tend(context.Background(), id, things, now, verb == "round"))
 		}
 	}
-	slices.Sort(ids)
-	var failed error
-	for _, id := range ids {
-		f := facts(id, things)
-		actions := change.Decide(f, now)
-		say(os.Stdout, f, system.Of(things, id), actions)
-		if act && len(actions) > 0 {
-			if err := carryOut(ctx, id, now); err != nil {
-				failed = errors.Join(failed, fmt.Errorf("%s: %w", id, err))
-			}
-		}
-	}
-	fmt.Printf("%d changes. With no id, so never touched: %d pods, %d containers, %d volumes, %d networks\n",
-		len(ids), others["pod"], others["container"], others["volume"], others["network"])
-	return failed
+	fmt.Printf("%d changes, and %d things with no id, which crate never touches\n", len(seen), others)
+	return err
 }
 
-// facts is what is known of the change, of the things podman keeps.
-func facts(id change.ID, things []system.Thing) change.Facts {
-	f := change.Facts{ID: id, Used: change.Used(id), Absent: change.Absent(id)}
-	var repos, folders []string
-	running, started := false, time.Time{}
-	for _, t := range system.Of(things, id) {
-		if !slices.Contains(repos, t.Repo()) {
-			repos = append(repos, t.Repo())
+// tend says what one change is and what the timer does with it. With act it reads it again, alone in it, and does that: a
+// change in use is left for the next round.
+func tend(ctx context.Context, id change.ID, things []system.Thing, now time.Time, act bool) (err error) {
+	var held *change.Held
+	if act {
+		soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		if held, err = change.Hold(soon, id, true); err != nil {
+			fmt.Printf("%s: left for the next round: %v\n", id, err)
+			return nil
 		}
-		if !slices.Contains(folders, t.Folder()) {
-			folders = append(folders, t.Folder())
-		}
-		if t.Running {
-			running = true
-			if t.Started.After(started) {
-				started = t.Started
-			}
-		}
-	}
-	f.Running = change.Known(running)
-	if used, ok := f.Used.Get(); (ok && started.After(used)) || (f.Used.IsGone() && !started.IsZero()) {
-		f.Used = change.Known(started)
-	}
-	f.Folder = change.Find(id, folders, repos)
-	f.Edited = change.Edited(f.Folder)
-	return f
-}
-
-func say(out io.Writer, f change.Facts, things []system.Thing, actions []change.Action) {
-	state := "stopped"
-	if running, _ := f.Running.Get(); running {
-		state = "running"
-	}
-	switch {
-	case f.Folder.IsGone():
-		state += ", no folder"
-	default:
-		if _, ok := f.Folder.Get(); !ok {
-			state += ", cannot tell"
-		}
-	}
-	var names, does []string
-	for _, t := range things {
-		if t.Kind == "network" {
-			names = append(names, t.Name)
-		}
-	}
-	for _, a := range actions {
-		does = append(does, fmt.Sprintf("%s (%s)", a.Do, a.Why))
-	}
-	if len(does) == 0 {
-		does = []string{"nothing"}
-	}
-	fmt.Fprintf(out, "%s %s: %s; folder %v; last use %v, edit %v; %d things; does %s\n", f.ID, strings.Join(names, ","), state,
-		f.Folder, f.Used, f.Edited, len(things), strings.Join(does, ", "))
-}
-
-// carryOut decides again with the change's lock held, on facts read under it, and does that. A change in use is left for
-// the next round.
-func carryOut(ctx context.Context, id change.ID, now time.Time) error {
-	soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	held, err := change.Hold(soon, id)
-	if err != nil {
-		fmt.Printf("%s: left for the next round: %v\n", id, err)
-		return nil
-	}
-	defer held.Release()
-	things, err := system.Inventory(ctx)
-	if err != nil {
-		return err
-	}
-	for _, a := range change.Decide(facts(id, things), now) {
-		if a.Do == change.Stop || a.Do == change.Remove {
-			if err := held.Alone(soon); err != nil {
-				fmt.Printf("%s: left for the next round: %v\n", id, err)
-				return nil
-			}
-		}
-		switch a.Do {
-		case change.NoteAbsent:
-			err = held.NoteAbsent(now)
-		case change.ClearAbsent:
-			err = held.NoteAbsent(time.Time{})
-		case change.Stop:
-			err = system.Stop(ctx, held, things)
-		case change.Remove:
-			err = end(ctx, held, a.Proof, nil)
-		}
-		if err != nil {
+		defer held.Release()
+		if things, err = system.Inventory(ctx); err != nil {
 			return err
 		}
-		fmt.Printf("%s: did %s\n", id, a.Do)
+		if len(system.Of(things, id)) == 0 {
+			return held.Forget() // it ended since
+		}
 	}
-	return nil
-}
-
-// end removes what the ended change owns, and names each thing it removed.
-func end(ctx context.Context, held *change.Held, proof change.Ended, before system.Names) error {
-	removed, err := system.Remove(ctx, held, proof, before, router.New(machine.Default()))
-	for _, t := range removed {
-		fmt.Fprintf(os.Stderr, "crate: removed the %s %s\n", t.Kind, t.Name)
+	f := system.Read(things, id)
+	a := change.Decide(f, now)
+	fmt.Printf("%s: folder %q, running %v, last use or edit %s: %s. %s\n", id, f.Folder, f.Running, f.Last.Format(time.RFC3339), a.Do, a.Why)
+	for _, t := range system.Of(things, id) {
+		fmt.Printf("  %s %s\n", t.Kind, t.Name)
+	}
+	if !act {
+		return nil
+	}
+	err = held.SetNote("absent", a.Absent.Format(time.RFC3339))
+	if err == nil && a.Do == change.Stop {
+		err = system.Stop(ctx, held, things)
+	} else if err == nil && a.Do == change.Remove {
+		err = system.Remove(ctx, held, a.Proof, nil, router.New(machine.Default()))
 	}
 	return err
 }
