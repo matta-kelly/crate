@@ -13,6 +13,7 @@ import (
 
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
+	"github.com/matta-kelly/crate/internal/state"
 )
 
 // Hold takes a slot of the kind for the system. A slot belongs to the system: a second Hold of the same kind
@@ -294,14 +295,8 @@ func lockFolder(path string, wait time.Duration) (func(), error) {
 
 // StateHome is $XDG_STATE_HOME, or ~/.local/state when it is unset: the folder crate keeps its machine state in, under crate/.
 func StateHome() string {
-	if state := os.Getenv("XDG_STATE_HOME"); state != "" {
-		return state
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "."
-	}
-	return filepath.Join(home, ".local", "state")
+	home, _ := state.Home()
+	return home
 }
 
 type heldSlot struct{ path string }
