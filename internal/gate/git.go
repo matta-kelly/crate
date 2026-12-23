@@ -34,6 +34,7 @@ import (
 	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
+	"github.com/matta-kelly/crate/internal/state"
 )
 
 // Repo is one bare repo on the server.
@@ -182,12 +183,12 @@ func (r *Repo) FixLogs() error {
 }
 
 // lock takes the lock file name, waiting for it. The lock is freed when the process ends, or by the func it gives.
-func (r *Repo) lock(name string) (func(), error) { return r.flock(name, syscall.LOCK_EX) }
+func (r *Repo) lock(name string) (func(), error) { return state.Lock(r.state(name), true) }
 
 // tryLock takes the lock file name when it is free, and says whether it took it. A lock it cannot open or take for
 // any reason but another holder is an error, never "held".
 func (r *Repo) tryLock(name string) (func(), bool, error) {
-	unlock, err := r.flock(name, syscall.LOCK_EX|syscall.LOCK_NB)
+	unlock, err := state.Lock(r.state(name), false)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		return nil, false, nil
 	}
@@ -195,21 +196,6 @@ func (r *Repo) tryLock(name string) (func(), bool, error) {
 		return nil, false, fmt.Errorf("the lock %s: %w", r.state(name), err)
 	}
 	return unlock, true, nil
-}
-
-func (r *Repo) flock(name string, how int) (func(), error) {
-	if err := os.MkdirAll(r.state(), 0o755); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(r.state(name), os.O_CREATE|os.O_RDWR, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(f.Fd()), how); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return func() { f.Close() }, nil
 }
 
 // Zero says sha is git's all-zeros id: no commit, a new ref or a deletion.

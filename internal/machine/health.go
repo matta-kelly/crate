@@ -8,11 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
+	"github.com/matta-kelly/crate/internal/state"
 )
 
 // The machine's health: crate's own failures in a row (errors, never a change's fail), and the pause they make. After
@@ -66,18 +66,11 @@ func Passed() error {
 
 // changeHealth changes the health under its lock and writes it whole, by a rename.
 func changeHealth(change func(*Health)) (Health, error) {
-	dir := filepath.Dir(healthPath())
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return Health{}, err
-	}
-	lock, err := os.OpenFile(filepath.Join(dir, "health.lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	unlock, err := state.Lock(filepath.Join(filepath.Dir(healthPath()), "health.lock"), true)
 	if err != nil {
 		return Health{}, err
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return Health{}, err
-	}
+	defer unlock()
 	h, err := ReadHealth()
 	if err != nil {
 		return h, err
@@ -87,11 +80,7 @@ func changeHealth(change func(*Health)) (Health, error) {
 	if err != nil {
 		return h, err
 	}
-	tmp := healthPath() + ".new"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o644); err != nil {
-		return h, err
-	}
-	return h, os.Rename(tmp, healthPath())
+	return h, state.Write(healthPath(), append(data, '\n'))
 }
 
 // Probe asks podman what a check needs of it, each within limit.Podman: its info, its image store (a name looked up,

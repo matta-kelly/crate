@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+
+	"github.com/matta-kelly/crate/internal/state"
 )
 
 // WriteSchema puts the embedded contract in a file on this machine, for a member to mount read-only, and gives its
@@ -11,13 +13,9 @@ import (
 // and renamed onto its path, only when its bytes differ, so a member that mounts it never reads half of it, and one
 // that holds the old file keeps it.
 func WriteSchema() (string, error) {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		base = filepath.Join(home, ".local", "state")
+	base, err := state.Home()
+	if err != nil {
+		return "", err
 	}
 	path := filepath.Join(base, "crate", "change-event.schema.json")
 	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, Schema) {
