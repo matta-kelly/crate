@@ -167,6 +167,7 @@ func (s *System) runArgs(spec member.Spec) []string {
 	if spec.Once {
 		args = []string{"run", "--rm", "--name", spec.Name}
 	}
+	args = append(args, labelFlags(spec.Labels)...)
 	if spec.Network != "" {
 		args = append(args, "--network", spec.Network)
 	}
