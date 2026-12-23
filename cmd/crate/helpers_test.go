@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	crate "github.com/matta-kelly/crate/cmd/crate"
 	"github.com/matta-kelly/crate/internal/record"
 )
 
@@ -37,6 +38,10 @@ const (
 var crateBin string
 
 func TestMain(m *testing.M) {
+	// this program is also the crate of the one path's tests (onepath_test.go)
+	if os.Getenv("CRATE_ONE_PATH") != "" {
+		os.Exit(crate.OnePath(os.Args[1:]))
+	}
 	// A test run never writes the real journal: every crate this package starts inherits it.
 	os.Setenv(record.JournalEnv, "off")
 	dir, err := os.MkdirTemp("", "crate-bin-")
