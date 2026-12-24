@@ -106,7 +106,7 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 	// the stored, the tag and the clean-up all ask the store: one budget of waiting for a busy store, whatever their number
 	p.ctx = process.EnsureBudget(ctx, limit.Busy())
 	tag := p.image + ":" + hash
-	present, err := p.stored(tag)
+	present, err := InStore(p.ctx, tag)
 	if err != nil {
 		return tag, "", err
 	}
@@ -145,7 +145,7 @@ func (p *plan) dropOlder(hash string) {
 		}
 		ref := p.image + ":" + other
 		_, _ = lookup(once, call{name: "podman image rm", dir: p.root, prog: "podman", args: []string{"image", "rm", ref}}, io.Discard)
-		if held, err := p.storedIn(once, ref); err == nil && !held {
+		if held, err := InStore(once, ref); err == nil && !held {
 			_ = forget(ref)
 		}
 	}
@@ -186,17 +186,6 @@ func digestOf(ref, authfile string, deniedIsMissing bool) (digest string, found 
 		msg = err.Error()
 	}
 	return "", false, fmt.Errorf("the registry, for %s: %s", ref, msg)
-}
-
-// stored says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no".
-func (p *plan) stored(tag string) (bool, error) { return p.storedIn(p.ctx, tag) }
-
-func (p *plan) storedIn(ctx context.Context, tag string) (bool, error) {
-	_, err := lookup(ctx, call{name: "podman image exists", dir: p.root, prog: "podman", args: []string{"image", "exists", tag}}, io.Discard)
-	if process.ExitCode(err) == 1 {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 // buildTo builds to <tag>-candidate and smokes that, both in placement, then moves it to <tag>. The move is the last step, so
