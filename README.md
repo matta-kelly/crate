@@ -75,7 +75,7 @@ In a checkout:
 - `status` changes nothing. A `-` is nothing to say
   - `STATE`: `running`, `stopped`, or `in use` by a crate command, which it names below the table
   - `LEVEL`: whether the workspace is what its folder asks for now. If not, the next `up` or `run` makes it so
-  - `LAST USED`: the last crate command in it, or the last edit that git sees
+  - `LAST USED`: the last crate command in it, or the last edit of a file that git does not ignore
   - `NEXT`: what the clean-up does, and when, if nobody uses it until then
   - `sent from <folder>`: the commit that folder sent to the queue last, until a `land` said itself that it landed. In the
     queue and its place, checked now, landed, or refused and why, on one line with the log that holds all of it. On another

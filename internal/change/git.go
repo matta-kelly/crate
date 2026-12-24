@@ -47,9 +47,10 @@ func There(folder string) (bool, error) {
 	return err == nil && real == folder, err
 }
 
-// edited is the last edit of a file that git tracks, zero when git does not say. What an app writes beside them is no edit.
+// edited is the last edit of a file that git tracks or does not ignore, zero when git does not say. An app writes in what is
+// ignored, and that is no edit.
 func edited(folder string) (last time.Time) {
-	files, _ := Git(folder, "ls-files", "-z")
+	files, _ := Git(folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	for _, file := range strings.FieldsFunc(files, func(r rune) bool { return r == 0 }) {
 		if info, err := os.Lstat(filepath.Join(folder, file)); err == nil && info.ModTime().After(last) {
 			last = info.ModTime()

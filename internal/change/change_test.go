@@ -318,3 +318,26 @@ func TestALockIsOfOneFileForGood(t *testing.T) {
 		t.Error("two are alone at once")
 	}
 }
+
+// A new file that git does not ignore is an edit, as one that git tracks. What a rule ignores, an app may write by itself.
+func TestANewFileIsAnEdit(t *testing.T) {
+	r := newRepo(t)
+	held, err := change.Hold(context.Background(), r.at("w"), "name", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held.Release()
+	last := func(do string) time.Time {
+		t.Helper()
+		r.sh("w", do+"; find . ../state -not -newermt 2020-01-01 -o -exec touch -h -d '2 days ago' {} +; "+do)
+		return change.Read(r.at("w"), "name", true).Last
+	}
+	if quiet := last("mkdir -p build; echo x >build/out"); time.Since(quiet) < 47*time.Hour {
+		t.Errorf("what a rule ignores counts as an edit, %v", quiet)
+	}
+	for _, edit := range []string{"echo x >code", "mkdir -p more; echo x >more/new"} {
+		if edited := last(edit); time.Since(edited) > time.Hour {
+			t.Errorf("%q does not count as an edit, %v", edit, edited)
+		}
+	}
+}
