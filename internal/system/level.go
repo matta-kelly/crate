@@ -125,9 +125,11 @@ func (s *System) level(ctx context.Context, now asked) (held *change.Held, err e
 
 // Same says whether the workspace is what its folder asks for now, by the things podman keeps, and changes nothing.
 func (s *System) Same(ctx context.Context, things []Thing) (same bool, err error) {
-	if s.image, err = devimage.Tag(devimage.Options{Root: s.spec.Checkout}); err != nil {
+	image, hash, err := devimage.Of(devimage.Options{Root: s.spec.Checkout})
+	if err != nil {
 		return false, err
 	}
+	s.image = image + ":" + hash // as Image puts it on the machine
 	same, _, err = s.isLevel(ctx, things)
 	return same, err
 }

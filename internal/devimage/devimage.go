@@ -18,8 +18,8 @@ import (
 
 // Options says which repo and where the output of a build goes.
 type Options struct {
-	Root   string    // the checkout, or for Hash and Ref with a Rev any folder of a git repo that holds the commit
-	Rev    string    // the commit Hash and Ref read, or "" for HEAD
+	Root   string    // the checkout, or for Of and Ref with a Rev any folder of a git repo that holds the commit
+	Rev    string    // the commit that Of and Ref read, or "" for HEAD
 	Stderr io.Writer // a build's, a pull's and a smoke's output
 }
 
@@ -43,13 +43,20 @@ func RepoName(root string) (string, error) {
 	return strings.TrimSuffix(filepath.Base(common), ".git"), nil
 }
 
-// Hash is the hash of the inputs at the commit: 16 lowercase hex.
-func Hash(o Options) (string, error) {
+// Of is the dev image's name and the hash of its inputs at the commit, 16 lowercase hex: its tag. It only reads git.
+func Of(o Options) (image, hash string, err error) {
 	p, err := open(o)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return p.hash()
+	hash, err = p.hash()
+	return p.image, hash, err
+}
+
+// Hash is Of's hash alone.
+func Hash(o Options) (string, error) {
+	_, hash, err := Of(o)
+	return hash, err
 }
 
 // Ref is <name>@<digest> of <name>:<hash> if the registry has it, else of <name>:main.
@@ -74,15 +81,6 @@ func Ref(o Options) (string, error) {
 	return "", fmt.Errorf("neither %s:%s nor %s:main exists", p.image, hash, p.image)
 }
 
-// Tag is <image>:<hash>, which Local puts in this machine's store. It only reads git.
-func Tag(o Options) (string, error) {
-	p, hash, err := openAtHash(o)
-	if err != nil {
-		return "", err
-	}
-	return p.image + ":" + hash, nil
-}
-
 // Source is how Local got the image: the machine's copy, a pull, or a build.
 type Source string
 
@@ -96,7 +94,11 @@ const (
 // else a pull, else a build and a smoke with no push. The pull, the build and the smoke run in placement, and the end of
 // ctx stops each of them.
 func Local(ctx context.Context, o Options, placement machine.Placement) (string, Source, error) {
-	p, hash, err := openAtHash(o)
+	p, err := open(o)
+	if err != nil {
+		return "", "", err
+	}
+	hash, err := p.hash()
 	if err != nil {
 		return "", "", err
 	}
@@ -146,15 +148,6 @@ func (p *plan) dropOlder(hash string) {
 			_ = forget(ref)
 		}
 	}
-}
-
-func openAtHash(o Options) (*plan, string, error) {
-	p, err := open(o)
-	if err != nil {
-		return nil, "", err
-	}
-	hash, err := p.hash()
-	return p, hash, err
 }
 
 // digest is the manifest digest of <image>:<tag>, read with the registry's own login.

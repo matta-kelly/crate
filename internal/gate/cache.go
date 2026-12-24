@@ -104,7 +104,7 @@ func (r *Repo) cacheOnce(image string, push []string, point string, out io.Write
 		if err := ship.Login(authfile); err != nil {
 			return fail(step, err)
 		}
-		if err := devimage.Push(image, hash, authfile, out); err != nil {
+		if err := devimage.Push(image+":"+hash, image+":"+hash, authfile, out); err != nil {
 			return fail(step, fmt.Errorf("the dev image %s:%s: %w", image, hash, err))
 		}
 		if err := r.appendState("cache", "pushed", hash); err != nil {
@@ -118,7 +118,7 @@ func (r *Repo) cacheOnce(image string, push []string, point string, out io.Write
 		if err := ship.Login(authfile); err != nil {
 			return fail(step, err)
 		}
-		if err := devimage.Point(image, point, authfile, out); err != nil {
+		if err := devimage.Push(image+":"+point, image+":main", authfile, out); err != nil {
 			return fail(step, fmt.Errorf("%s:main: %w", image, err))
 		}
 		if err := os.WriteFile(r.state("cache", "main"), []byte(point+"\n"), 0o644); err != nil {

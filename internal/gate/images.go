@@ -169,11 +169,11 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 	if err := devimage.Stamp(context.Background(), kept, stamped, ship.ImageFlags(ship.Annotations(source, main, when), tag), out); err != nil {
 		return fail(step, err)
 	}
-	if err := devimage.Copy(stamped, ref, authfile, out); err != nil {
+	if err := devimage.Push(stamped, ref, authfile, out); err != nil {
 		return fail(step, err)
 	}
 	if img.Point != "" {
-		if err := devimage.Copy(stamped, img.Publish+":"+img.Point, authfile, out); err != nil {
+		if err := devimage.Push(stamped, img.Publish+":"+img.Point, authfile, out); err != nil {
 			return fail(step, err)
 		}
 	}

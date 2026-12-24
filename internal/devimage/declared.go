@@ -115,8 +115,7 @@ func ExportAt(ctx context.Context, root, rev, containerfile, version, dest strin
 	err = buildTree(ctx, root, rev, []string{"-f", containerfile, "--build-arg", "VERSION=" + version,
 		"--output", "type=local,dest=" + dest, "--iidfile", iid.Name()}, "", out)
 	if id, _ := os.ReadFile(iid.Name()); len(id) > 0 {
-		_, _ = lookup(context.Background(), call{name: "podman image rm", prog: "podman",
-			args: []string{"image", "rm", "-f", strings.TrimSpace(string(id))}}, io.Discard)
+		RemoveImage(strings.TrimSpace(string(id)))
 	}
 	return err
 }
@@ -159,11 +158,6 @@ func InStore(ctx context.Context, tag string) (bool, error) {
 		}
 	}
 	return err == nil, err
-}
-
-// Copy sends this machine's local image to the registry as dest, logged in by authfile.
-func Copy(local, dest, authfile string, stderr io.Writer) error {
-	return push(local, dest, authfile, stderr)
 }
 
 // hashOf is the 16 hex of the sha256 of s.

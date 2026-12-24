@@ -141,13 +141,13 @@ func TestHeldFailsWithPodmansMessage(t *testing.T) {
 	}
 }
 
-// Push sends the image by its hash, and Point sends it again as :main, each with the login it is given and with podman
+// Push sends the image by its hash, and again as :main, each with the login it is given and with podman
 // alone: no skopeo on the machine that writes.
-func TestPushAndPointSendTheImageWithPodmanAlone(t *testing.T) {
+func TestPushSendsTheImageWithPodmanAlone(t *testing.T) {
 	_, calls := given(t)
 	image, hash, auth := "ghcr.io/matta-kelly/que-pasa-dev", "0123456789abcdef", "/run/push-auth.json"
-	must(t, devimage.Push(image, hash, auth, &bytes.Buffer{}))
-	must(t, devimage.Point(image, hash, auth, &bytes.Buffer{}))
+	must(t, devimage.Push(image+":"+hash, image+":"+hash, auth, &bytes.Buffer{}))
+	must(t, devimage.Push(image+":"+hash, image+":main", auth, &bytes.Buffer{}))
 	want := "podman push --quiet --authfile " + auth + " " + image + ":" + hash + " " + image + ":" + hash + "\n" +
 		"podman push --quiet --authfile " + auth + " " + image + ":" + hash + " " + image + ":main\n"
 	if got := read(t, calls); got != want {
@@ -158,8 +158,8 @@ func TestPushAndPointSendTheImageWithPodmanAlone(t *testing.T) {
 // A registry on this machine is spoken to over plain HTTP; any other over TLS.
 func TestALocalRegistryIsPlainHTTP(t *testing.T) {
 	_, calls := given(t)
-	must(t, devimage.Push("localhost:5000/o/x-dev", "0123456789abcdef", "", &bytes.Buffer{}))
-	must(t, devimage.Push("ghcr.io/o/x-dev", "0123456789abcdef", "", &bytes.Buffer{}))
+	must(t, devimage.Push("x", "localhost:5000/o/x-dev:0123456789abcdef", "", &bytes.Buffer{}))
+	must(t, devimage.Push("x", "ghcr.io/o/x-dev:0123456789abcdef", "", &bytes.Buffer{}))
 	for _, l := range strings.Split(read(t, calls), "\n") {
 		plain := strings.Contains(l, "--tls-verify=false")
 		if strings.Contains(l, "localhost:5000") != plain {

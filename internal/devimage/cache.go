@@ -11,19 +11,10 @@ import (
 )
 
 // The cache: a dev image is addressed by the hash of its inputs, so the registry's copy is the same image on every
-// machine. The server's merge queue is its one writer: each image a check makes there is pushed at once by its hash
-// (Push), and each green main's is pushed again as <image>:main (Point), the image Ref falls back to. Every other
+// machine. The server's merge queue is its one writer: each image a check makes there is pushed at once by its hash,
+// and each green main's is pushed again as <image>:main, the image Ref falls back to. Every other
 // machine only reads: Local pulls by hash, and builds only an image no check has made yet. The writes need podman
 // alone.
-
-// Of is the dev image's name and the hash of its inputs at o.Rev. o.Root may be a bare repo.
-func Of(o Options) (image, hash string, err error) {
-	p, hash, err := openAtHash(o)
-	if err != nil {
-		return "", "", err
-	}
-	return p.image, hash, nil
-}
 
 // Held is the hash of each of image's tags that this machine's store holds and Local put there (the ledger). It asks
 // the store about each one by name (podman image exists) and never lists it: a listing waits for any write to the
@@ -48,18 +39,9 @@ func Held(ctx context.Context, image string) ([]string, error) {
 	return hashes, nil
 }
 
-// Push sends this machine's <image>:<hash> to the registry, logged in by authfile. It builds nothing: the image is the
-// one a check made here. A push of what the registry holds sends only its manifest again, so no ask comes first.
-func Push(image, hash, authfile string, stderr io.Writer) error {
-	return push(image+":"+hash, image+":"+hash, authfile, stderr)
-}
-
-// Point sends this machine's <image>:<hash> to the registry as <image>:main, logged in by authfile.
-func Point(image, hash, authfile string, stderr io.Writer) error {
-	return push(image+":"+hash, image+":main", authfile, stderr)
-}
-
-func push(local, dest, authfile string, stderr io.Writer) error {
+// Push sends the image local of this machine to the registry as dest, logged in by authfile. It builds nothing, and a push of
+// what the registry holds sends only its manifest again, so no ask comes first.
+func Push(local, dest, authfile string, stderr io.Writer) error {
 	args := append([]string{"push", "--quiet"}, registryFlags(dest, authfile)...)
 	return run(context.Background(), call{name: "podman push", limit: limit.Push(), prog: "podman", args: append(args, local, dest)}, stderr, stderr)
 }

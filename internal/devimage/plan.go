@@ -101,21 +101,11 @@ func (p *plan) imageName(decl declaration.Declaration) (string, error) {
 	return registry + decl.Name + "-dev", nil
 }
 
-// hash is git's tree entries of the inputs, which hold each file's blob hash and path, so one commit gives
-// one hash on every machine. `git ls-tree` prints nothing for a missing path, so each is checked first.
+// hash is the hash of the [dev] inputs.
 func (p *plan) hash() (string, error) {
-	for _, in := range p.inputs {
-		entry, err := git(p.root, "ls-tree", p.rev, "--", in)
-		if err != nil {
-			return "", err
-		}
-		if entry == "" {
-			return "", fault.Change(fmt.Errorf("[dev] inputs: no %s at %s", in, p.rev))
-		}
+	hash, err := InputsHash(p.root, p.rev, p.inputs)
+	if fault.IsChange(err) {
+		err = fmt.Errorf("[dev] %w", err)
 	}
-	entries, err := git(p.root, append([]string{"ls-tree", "-r", p.rev, "--"}, p.inputs...)...)
-	if err != nil {
-		return "", err
-	}
-	return hashOf(entries), nil
+	return hash, err
 }
