@@ -193,11 +193,11 @@ func (s *System) toolsPart(src source, undoes string, overlay bool) part {
 	for i := range tools.Volumes {
 		tools.Volumes[i].Overlay = overlay
 	}
-	key := specKey(append(s.runArgs(tools), src.mounted))
+	key := specKey(append(runArgs(tools), src.mounted))
 	tools.Labels = s.labels(key)
 	return part{kind: containerKind, name: tools.Name, key: key, undoes: undoes, make: func(ctx context.Context) error {
 		tools.Placement = s.placed
-		_, err := s.call(ctx, s.runArgs(tools)...)
+		_, err := s.call(ctx, runArgs(tools)...)
 		return err
 	}}
 }

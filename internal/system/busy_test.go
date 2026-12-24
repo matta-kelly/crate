@@ -56,57 +56,6 @@ func TestAStoreBusyPastTheCallersTimeIsNotKnownYet(t *testing.T) {
 	}
 }
 
-// engineRemote keeps only an answer: a store that is busy for good is not remembered as "not remote", and the ask is made
-// outside the lock, within the caller's context, so two callers wait side by side and neither holds the other.
-func TestTheEngineIsNeverRememberedAsNotRemoteOnAnAskThatGotNoAnswer(t *testing.T) {
-	remoteMu.Lock()
-	remoteKnown, remoteIs = false, false
-	remoteMu.Unlock()
-	t.Setenv("CONTAINER_HOST", "")
-	_, _ = busyStore(t)
-	t.Setenv("CRATE_LIMIT_SCALE", "900") // an ask is 1 s
-	start := time.Now()
-	done := make(chan bool, 2)
-	for i := 0; i < 2; i++ {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			defer cancel()
-			_, known := engineRemote(ctx)
-			done <- known
-		}()
-	}
-	for i := 0; i < 2; i++ {
-		if known := <-done; known {
-			t.Errorf("expected no answer from a store that is busy")
-		}
-	}
-	if took := time.Since(start); took > 3*time.Second {
-		t.Errorf("expected the two asks to wait side by side within their own context, took %v", took)
-	}
-	remoteMu.Lock()
-	known := remoteKnown
-	remoteMu.Unlock()
-	if known {
-		t.Errorf("expected no answer kept from an ask that got none")
-	}
-}
-
-// The run arguments read the answer an up resolved, and never ask: a system that has one does not call podman for it.
-func TestRunArgsReadTheEngineAnswerAnUpKept(t *testing.T) {
-	t.Setenv("CONTAINER_HOST", "")
-	_, calls := busyStore(t)
-	if err := os.Remove(filepath.Join(filepath.Dir(calls), "lock")); err != nil {
-		t.Fatal(err)
-	}
-	s := &System{engineKnown: true, engineIs: true}
-	if !s.isRemote() {
-		t.Errorf("expected the kept answer")
-	}
-	if data, _ := os.ReadFile(calls); len(data) != 0 {
-		t.Errorf("expected no ask of podman, got\n%s", data)
-	}
-}
-
 // One budget of waiting is a run's: the budget a system keeps from its image and its up is the budget of its down.
 func TestADownWaitsWithinTheBudgetOfTheRunThatMadeTheSystem(t *testing.T) {
 	s := &System{}

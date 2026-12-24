@@ -8,65 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
 )
-
-var (
-	remoteMu    sync.Mutex
-	remoteKnown bool
-	remoteIs    bool
-)
-
-// engineRemote says podman is a client of a remote engine (podman-remote, or CONTAINER_HOST), and whether it knows. The
-// engine answers once, and crate keeps the answer; an ask that got none (a busy store that is not known yet within the
-// caller's budget, or a podman that fails) is not kept and is not known: the next call asks again. The ask is made
-// outside the lock, so no caller waits for another's ask.
-func engineRemote(ctx context.Context) (remote, known bool) {
-	if os.Getenv("CONTAINER_HOST") != "" {
-		return true, true
-	}
-	remoteMu.Lock()
-	remote, known = remoteIs, remoteKnown
-	remoteMu.Unlock()
-	if known {
-		return remote, true
-	}
-	out, err := lookup(ctx, "info", "--format", "{{.Host.ServiceIsRemote}}")
-	if err != nil {
-		return false, false
-	}
-	remoteMu.Lock()
-	remoteKnown, remoteIs = true, out == "true"
-	remoteMu.Unlock()
-	return out == "true", true
-}
-
-// resolveEngine asks whether the engine is remote, within ctx and its budget, and keeps the answer in the system, so
-// the run arguments of an up (runArgs, which has no context) read it and never ask.
-func (s *System) resolveEngine(ctx context.Context) {
-	if s.remote != nil || s.engineKnown {
-		return
-	}
-	s.engineIs, s.engineKnown = engineRemote(ctx)
-}
-
-// isRemote is the answer resolveEngine kept; a system that has none asks once, and an ask that got no answer says "not
-// remote" for this call alone.
-func (s *System) isRemote() bool {
-	if s.remote != nil {
-		return s.remote()
-	}
-	if s.engineKnown {
-		return s.engineIs
-	}
-	remote, _ := engineRemote(process.Once(context.Background()))
-	return remote
-}
 
 // place is the system's slice on its machine, kept for the podman calls that write the store (call).
 func (s *System) place() (machine.Placement, error) {
@@ -150,7 +97,7 @@ func (s *System) running(ctx context.Context, name string) (bool, error) {
 }
 
 // runArgs is one podman run of a member.
-func (s *System) runArgs(spec member.Spec) []string {
+func runArgs(spec member.Spec) []string {
 	args := []string{"run", "-d", "--name", spec.Name}
 	if spec.Once {
 		args = []string{"run", "--rm", "--name", spec.Name}
@@ -182,10 +129,6 @@ func (s *System) runArgs(spec member.Spec) []string {
 	}
 	if spec.Placement != "" {
 		args = append(args, "--cgroup-parent", string(spec.Placement))
-	} else if !s.isRemote() {
-		// --cgroup-manager is the local engine's own flag: podman-remote refuses it, and the engine it reaches
-		// keeps its own manager.
-		args = append(args, "--cgroup-manager=cgroupfs")
 	}
 	for _, mount := range spec.Mounts {
 		volume := mount.Source + ":" + mount.Target

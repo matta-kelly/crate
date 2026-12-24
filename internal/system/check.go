@@ -105,7 +105,6 @@ func (s *System) Hold(ctx context.Context) error {
 // Up makes a check anew: nothing of a run before it is there but its bases.
 func (s *System) Up(ctx context.Context) error {
 	ctx = s.keepBudget(ctx)
-	s.resolveEngine(ctx)
 	if err := s.held.SetNote(wholeNote, ""); err != nil { // so it begins with a removal, when there is something to remove
 		return err
 	}
@@ -203,7 +202,7 @@ func (s *System) prime(ctx context.Context, decl declaration.Declaration, folder
 	for i := range spec.Mounts {
 		spec.Mounts[i].ReadOnly = true
 	}
-	_, err = s.call(ctx, s.runArgs(spec)...)
+	_, err = s.call(ctx, runArgs(spec)...)
 	if ctx.Err() != nil {
 		return fmt.Errorf("up: ran past its limit at setup: %w", ctx.Err())
 	}

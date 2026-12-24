@@ -14,7 +14,6 @@ import (
 )
 
 func TestRunArgsCarryTheMembersLimits(t *testing.T) {
-	s := &System{remote: func() bool { return false }}
 	full := member.Spec{
 		Name:      "stateball-stateball-app",
 		Image:     "stateball:1",
@@ -64,7 +63,7 @@ func TestRunArgsCarryTheMembersLimits(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			args := s.runArgs(row.spec)
+			args := runArgs(row.spec)
 			for _, want := range row.want {
 				if !hasRunArgs(args, want...) {
 					t.Errorf("runArgs: expected %v, got %v", want, args)
@@ -76,20 +75,6 @@ func TestRunArgsCarryTheMembersLimits(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A member with no slice runs under cgroupfs on a local engine. podman-remote refuses that flag, so a remote
-// engine's run has none.
-func TestRunArgsSetTheCgroupManagerOnlyOnALocalEngine(t *testing.T) {
-	spec := member.Spec{Name: "a", Image: "i"}
-	local := (&System{remote: func() bool { return false }}).runArgs(spec)
-	if !slices.Contains(local, "--cgroup-manager=cgroupfs") {
-		t.Errorf("runArgs on a local engine: expected --cgroup-manager=cgroupfs, got %v", local)
-	}
-	remote := (&System{remote: func() bool { return true }}).runArgs(spec)
-	if hasPrefix(remote, "--cgroup-manager") {
-		t.Errorf("runArgs on a remote engine: expected no --cgroup-manager, got %v", remote)
 	}
 }
 
@@ -118,10 +103,9 @@ func hasPrefix(args []string, prefix string) bool {
 // A volume is the member's own (:U) or an overlay (:O); a member that runs once is removed when it ends (--rm), and
 // is not detached.
 func TestRunArgsMountAnOverlayAndRunAOneOff(t *testing.T) {
-	s := &System{remote: func() bool { return false }}
 	spec := member.Spec{Name: "x-prime", Image: "dev:1", Once: true,
 		Volumes: []member.Volume{{Name: "own", Path: "/r/own"}, {Name: "base", Path: "/r/base", Overlay: true}}}
-	args := s.runArgs(spec)
+	args := runArgs(spec)
 	for _, want := range [][]string{{"run", "--rm", "--name", "x-prime"}, {"-v", "own:/r/own:U"}, {"-v", "base:/r/base:O"}} {
 		if !hasRunArgs(args, want...) {
 			t.Errorf("runArgs: expected %v, got %v", want, args)

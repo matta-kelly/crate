@@ -74,7 +74,6 @@ func stamp() string { return fmt.Sprint(time.Now().UnixNano()) }
 
 func (s *System) level(ctx context.Context, now asked) (held *change.Held, err error) {
 	ctx = s.keepBudget(ctx)
-	s.resolveEngine(ctx)
 	if s.kind != s.spec.Kind {
 		fmt.Fprintf(s.out(), "crate: %s is an attempt, with no way out and no route, until crate down\n", s.spec.Name)
 	}

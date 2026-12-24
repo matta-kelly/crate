@@ -71,10 +71,8 @@ type System struct {
 	release func()       // lets go of its place on the machine
 	clean   bool         // the check before this one took all it left with it
 
-	remote                func() bool     // whether podman is a client of a remote engine; engineRemote when nil
-	engineKnown, engineIs bool            // the answer of engineRemote, kept by resolveEngine
-	budget                *process.Budget // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its End
-	masked                []func()        // lets go of each Secret held as the run's (secrets.Hold)
+	budget *process.Budget // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its End
+	masked []func()        // lets go of each Secret held as the run's (secrets.Hold)
 }
 
 // New makes a system on m. It starts nothing.
