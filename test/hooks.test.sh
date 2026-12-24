@@ -174,7 +174,7 @@ echo d >d && git add d && git commit -qm d
 if grep -q "crate: landed" <<<"$(land)"; then ok "the next land is not held by the stopped check"
 else not_ok "the next land is not held by the stopped check"; fi
 
-# image "dev": the check runs in crate's own dev image of the change, put on this machine by crate dev-image local:
+# image "dev": the check runs in crate's own dev image of the change, which is on this machine:
 # here its copy, tagged by hand, so the test builds nothing
 setup
 printf 'crate = "5"\nname = "repo"\nimage = "dev"\n\n[dev]\nimage = "localhost/crate-test-dev"\ninputs = ["Containerfile"]\ncontainerfile = "Containerfile"\n' >crate.toml

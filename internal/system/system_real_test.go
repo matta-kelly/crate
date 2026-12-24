@@ -34,7 +34,7 @@ const (
 	// devImagePrefix names the [dev] image of each world: a name of this machine's own (localhost/), never a public
 	// registry's, and its own for each world. A world's dev image is then its own to tag, build and drop: crate drops a
 	// repo's other dev images when it makes a new one (dropOlder), so worlds that shared one name would drop each
-	// other's mid-test. A world that has no dev image tagged finds it missing and builds it, as `crate dev-image local`
+	// other's mid-test. A world that has no dev image tagged finds it missing and builds it, as a check
 	// does for an image no one has made.
 	devImagePrefix = "localhost/crate-test/"
 	busyboxImage   = "docker.io/library/busybox:latest"
@@ -229,7 +229,7 @@ func (w *world) git(args ...string) {
 	}
 }
 
-// tagDevImage puts the small alpine image in this machine's store under the tag `crate dev-image local` reads,
+// tagDevImage puts the small alpine image in this machine's store under the tag its dev image has,
 // so a test makes no build. The tag is the hash dev-image gives the [dev] inputs, worked out here so that the
 // fixture needs no declaration parser.
 func (w *world) tagDevImage(busybox bool) {

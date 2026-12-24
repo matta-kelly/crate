@@ -2,7 +2,7 @@
 # The tests of the dev image cache, on real git, the real engine and a real registry (a local one, over plain HTTP): a
 # bare repo with crate on it whose check runs in its own dev image, a second standing in for GitHub, and a client that
 # lands changes. Each dev image a check makes is pushed by its hash, whether its change lands or not, and each green
-# main points :main at its own; this suite reads the registry back as a laptop's pull does.
+# main points :main at its own; this suite reads the registry back.
 set -uo pipefail
 root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")} # the install to test: the built layout
 alpine=docker.io/library/alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
@@ -77,11 +77,15 @@ if jq -e 'select(.layer == "cache" and .step == "push" and .verdict == "pass")' 
   ok "the record holds the push and the move of :main"
 else not_ok "the record holds the push and the move of :main" "$(grep '"cache"' "$tmp/repo.git/crate/log.jsonl")"; fi
 
-# a laptop pulls by the hash, and builds nothing
+# a machine that has not got it pulls it by the hash, and builds nothing
 "$engine" image rm "$dev:$hash" >/dev/null 2>&1
-pulled=$(cd "$tmp/client" && "$root/bin/crate" dev-image local 2>&1)
-if grep -q "^$dev:$hash$" <<<"$pulled" && ! grep -q "is built" <<<"$pulled"; then ok "a checkout of the green main pulls its dev image by the hash"
-else not_ok "a checkout of the green main pulls its dev image by the hash" "$pulled"; fi
+echo more >NOTES && git add NOTES && git commit -qm "docs: more"
+out=$(land)
+settle
+main=$(main_of "$tmp/repo.git")
+if grep -q "crate: landed" <<<"$out" && ! grep -q "is built" <<<"$out" && "$engine" image exists "$dev:$hash"; then
+  ok "a check on a machine without the dev image pulls it by the hash"
+else not_ok "a check on a machine without the dev image pulls it by the hash" "$out"; fi
 
 # a change the check refuses still pushes the image it made, and :main stays the green main's
 before=$(digest_of main)

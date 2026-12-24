@@ -1,17 +1,9 @@
 package main_test
 
-// The fixture of the dev-image tests: a git repo that holds the template's three inputs, and stand-in
-// `skopeo`, `podman`, `systemd-run` and `systemctl` first on PATH. Each stand-in appends its arguments as
-// one line to $T/calls. The registry is $T/registry, one `<tag> <digest>` per line: `skopeo inspect` answers
-// a tag listed there, and `skopeo copy` and `podman push` add their target tag to it. This machine's store is
-// $T/local, one tag per line: `podman build -t`, `podman tag` and `podman pull` add a tag, `podman image
-// exists` reads it, and `podman image rm` removes one. `podman run` is the smoke: it reads the tree on stdin as a tar,
-// logs `smoke <image>: <command>` and exits $SMOKE_EXIT. Env a test sets to steer the stand-ins:
-//   FAIL=<podman subcommand>   that subcommand prints "podman <it> exploded" on stderr and exits 125
-//   HANG=<subcommand|smoke>    that call never answers (podman <sub>, skopeo <sub>, or the smoke)
-//   SKOPEO_ERR=<text>          skopeo inspect fails with this text, not "manifest unknown"
-//   EXISTS_EXIT=<n>            podman image exists exits n
-//   REMOTE_GUARD=1             podman fails any call that names a store path or a cgroup
+// The fixture of the tests that need no engine: a git repo that holds the template's three inputs, and stand-ins first on
+// PATH, each of which appends its arguments as one line to $T/calls. podman lists an empty store and does
+// nothing else; systemd-run and systemctl fail. The registry is $T/registry, one `<tag> <digest>` per line, which `skopeo inspect` answers from. $SKOPEO_ERR
+// is what it says of a tag that is not there, in place of "manifest unknown", and HANG="skopeo inspect" never answers.
 
 import (
 	"bytes"
@@ -70,79 +62,18 @@ var inputFiles = map[string]string{
 	"README.md":            "readme\n",
 }
 
-const podmanStub = `#!/usr/bin/env bash
-echo "podman $*" >>"$T/calls"
-if [ "${REMOTE_GUARD:-}" = 1 ]; then
-  case "$*" in
-  *containers/storage* | */var/lib/containers* | *graphroot* | *cgroup*) echo "podman: a store path or a cgroup was named: $*" >&2; exit 99 ;;
-  esac
-fi
-[ "${HANG:-}" != "$1" ] || exec sleep 60
-if [ "${FAIL:-}" = "$1" ]; then echo "podman $1 exploded" >&2; exit 125; fi
-case $1 in
-run)
-  tar -t >/dev/null || { echo "podman run: no tar on stdin" >&2; exit 98; }
-  image=; for a in "$@"; do [ "$a" = sh ] && [ -z "$image" ] && image=$prev; prev=$a; done
-  echo "smoke $image: ${!#}" >>"$T/calls"
-  echo "smoke chatter on stdout"
-  [ "${HANG:-}" != smoke ] || exec sleep 60
-  exit "${SMOKE_EXIT:-0}"
-  ;;
-push) echo "$2 sha256:$(echo "$2" | sha256sum | cut -c1-64)" >>"$T/registry" ;;
-build)
-  echo "STEP 1: building on stdout"
-  tag=
-  while [ $# -gt 0 ]; do [ "$1" = -t ] && tag=$2; shift; done
-  echo "$tag" >>"$T/local"
-  ;;
-tag)
-  grep -qxF -- "$2" "$T/local" || exit 1
-  echo "$3" >>"$T/local"
-  ;;
-pull)
-  echo "Trying to pull $2 on stdout"
-  awk -v r="$2" '$1 == r {f=1} END {exit !f}' "$T/registry" && echo "$2" >>"$T/local" || { echo "Error: pull of $2: manifest unknown" >&2; exit 1; }
-  ;;
-image)
-  case $2 in
-  exists)
-    [ -z "${EXISTS_EXIT:-}" ] || exit "$EXISTS_EXIT"
-    grep -qxF -- "$3" "$T/local"
-    ;;
-  rm)
-    [ "${IN_USE:-}" != "$3" ] || { echo "Error: image used by a container" >&2; exit 2; }
-    grep -vxF -- "$3" "$T/local" >"$T/local.new"
-    mv "$T/local.new" "$T/local"
-    ;;
-  esac
-  ;;
-images)
-  ref=; while [ $# -gt 0 ]; do case $1 in reference=*) ref=${1#reference=} ;; esac; shift; done
-  grep -- "^$ref:" "$T/local" || true
-  ;;
-esac
-`
-
 const skopeoStub = `#!/usr/bin/env bash
 echo "skopeo $*" >>"$T/calls"
 [ "${HANG:-}" != "skopeo $1" ] || exec sleep 60
-case $1 in
-inspect)
-  ref=${!#}; ref=${ref#docker://}
-  d=$(awk -v r="$ref" '$1 == r {print $2}' "$T/registry" | tail -1)
-  if [ -z "$d" ]; then
-    if [ -n "${SKOPEO_ERR:-}" ]; then echo "$SKOPEO_ERR" >&2; else echo "manifest unknown: $ref" >&2; fi
-    exit 1
-  fi
-  echo "$d"
-  ;;
-copy)
-  src=${*: -2:1}; dst=${!#}; src=${src#docker://}; dst=${dst#docker://}
-  d=$(awk -v r="$src" '$1 == r {print $2}' "$T/registry" | tail -1)
-  [ -n "$d" ] || exit 1
-  echo "$dst $d" >>"$T/registry"
-  ;;
-esac
+ref=${!#}; ref=${ref#docker://}
+d=$(awk -v r="$ref" '$1 == r {print $2}' "$T/registry" | tail -1)
+[ -n "$d" ] || { echo "${SKOPEO_ERR:-manifest unknown: $ref}" >&2; exit 1; }
+echo "$d"
+`
+
+const podmanStub = `#!/usr/bin/env bash
+echo "podman $*" >>"$T/calls"
+[ "$1" = images ] # a store with no image
 `
 
 const forbiddenStub = `#!/usr/bin/env bash
@@ -179,40 +110,13 @@ func stopUserSlices(t *testing.T, prefix string) {
 	})
 }
 
-// buildSlice is where crate places a dev image's build on the fixture's machine.
-func (f *fx) buildSlice() string { return f.slice + "-work-build.slice" }
-
-// stubPATH is the stand-ins alone first, systemd's forbidden among them: for a remote engine, which must not reach the
-// user's manager.
-func (f *fx) stubPATH() string {
-	return "PATH=" + f.bin + string(os.PathListSeparator) + os.Getenv("PATH")
-}
-
-// realSystemdPATH is the real systemctl and systemd-run before the fixture's stand-ins, so a test of the
-// binary's real placement keeps the stand-in podman and skopeo it needs for the build.
-func realSystemdPATH(t *testing.T, bin string) string {
-	t.Helper()
-	dir := t.TempDir()
-	for _, name := range []string{"systemctl", "systemd-run", "machinectl"} {
-		path, err := exec.LookPath(name)
-		if err != nil {
-			continue
-		}
-		must(t, os.Symlink(path, filepath.Join(dir, name)))
-	}
-	return dir + string(os.PathListSeparator) + bin + string(os.PathListSeparator) + os.Getenv("PATH")
-}
-
-// fx is one fixture: T holds the repo, the stand-ins and their files. crate runs with the real systemctl and
-// systemd-run before the stand-ins, so it places its work as on any machine, under a slice of the fixture's own.
+// fx is one fixture: T holds the repo, the stand-ins and their files.
 type fx struct {
 	t      *testing.T
 	dir    string // T
 	repo   string
 	folder string
 	bin    string
-	slice  string
-	path   string // the real systemd first, then the stand-ins
 }
 
 // result is one run of crate.
@@ -228,9 +132,7 @@ type result struct {
 func newFx(t *testing.T, folder string) *fx {
 	t.Helper()
 	dir := t.TempDir()
-	f := &fx{t: t, dir: dir, folder: folder, repo: filepath.Join(dir, folder), bin: filepath.Join(dir, "bin"), slice: testSliceName()}
-	stopUserSlices(t, f.slice)
-	f.path = realSystemdPATH(t, f.bin)
+	f := &fx{t: t, dir: dir, folder: folder, repo: filepath.Join(dir, folder), bin: filepath.Join(dir, "bin")}
 	must(t, os.MkdirAll(f.bin, 0o755))
 	must(t, os.MkdirAll(f.repo, 0o755))
 	for _, s := range []struct{ name, body string }{
@@ -239,7 +141,7 @@ func newFx(t *testing.T, folder string) *fx {
 	} {
 		must(t, os.WriteFile(filepath.Join(f.bin, s.name), []byte(s.body), 0o755))
 	}
-	for _, n := range []string{"calls", "registry", "local"} {
+	for _, n := range []string{"calls", "registry"} {
 		must(t, os.WriteFile(filepath.Join(dir, n), nil, 0o644))
 	}
 	for p, c := range inputFiles {
@@ -250,14 +152,6 @@ func newFx(t *testing.T, folder string) *fx {
 	f.git(f.repo, "add", "-A")
 	f.git(f.repo, "commit", "-qm", "init")
 	return f
-}
-
-// ledger notes tags in the machine's ledger of dev images, as an earlier `dev-image local` of each did.
-func (f *fx) ledger(tags ...string) {
-	f.t.Helper()
-	dir := filepath.Join(f.dir, "home", ".local", "state", "crate")
-	must(f.t, os.MkdirAll(dir, 0o755))
-	must(f.t, os.WriteFile(filepath.Join(dir, "dev-images"), []byte(strings.Join(tags, "\n")+"\n"), 0o644))
 }
 
 func must(t *testing.T, err error) {
@@ -287,14 +181,6 @@ func (f *fx) remove(path string) {
 	f.t.Helper()
 	f.git(f.repo, "rm", "-q", path)
 	f.git(f.repo, "commit", "-qm", "remove "+path)
-}
-
-// script writes an executable script and commits it.
-func (f *fx) script(path, content string) {
-	f.t.Helper()
-	f.write(path, content, 0o755)
-	f.git(f.repo, "add", "-A")
-	f.git(f.repo, "commit", "-qm", "script "+path)
 }
 
 func (f *fx) git(dir string, args ...string) string {
@@ -328,18 +214,13 @@ func (f *fx) appendTo(name, line string) {
 // inRegistry puts <tag> in the stand-in registry with digest n.
 func (f *fx) inRegistry(tag string, n int) { f.appendTo("registry", tag+" "+digest(n)) }
 
-// onMachine puts <tag> in the stand-in store.
-func (f *fx) onMachine(tag string) { f.appendTo("local", tag) }
-
 func (f *fx) read(name string) string {
 	b, err := os.ReadFile(filepath.Join(f.dir, name))
 	must(f.t, err)
 	return string(b)
 }
 
-func (f *fx) calls() string    { return f.read("calls") }
-func (f *fx) registry() string { return f.read("registry") }
-func (f *fx) local() string    { return f.read("local") }
+func (f *fx) calls() string { return f.read("calls") }
 
 func digest(n int) string { return fmt.Sprintf("sha256:%064d", n) }
 
@@ -358,15 +239,13 @@ func (f *fx) run(cwd string, env []string, args ...string) result {
 	cmd := exec.CommandContext(ctx, crateBin, args...)
 	cmd.Dir = cwd
 	base := []string{
-		"PATH=" + f.path,
+		"PATH=" + f.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"T=" + f.dir, "HOME=" + filepath.Join(f.dir, "home"),
 		"CRATE_MACHINE=" + filepath.Join(f.dir, "no-machine.toml"),
-		"CRATE_SLICE=" + f.slice,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
 	}
-	cmd.Env = append(filterEnv(os.Environ(), "PATH", "XDG_STATE_HOME", "CRATE_MACHINE", "CRATE_SLICE", "CONTAINER_HOST", "FAIL", "HANG", "SKOPEO_ERR",
-		"REMOTE_GUARD", "EXISTS_EXIT", "SMOKE_EXIT", "CRATE_LIMIT_SCALE", "ENGINE", "DEV_IMAGE", "DEV_IMAGE_SMOKE"), base...)
+	cmd.Env = append(filterEnv(os.Environ(), "PATH", "XDG_STATE_HOME", "CRATE_MACHINE", "CRATE_SLICE", "CONTAINER_HOST", "HANG", "SKOPEO_ERR", "CRATE_LIMIT_SCALE"), base...)
 	cmd.Env = append(cmd.Env, env...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -412,36 +291,9 @@ func lines(s string) []string {
 	return out
 }
 
-// callsMatching is the lines of the call log that start with one of the prefixes, in order.
-func (f *fx) callsMatching(prefixes ...string) string {
-	var out []string
-	for _, l := range lines(f.calls()) {
-		for _, p := range prefixes {
-			if strings.HasPrefix(l, p) {
-				out = append(out, l)
-				break
-			}
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-func count(s, sub string) int { return strings.Count(s, sub) }
-
 func (r result) String() string {
 	return fmt.Sprintf("exit %d\n  stdout: %q\n  stderr: %q", r.code, r.out, r.err)
 }
 
 // hasReasonLine says some line of stderr starts with `crate:`.
-func hasReasonLine(stderr string) bool { return reasonLineCount(stderr) > 0 }
-
-// reasonLineCount is how many lines of stderr start with `crate:`.
-func reasonLineCount(stderr string) int {
-	n := 0
-	for _, l := range lines(stderr) {
-		if strings.HasPrefix(l, "crate:") {
-			n++
-		}
-	}
-	return n
-}
+func hasReasonLine(stderr string) bool { return strings.Contains("\n"+stderr, "\ncrate:") }

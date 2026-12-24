@@ -45,9 +45,8 @@ In a checkout:
 | `logs [tools\|<app>\|<service>]` | Prints a member's output |
 | `services` | Plays the services again |
 | `down` | Removes all of the workspace, its data too. The folder stays |
-| `name` | Prints the workspace's name |
 | `land [--no-wait]` | Lands HEAD through the merge queue ([The merge queue](#the-merge-queue)) |
-| `dev-image <hash\|ref\|local> [--rev <commit>]` | Finds or makes the dev image ([The dev image](#the-dev-image)) |
+| `dev-image <hash\|ref> [--rev <commit>]` | Names the dev image ([The dev image](#the-dev-image)) |
 
 - `up`
   - it changes only what differs from what the folder asks for, so a second `up` changes nothing
@@ -385,15 +384,17 @@ Each is one label, so the wildcard covers them.
 
 ## The dev image
 
-`crate dev-image <hash|ref|local> [--rev <commit>]` gives one image per hash of the repo's `[dev] inputs`. It lives in
-ghcr as `ghcr.io/matta-kelly/<name>-dev` (or `[dev] image`). A repo declares `name` and `[dev] inputs`. crate guesses
-neither, and refuses a `crate.toml` that lacks one, in the queue too.
+A repo has one dev image per hash of its `[dev] inputs`. It lives in ghcr as
+`ghcr.io/matta-kelly/<name>-dev` (or `[dev] image`). A repo declares `name` and `[dev] inputs`. crate guesses neither,
+and refuses a `crate.toml` that lacks one, in the queue too.
+
+`up`, `run` and the queue's runs put `<image>:<hash>` in the machine's store: its copy, else a pull, else a build with
+no push. `crate dev-image <hash|ref> [--rev <commit>]` names it:
 
 | Mode | Does |
 | --- | --- |
 | `hash` | Prints the hash of the inputs at the commit |
 | `ref` | Prints `<image>@<digest>` of `<image>:<hash>`, else of `<image>:main`. Never builds |
-| `local` | Puts `<image>:<hash>` in this machine's store: its copy, a pull, or a build with no push. Builds from a checkout, so `--rev` is for `hash` and `ref` only |
 
 The smoke: a build is kept only when `[tools] setup` passes in it with no network, on a copy of the commit's tree. So
 the image holds what the lockfiles name, and a workspace's setup downloads nothing. A repo with no setup has no smoke.
@@ -409,7 +410,7 @@ the cache
 │   │   once, in a process of its own, so an upload never holds a check. An image whose change never lands is pushed
 │   │   too: it is addressed by hash, so it misleads no one
 │   └── a green main pushes its own image again as <image>:main, the image `ref` falls back to
-├── the readers: every other machine. `local` pulls by the hash, and builds only an image no check has made yet:
+├── the readers: every other machine. It pulls by the hash, and builds only an image no check has made yet:
 │   the change that edits an input, in its author's workspace
 └── a push that fails (no login, a registry that is down) is recorded. The next check, the next green main, the
     worker's next start and `crate apply` try it again
@@ -423,13 +424,13 @@ the cache
 
 The ledger is crate's own list of the dev images it made or pulled on a machine. It is never a copy of the store.
 
-- each dev image `local` puts in the store is one line of `$XDG_STATE_HOME/crate/dev-images` (`<image>:<hash>`)
+- each dev image crate puts in the store is one line of `$XDG_STATE_HOME/crate/dev-images` (`<image>:<hash>`)
 - each read asks the store about an entry, and drops the entry when the store lost it. A tag the store lost leaves the
   ledger when the cache next asks for it
 - a missing file is an empty ledger. A corrupt one is made again empty, with a `held` error line on the person's
   record. It never needs a fix by hand, and no verdict depends on it: a check looks its image up by name, and pulls or
   builds it by hash
-- the cache pushes what the ledger holds and the store has. `local` removes the repo's other hashes by the ledger
+- the cache pushes what the ledger holds and the store has. A new image removes the repo's other hashes by the ledger
 - an image of a version before the ledger is not in it. The nightly prune takes it
 
 ### A busy store
