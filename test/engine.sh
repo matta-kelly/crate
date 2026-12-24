@@ -9,6 +9,7 @@ case ${1:-} in
 new)
   images=$(podman info --format '{{.Store.GraphRoot}}')
   dir=$(mktemp -d "${TMPDIR:-/tmp}/crate-engine-XXXXXX")
+  trap '[ $? = 0 ] || "$0" end "$dir" </dev/null' EXIT
   mkdir "$dir/bin"
   # a runtime folder of its own gives the engine a mount namespace of its own, which ends with it. systemd stays the
   # user's: its sockets are linked, and not by a path, which an engine's network cannot see
@@ -32,7 +33,10 @@ XDG_RUNTIME_DIR=$own CONTAINERS_CONF=$dir/containers.conf exec $real --root $dir
 SH
     chmod +x "$dir/bin/$tool"
   done
-  "$dir/bin/podman" info >/dev/null
+  # podman ends the outside network when nobody uses it, and makes it anew for the next. A podman that is killed then can
+  # leave its DNS server in the network that ended, and no name is found from there on. A machine in use never gets to
+  # nobody, so neither does this engine: the count of users starts high, and the network ends with the engine
+  "$dir/bin/podman" unshare --rootless-netns sh -c "printf 1000 >$dir/run/networks/rootless-netns/ref-count"
   echo "$dir"
   ;;
 end)

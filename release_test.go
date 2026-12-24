@@ -616,13 +616,13 @@ func TestARollbackMovesTheMajorAndCopiesTheAsset(t *testing.T) {
 
 // --- the check ---
 
-func TestTheCheckRunsGoVetAndGoTestAndTheFourShellTests(t *testing.T) {
+func TestTheCheckRunsGoVetAndGoTestAndEachShellSuite(t *testing.T) {
 	cmd := exec.Command("just", "--dry-run", "check")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("just --dry-run check: %v\n%s", err, out)
 	}
-	for _, want := range []string{"go vet", "go test ./...", "test/hooks.test.sh", "test/apply.test.sh", "test/release.test.sh", "test/postsubmit.test.sh"} {
+	for _, want := range []string{"go vet", "go test ./...", "test/*.test.sh"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the check recipe: expected %q, got\n%s", want, out)
 		}
