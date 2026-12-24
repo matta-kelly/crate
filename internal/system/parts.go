@@ -49,27 +49,28 @@ type source struct {
 }
 
 // plan is the parts of the workspace: its network, its services, its tools member and its setup, its apps, which run what
-// setup made, and the routes to them. A check's setup comes before its tools member, when it fills bases (check.go).
+// setup made, and the routes to them. A check's setup that fills bases comes before the services: what it would put in one
+// goes with the check, and the bases stay, so it is to fail with none there (check.go).
 func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
 	src, err := s.source(ctx, now)
 	if err != nil {
 		return p, err
 	}
-	first := "" // the network is of the services' step, when there are any
-	if len(src.services) > 0 {
-		first = record.Services
-	}
 	undoes := setupName // a volume or a tools member that is new has nothing of what setup made
 	if isCheck(s.kind) {
 		undoes, p.bases = "", s.basesOf(src)
 	}
-	p.parts = in(first, "", s.networkPart())
+	p.parts = []part{s.networkPart()} // it is of the step that comes first
+	if p.bases.fill() {
+		p.parts = in(record.Setup, "", slices.Concat(p.parts, s.volumeParts(src.tools, basesNote), []part{s.primePart(src, p.bases)})...)
+	} else if len(src.services) > 0 {
+		p.parts = in(record.Services, "", p.parts...)
+	}
 	for _, service := range src.services {
 		p.parts = append(p.parts, in(record.Services, "", s.serviceParts(service, undoes, src.asked.again)...)...)
 	}
 	if p.bases.fill() {
-		p.parts = slices.Concat(p.parts, in(record.Setup, "", append(s.volumeParts(src.tools, basesNote), s.primePart(src, p.bases))...),
-			in(record.Tools, "", s.toolsPart(src, undoes, true)))
+		p.parts = append(p.parts, in(record.Tools, "", s.toolsPart(src, undoes, true))...)
 	} else {
 		p.parts = slices.Concat(p.parts, in(record.Tools, "", append(s.volumeParts(src.tools, undoes), s.toolsPart(src, undoes, false))...))
 		if src.decl.Tools.Setup != "" {

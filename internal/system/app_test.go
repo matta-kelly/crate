@@ -325,8 +325,8 @@ func TestACheckRecordsEachStepInOrder(t *testing.T) {
 			t.Errorf("the %s step: expected the app's name, got %q", line.Step, line.App)
 		}
 	}
-	// a check readies its bases with setup before its tools member mounts them
-	want := "hold:pass image:pass services:pass setup:pass tools:pass build:pass app:pass total:pass"
+	// a check fills its bases with setup before anything runs that a setup could put something in, and that goes with the check
+	want := "hold:pass image:pass setup:pass services:pass tools:pass build:pass app:pass total:pass"
 	if got := strings.Join(steps, " "); got != want {
 		t.Errorf("expected the steps %q, got %q", want, got)
 	}

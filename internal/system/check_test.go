@@ -378,6 +378,35 @@ func TestASetupThatWritesTheCheckoutRunsInEachCheck(t *testing.T) {
 	}
 }
 
+// asked is a service that keeps what a setup sends it: a row by /cgi-bin/put, and what it has at /rows.
+const asked = `apiVersion: v1
+kind: Pod
+metadata:
+  name: WORKSPACE-postgres
+spec:
+  containers:
+    - name: postgres
+      image: docker.io/library/busybox:latest
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "mkdir -p /tmp/cgi-bin; printf '#!/bin/sh\\necho; echo row >>/tmp/rows\\n' >/tmp/cgi-bin/put; chmod +x /tmp/cgi-bin/put; trap 'exit 0' TERM; httpd -f -p 5432 -h /tmp & wait"]
+`
+
+// A setup that puts something in a service has it there in each check: with no service near, it cannot fill a base, so it
+// runs in each.
+func TestASetupThatNeedsAServiceRunsInEachCheck(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, worldOpts{Kind: system.Check, Services: true,
+		Setup: "for i in 1 2 3 4 5 6 7 8; do wget -T 2 -qO- http://postgres:5432/cgi-bin/put && echo x >>node_modules/count && exit; sleep 0.3; done; exit 1"})
+	w.write(".crate/pod.yaml", asked)
+	for i := range 3 {
+		w.up()
+		if got := strings.TrimSpace(w.mustRun("wget", "-T", "2", "-qO-", "http://postgres:5432/rows")); got != "row" {
+			t.Errorf("check %d finds %q in the service", i+1, got)
+		}
+		w.over()
+	}
+}
+
 // What a killed check left is ended by the next one that takes its place on the machine, of whatever repo, or its name: its
 // members, its network and its database, but not its base. A person's workspace, a folder that is not a check's, and a check
 // that lives lose nothing that way.

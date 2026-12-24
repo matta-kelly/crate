@@ -22,12 +22,12 @@ import (
 //
 // A base is a tools volume that [tools] setup filled once, from a read-only checkout. Each run mounts it as an overlay, so it
 // reads what setup made, and what it writes goes with it. The bases are kept for as long as their note holds the key of
-// what setup is made from, and names them. A setup that writes outside its volumes cannot fill a base (the read-only checkout refuses it):
-// its note begins with each, and it runs in each run, in the tools member, over the volumes of the run before. The volumes
-// of a repo with no setup are kept that way too.
+// what setup is made from, and names them. A setup that writes outside its volumes cannot fill a base (the read-only checkout
+// refuses it), nor can one that needs a service (none runs yet): its note begins with each, and it runs in each run, in the
+// tools member, over the volumes of the run before. The volumes of a repo with no setup are kept that way too.
 
-// errRefused is a setup that writes outside its volumes.
-var errRefused = errors.New("setup writes outside its volumes")
+// errRefused is a setup that did not fill its bases.
+var errRefused = errors.New("setup needs more than its volumes")
 
 // basesNote is the note of a check's bases, and the step that fills them. each begins the note of volumes that the tools
 // member writes to themselves.
@@ -183,8 +183,8 @@ func (s *System) primePart(src source, b bases) part {
 	return part{kind: stepKind, name: basesNote, key: b.want, make: func(ctx context.Context) error { return s.prime(ctx, src.decl, src.folders) }}
 }
 
-// prime runs setup once, in a member like the tools member, with the checkout read-only and the bases its own, so what
-// setup makes is in the bases and nowhere else. Each volume's folder is made in the checkout first: a read-only checkout
+// prime runs setup once, in a member like the tools member, with the checkout read-only, no service there and the bases its
+// own, so what setup makes is in the bases and nowhere else. Each volume's folder is made in the checkout first: a read-only checkout
 // cannot take a mount point.
 func (s *System) prime(ctx context.Context, decl declaration.Declaration, folders []string) error {
 	spec, err := s.toolsSpec(decl, folders)
@@ -207,7 +207,7 @@ func (s *System) prime(ctx context.Context, decl declaration.Declaration, folder
 		return fmt.Errorf("up: ran past its limit at setup: %w", ctx.Err())
 	}
 	if err != nil {
-		fmt.Fprintf(s.out(), "crate: setup did not fill its volumes from a read-only checkout, so it runs in each %s: %v\n", s.kind, err)
+		fmt.Fprintf(s.out(), "crate: setup did not fill its volumes from a read-only checkout with no service there, so it runs in each %s: %v\n", s.kind, err)
 		for _, v := range spec.Volumes { // what it left in them is no whole setup
 			if _, err := s.call(ctx, "volume", "rm", v.Name); err != nil {
 				return err

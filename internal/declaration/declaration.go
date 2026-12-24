@@ -26,6 +26,10 @@ type Dev struct {
 
 // Tools is the [tools] table: the tools member's env, the checkout's volumes, the setup that runs in it, and fetch, the
 // command that prints what a check reads from a private registry, for crate to fetch before it runs.
+//
+// The queue fills its volumes with setup once, with no service there and a read-only checkout, and each check starts from them.
+// A setup that needs more (it migrates a database) fails then, and so it runs in each check. One that hides its failure
+// (|| true) passes with its work not done, and the check meets that: setup must fail when it could not do its work.
 type Tools struct {
 	Env     map[string]string `toml:"env"`
 	Volumes any               `toml:"volumes"`

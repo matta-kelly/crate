@@ -258,6 +258,11 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
 
 A key crate does not know is an error that names it.
 
+`setup` must fail when it could not do all its work. The queue runs it once with no service there and a read-only checkout,
+and each check starts from the volumes it filled. A setup that needs more, as one that migrates a database, fails then, so
+crate runs it in each check. One that hides its failure (`|| true`) seems to have passed: the check then meets a database
+with no tables.
+
 ### The keys
 
 | Key | When absent | What it is |
@@ -564,11 +569,11 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   - a workflow the changes delete, or leave as it is, is not read
 - a check's setup runs once per key: the image (a dev image's tag is the hash of `[dev] inputs`), `[tools] setup`,
   `volumes` and `env`
-  - the slot's kept volumes are its bases. Setup fills them once, from a read-only checkout
+  - the slot's kept volumes are its bases. Setup fills them once, from a read-only checkout, before the services start
   - each check mounts them as overlays (podman's `:O`). It reads what setup made, and what it writes is gone with it.
     So every check starts as if setup had just run
-  - a setup that writes outside its volumes (a `prepare` that builds into the checkout) cannot fill a base. Its key
-    runs setup in each check's tools member, as a workspace does
+  - a setup that writes outside its volumes (a `prepare` that builds into the checkout), or needs a service, cannot fill a
+    base. Its key runs setup in each check's tools member, as a workspace does
   - the same holds for postsubmit
 - a check and postsubmit are workspaces of the queue's own checkouts, made and ended as every other one. All but the bases
   goes at the end. What a check that was killed left goes when its slot is next taken, or by `crate round`
@@ -1040,7 +1045,7 @@ In order. A step that does not run writes no line.
 | `wait` | a change's time in the queue before a run took it (a land) |
 | `hold` | the wait for a slot on the machine |
 | `image` | the dev image on this machine |
-| `services`, `tools`, `setup` | a check and a postsubmit: `services`, `setup`, then `tools`. Else `tools`, then `setup` (a new tools member only) |
+| `services`, `tools`, `setup` | a check and a postsubmit: `setup`, `services`, then `tools`. Else `tools`, then `setup` (a new tools member only) |
 | `build` | an app's built image (a check and a postsubmit), one line for each app |
 | `app` | an app started until healthy, one line for each app |
 | `check` | `scripts/check.sh` |
