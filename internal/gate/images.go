@@ -46,7 +46,7 @@ func (r *Repo) buildImages(ctx context.Context, dir, base string, decl declarati
 			return err
 		}
 		kept := r.keptImage(img, hash)
-		held, err := devimage.InStore(ctx, kept)
+		held, err := isKept(ctx, kept, dir, "HEAD")
 		if err != nil {
 			return err
 		}
@@ -55,22 +55,38 @@ func (r *Repo) buildImages(ctx context.Context, dir, base string, decl declarati
 		}
 		step := rec.Step(record.Image)
 		fmt.Fprintf(out, "crate: building %s from its inputs (%s)\n", img.Publish, hash)
-		if err := devimage.BuildAt(ctx, dir, "HEAD", img.Containerfile, kept, "", out); err != nil {
-			step.End(err)
-			fmt.Fprintf(out, "crate: the image %s did not build: %v\n", img.Publish, err)
+		err = r.buildImage(ctx, dir, "HEAD", img, kept, out)
+		if step.End(err); err != nil {
 			return err
 		}
-		if img.Test != "" {
-			if err := devimage.TestIn(ctx, dir, "HEAD", kept, img.Test, "", out); err != nil {
-				devimage.RemoveImage(kept) // so no later run takes it as kept
-				step.End(err)
-				fmt.Fprintf(out, "crate: the image %s failed its test: %v\n", img.Publish, err)
-				return err
-			}
-		}
-		step.End(nil)
 	}
 	return nil
+}
+
+// buildImage builds img from a commit that dir knows, and tests it. Only then has it its kept name, and the commit is on it:
+// it may hold a file that its inputs do not name, so it counts only where that commit is (isKept).
+func (r *Repo) buildImage(ctx context.Context, dir, rev string, img declaration.Image, kept string, out io.Writer) error {
+	commit, err := work(dir, "rev-parse", rev)
+	if err != nil {
+		return err
+	}
+	source, when, err := r.origin(commit)
+	if err != nil {
+		return err
+	}
+	made := kept + "-" + commit // two runs may build it at once
+	defer devimage.RemoveImage(made)
+	if err := devimage.BuildAt(ctx, dir, commit, img.Containerfile, made, "", out); err != nil {
+		fmt.Fprintf(out, "crate: the image %s did not build: %v\n", img.Publish, err)
+		return err
+	}
+	if img.Test != "" {
+		if err := devimage.TestIn(ctx, dir, commit, made, img.Test, "", out); err != nil {
+			fmt.Fprintf(out, "crate: the image %s failed its test: %v\n", img.Publish, err)
+			return err
+		}
+	}
+	return devimage.Stamp(ctx, made, kept, ship.ImageFlags(ship.Annotations(source, commit, when), ""), out)
 }
 
 // imagesWork is what the green main has to publish: each declared image whose <publish>:<tag> is not published yet.
@@ -135,25 +151,14 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 		return fail(step, err)
 	}
 	kept := r.keptImage(img, hash)
-	held, err := devimage.InStore(process.EnsureBudget(context.Background(), limit.Busy()), kept)
+	held, err := isKept(process.EnsureBudget(context.Background(), limit.Busy()), kept, r.Bare, main)
+	if err == nil && !held { // a main that landed before its image was declared, or a build this machine no longer holds
+		err = r.buildImage(context.Background(), r.Bare, main, img, kept, out)
+	}
 	if err != nil {
 		return fail(step, err)
 	}
-	if held {
-		step.End(nil)
-	} else {
-		// a main that landed before its image was declared, or a build this machine no longer holds
-		if err := devimage.BuildAt(context.Background(), r.Bare, main, img.Containerfile, kept, "", out); err != nil {
-			return fail(step, err)
-		}
-		if img.Test != "" {
-			if err := devimage.TestIn(context.Background(), r.Bare, main, kept, img.Test, "", out); err != nil {
-				devimage.RemoveImage(kept) // so no later run takes it as kept
-				return fail(step, err)
-			}
-		}
-		step.End(nil)
-	}
+	step.End(nil)
 	step = rec.Step(record.Push)
 	authfile := ship.AuthFile()
 	if err := ship.Login(authfile); err != nil {

@@ -111,5 +111,36 @@ if grep -q "crate: not landed" <<<"$out" && grep -q "the image $reg/o/thing did 
   ok "an image that does not build refuses the change"
 else not_ok "an image that does not build refuses the change" "$out"; fi
 
+# A change that is refused leaves nothing in an image, though the run of it and the change behind it passed, and the image holds
+# a file that its inputs do not name
+git fetch -q "$tmp/repo.git" main && git checkout -q -B main FETCH_HEAD
+sed -i 's|^COPY .*|COPY thing/note shared /|' thing/Containerfile
+echo good >shared
+printf '#!/bin/sh\n[ ! -e refused ] || [ -e behind ] || { sleep 7; exit 1; }\n' >scripts/check.sh
+git add -A && git commit -qm "feat: a file that is not declared" && land >/dev/null
+settle
+export CRATE_MACHINE=$tmp/machine.toml
+printf '[count]\ncheck = 2\npostsubmit = 1\nattempt = 1\n' >"$CRATE_MACHINE"
+git checkout -qb refused && echo bad >shared && touch refused && git add -A && git commit -qm "feat: refused"
+queue >/dev/null
+git checkout -qb behind main && echo four >thing/note && touch behind && git add -A && git commit -qm "feat: behind"
+queue >/dev/null
+hash=
+for _ in $(seq 60); do
+  hash=$("$engine" images --format '{{.Repository}}:{{.Tag}}' | grep -- '-image-thing:' | while read -r ref; do
+    [ "$("$engine" run --rm --network none "$ref" cat /note /shared 2>/dev/null | tr '\n' ' ')" != "four bad " ] || echo "$ref"
+  done)
+  [ -z "$hash" ] || break
+  sleep 0.1
+done
+settle
+third=$(build_of "$(main_of "$tmp/repo.git")")
+"$engine" pull -q --tls-verify=false "$reg/o/thing:$third" >/dev/null
+got=$("$engine" run --rm --network none "$reg/o/thing:$third" cat /note /shared 2>&1 | tr '\n' ' ')
+if [ -n "$hash" ] && [ "$got" = "four good " ] && [ "$(git -C "$tmp/repo.git" log -1 --format=%s main)" = "feat: behind" ]; then
+  ok "what is published holds nothing of a refused change that passed beside it"
+else not_ok "what is published holds nothing of a refused change that passed beside it" "with both: $hash published: $got tags: $(tags)
+$(tail -5 "$tmp/repo.git/crate/images/run.log")"; fi
+
 echo "1..$n"
 exit "$failed"

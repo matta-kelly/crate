@@ -36,13 +36,17 @@ import (
 // keptApp is the local image a check keeps of the app it built from inputs of hash.
 func (r *Repo) keptApp(app, hash string) string { return r.keptApps() + app + ":" + hash }
 
+// forChecks is that of an app that the run did not touch, and built since there was none. The checks to come play the app from
+// it, and it is never published: only a change that touches an app is.
+func forChecks(kept string) string { return kept + "-checks" }
+
 // keptApps is what the name of each kept app's image starts with.
 func (r *Repo) keptApps() string { return "localhost/crate-" + r.Name() + "-app-" }
 
-// isKept says whether the image of an app's inputs is there, and is of the history of a commit that dir knows. That of a run
-// that never landed is not: it may hold what was refused.
-func (r *Repo) isKept(ctx context.Context, app, hash, dir, commit string) (bool, error) {
-	of, err := lookup(ctx, "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, r.keptApp(app, hash))
+// isKept says whether a kept image is there, and is of the history of a commit that dir knows. That of a run that did not
+// become main as a whole is not: it may hold what was refused.
+func isKept(ctx context.Context, kept, dir, commit string) (bool, error) {
+	of, err := lookup(ctx, "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, kept)
 	if errors.Is(err, process.ErrNotKnown) {
 		return false, err
 	}
@@ -96,7 +100,7 @@ func (r *Repo) shipWork(ctx context.Context) (main string, todo []shipped, err e
 		if err != nil {
 			return main, nil, err
 		}
-		held, err := r.isKept(ctx, a.Name, hash, r.Bare, main)
+		held, err := isKept(ctx, r.keptApp(a.Name, hash), r.Bare, main)
 		if err != nil {
 			return main, nil, err
 		}
@@ -325,7 +329,7 @@ func (r *Repo) dropKept(out io.Writer) {
 			fmt.Fprintf(out, "crate: the kept images: %v\n", err)
 			return
 		}
-		now = append(now, r.keptApp(a.Name, hash))
+		now = append(now, r.keptApp(a.Name, hash), forChecks(r.keptApp(a.Name, hash)))
 	}
 	if len(now) == 0 {
 		return
@@ -336,7 +340,8 @@ func (r *Repo) dropKept(out io.Writer) {
 		return
 	}
 	for _, ref := range strings.Fields(refs) {
-		if slices.Contains(now, ref) {
+		// podman lists every name of an image that has one such name, and the others are not crate's
+		if slices.Contains(now, ref) || !strings.HasPrefix(ref, r.keptApps()) {
 			continue
 		}
 		commit, err := lookup(ctx, "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, ref)

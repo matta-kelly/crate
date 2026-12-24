@@ -94,6 +94,8 @@ kept_revs() {
     "$engine" image inspect --format '{{index .Annotations "org.opencontainers.image.revision"}}' "$ref"
   done | sort | tr '\n' ' '
 }
+# builds: how many builds of an app the checks of the queue did so far
+builds() { jq -rs '[.[] | select(.layer == "check" and .step == "build")] | length' "$tmp/repo.git/crate/log.jsonl"; }
 in_registry() { curl -fs -o /dev/null -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
   -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' "http://$reg/v2/$1/manifests/$2"; }
 
@@ -229,13 +231,13 @@ if grep -q "app says first" <<<"$out" && grep -q "other says first" <<<"$out" &&
 else not_ok "a change to crate.toml, an input of each app, checks and publishes both" "$out
 published: $(published)
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
-before=$(jq -rs '[.[] | select(.layer == "check" and .step == "build")] | length' "$tmp/repo.git/crate/log.jsonl")
+before=$(builds)
 out=$(change other)
 settle
 main=$(main_of "$tmp/repo.git")
 tag=$(tag_of "$main")
 built=$(jq -rs '[.[] | select(.layer == "check" and .step == "build") | .app] | .[-1:] | join(" ")' "$tmp/repo.git/crate/log.jsonl")
-builds=$(jq -rs '[.[] | select(.layer == "check" and .step == "build")] | length' "$tmp/repo.git/crate/log.jsonl")
+builds=$(builds)
 if grep -Eq "other says $(cat other/note) *\$" <<<"$out" && grep -Eq "app says $(cat shipped/note) *\$" <<<"$out" &&
   [ "$built" = other ] && [ "$builds" = "$((before + 1))" ]; then
   ok "the check plays both apps, and builds only the one the change touched"
@@ -258,7 +260,10 @@ else not_ok "a node fetches the app's own .kube as it is, beside its YAML stampe
 $got"; fi
 
 # podman gives a build that it has already made of the same files, with the commit that one was made of, which may be of a run
-# that was refused. The image that is kept is one of its own, and names the commit that landed
+# that was refused. The image that is kept is one of its own, and names the commit that landed. The one before it goes, by its
+# own name: the name that a person gave the same image stays
+old=$(kept_refs | grep -- '-app-shipped:')
+"$engine" tag "$old" localhost/persons:own
 echo aside >shipped/aside && git add -A && git commit -qm "fix: an input that is not in the image"
 out=$(land)
 settle
@@ -267,9 +272,11 @@ if grep -q "$main" <<<"$(kept_revs)" && in_registry o/shipped "$(tag_of "$main")
   ok "an app whose build podman had already is kept and published under the commit that landed"
 else not_ok "an app whose build podman had already is kept and published under the commit that landed" "main: $main kept: $(kept_revs) published: $(published)
 $out"; fi
+if "$engine" image exists localhost/persons:own && ! kept_refs | grep -qx "$old"; then ok "a kept image goes by its own name alone"
+else not_ok "a kept image goes by its own name alone" "$("$engine" images)"; fi
 
-# an image that names a commit which is not on main (its run was refused) is neither run nor published, and an app that no
-# change touches is built for its check alone when it has no other
+# an image that names a commit which is not on main (its run was refused) is neither run nor published. An app that no change
+# touches is built when it has no other, for the checks to come and for no publish
 stray=$(kept_refs | grep -- '-app-shipped:')
 "$engine" image rm "$stray" >/dev/null
 printf 'FROM scratch\n' | "$engine" build --annotation org.opencontainers.image.revision="$(git commit-tree -m stray "HEAD^{tree}")" -t "$stray" - >/dev/null
@@ -281,9 +288,50 @@ settle
 "$root/bin/crate" ship "$tmp/repo.git" >/dev/null 2>&1
 if grep -Eq "app says $(cat shipped/note) *\$" <<<"$out" && [ "$(published)" = "$was" ] &&
   [ "$("$engine" image inspect --format '{{len .RootFS.Layers}}' "$stray" 2>/dev/null || echo 0)" = 0 ]; then
-  ok "an image of a run that never landed is neither run nor published, and an untouched app keeps none"
-else not_ok "an image of a run that never landed is neither run nor published, and an untouched app keeps none" "published: $(published) was: $was kept: $(kept_revs)
+  ok "an image of a run that never landed is neither run nor published"
+else not_ok "an image of a run that never landed is neither run nor published" "published: $(published) was: $was kept: $(kept_revs)
 $out"; fi
+before=$(builds)
+echo again >word && git commit -qam "docs: again"
+out=$(land)
+settle
+if grep -Eq "app says $(cat shipped/note) *\$" <<<"$out" && [ "$(published)" = "$was" ] && [ "$(builds)" = "$before" ]; then
+  ok "an untouched app with no image is built by one check, and by none after it"
+else not_ok "an untouched app with no image is built by one check, and by none after it" "builds: $before then $(builds) published: $(published) kept: $(kept_refs) $(kept_revs)
+$out"; fi
+
+# A change that is refused leaves nothing in an image, though the run of it and the change behind it passed, and the app copies
+# a file that it does not declare, so no change touches it
+setup
+export CRATE_MACHINE=$tmp/machine.toml
+printf '[count]\ncheck = 2\npostsubmit = 1\nattempt = 1\n' >"$CRATE_MACHINE"
+sed -i '/^inputs = /d' crate.toml
+sed -i 's|^COPY .*|COPY shipped/note shared /|' shipped/Containerfile
+echo good >shared
+printf '#!/bin/sh\n[ ! -e refused ] || [ -e behind ] || { sleep 6; exit 1; }\n' >scripts/check.sh
+git add -A && git commit -qm "chore: a file that is not declared"
+seed
+git checkout -qb refused && echo bad >shared && touch refused && git add -A && git commit -qm "fix: refused"
+queue >/dev/null
+git checkout -qb behind main && touch behind && git add -A && git commit -qm "fix: behind"
+queue >/dev/null
+for _ in $(seq 60); do
+  both=$(kept_refs | head -1)
+  [ -z "$both" ] || break
+  sleep 0.1
+done
+shared() { "$engine" run --rm --network none "$1" cat /shared 2>&1; }
+both="$both $(shared "$both") $(kept_revs)"
+settle
+main=$(main_of "$tmp/repo.git")
+kept_now=$(kept_refs)
+if grep -q " bad " <<<"$both" && [ "$(git -C "$tmp/repo.git" log -1 --format=%s main)" = "fix: behind" ] && ! git -C "$tmp/repo.git" cat-file -e main:refused 2>/dev/null &&
+  [ "$(wc -w <<<"$kept_now")" = 1 ] && [ "$(shared "$kept_now")" = good ] && [ "$(kept_revs)" = "$main " ] && [ -z "$(published)" ]; then
+  ok "a run with a refused change leaves no image, and the run that lands after it keeps a right one"
+else not_ok "a run with a refused change leaves no image, and the run that lands after it keeps a right one" "with both: $both
+main: $main $(git -C "$tmp/repo.git" log --format=%s main | tr '\n' ,) kept: $kept_now $(shared "$kept_now") $(kept_revs) published: $(published)
+$(cat "$tmp"/repo.git/crate/log.jsonl | jq -c 'select(.step=="total" or .step=="build")' | cut -c1-200)"; fi
+unset CRATE_MACHINE
 
 # an app with no publish never ships. Its image stays for the next check, and crate apply takes the older one away
 setup

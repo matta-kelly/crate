@@ -240,7 +240,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 	if err := t.check(ctx, s, failed); err != nil || t.kind != system.Check {
 		return err
 	}
-	if err := r.keepApps(ctx, s, t); err != nil {
+	if err := r.keepApps(ctx, s, t, spec); err != nil {
 		return t.say(err)
 	}
 	// A passed check packs each npm version its land would make, in the tools member that checked it (npm.go).
@@ -276,12 +276,15 @@ func (r *Repo) specOf(ctx context.Context, t trial) (system.Spec, error) {
 		if err != nil {
 			return system.Spec{}, err
 		}
-		held, err := r.isKept(ctx, a.Name, hash, t.dir, "HEAD")
-		if err != nil {
-			return system.Spec{}, err
-		}
-		if held {
-			kept[a.Name] = r.keptApp(a.Name, hash)
+		for _, image := range []string{r.keptApp(a.Name, hash), forChecks(r.keptApp(a.Name, hash))} {
+			held, err := isKept(ctx, image, t.dir, "HEAD")
+			if err != nil {
+				return system.Spec{}, err
+			}
+			if held {
+				kept[a.Name] = image
+				break
+			}
 		}
 	}
 	return system.Spec{Kind: t.kind, Name: t.name, Checkout: t.dir, Image: image, Mounts: []system.Mount{{Path: r.Bare}}, Env: t.env,
@@ -331,11 +334,11 @@ func (t trial) check(ctx context.Context, s *system.System, failed func(error) e
 	return nil
 }
 
-// keepApps keeps the image of each app that the run's changes touch, by the hash of the app's inputs. Once the run's commit is
-// on main, the checks to come play the app from it, and the ship publishes it (ship.go). One that was built only because it
-// had no image may hold what another change of the run did, so it goes with the check. The commit is put on it here, not by the
+// keepApps keeps the image of each app that a passed check built, by the hash of the app's inputs. Once the run's commit is on
+// main, so all that the image can hold is, the checks to come play the app from it, and the ship publishes it when the run
+// touched the app (ship.go, forChecks). The commit is put on it here, not by the
 // build: podman gives a build that it has already made of the same files, with the commit that one was made of.
-func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial) error {
+func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial, spec system.Spec) error {
 	commit, err := work(t.dir, "rev-parse", "HEAD")
 	if err != nil {
 		return err
@@ -346,12 +349,16 @@ func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial) error {
 	}
 	stamp := ship.ImageFlags(ship.Annotations(source, commit, created), "")
 	for _, a := range t.decl.Apps {
-		if !slices.Contains(t.apps, a.Name) {
+		if !slices.Contains(spec.Apps, a.Name) || spec.Kept[a.Name] != "" {
 			continue
 		}
 		hash, err := devimage.InputsHash(t.dir, "HEAD", a.Inputs())
+		kept := r.keptApp(a.Name, hash)
+		if !slices.Contains(t.apps, a.Name) {
+			kept = forChecks(kept)
+		}
 		if err == nil {
-			err = devimage.Stamp(ctx, s.AppImage(a.Name), r.keptApp(a.Name, hash), stamp, io.Discard)
+			err = devimage.Stamp(ctx, s.AppImage(a.Name), kept, stamp, io.Discard)
 		}
 		if err != nil {
 			return fmt.Errorf("the check passed, but the image of %s is not kept: %w", a.Name, err)
