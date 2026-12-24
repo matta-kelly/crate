@@ -735,11 +735,15 @@ An `[[apps]]` with `publish`: crate publishes the image its check built and ran,
 node runs what crate tested. Nothing on GitHub builds it again. It is the mechanism of the
 [declared images](#declared-images), with the check's own build in place of a build of its own.
 
-- the keep: a check that passes keeps the image of each app it built, by the hash of the app's inputs:
+- the keep: a check that passes keeps the image of each app that its run's changes touch, by the hash of the app's inputs:
   `localhost/crate-<repo>-app-<app>:<inputs hash>`
   - it is kept past its slot's removal, so it is there when main is green (after postsubmit, for a repo that has one),
     and for the checks of changes that do not touch the app
-  - the image's `org.opencontainers.image.revision` is the commit the check ran
+  - the image's `org.opencontainers.image.revision` is the commit the check ran. It is published, or run in a later
+    check, only when that commit is on main (or in what is checked with it): a run that never landed may hold what was
+    refused
+  - an app that was built only because it had no image is not kept. So one that landed before it shipped has nothing to
+    publish until a change to its inputs
   - an app with no `publish` has its image kept for the checks alone
 - the publish: `crate ship <bare>`, started by each green main beside the copy to GitHub, in its own process, so an
   upload never holds the queue. A land says it started. Its output is in `<bare>/crate/ship/run.log`
@@ -776,8 +780,7 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
 - the kept images that go, after each publish and by each `crate apply`: every one but that of the green main's inputs,
   and those of a commit after it (by the image's revision), which wait their turn
   - so a build a newer one superseded goes, and that of a run that passed and never landed
-  - an app whose tag is not published and that has no kept image (one that landed before it shipped) publishes once a check
-    has made its image, for any change
+  - `crate apply` leaves them to a publish that runs
 
 ## Declared images
 

@@ -257,6 +257,23 @@ if got=$(fetch o/other-quadlets "${pin##* }" "$tmp/node" 2>&1) && grep -qx "User
 else not_ok "a node fetches the app's own .kube as it is, beside its YAML stamped with its tag" "pin: $pin
 $got"; fi
 
+# an image that names a commit which is not on main (its run was refused) is neither run nor published, and an app that no
+# change touches is built for its check alone when it has no other
+stray=$(kept_refs | grep -- '-app-shipped:')
+"$engine" image rm "$stray" >/dev/null
+printf 'FROM scratch\n' | "$engine" build --annotation org.opencontainers.image.revision="$(git commit-tree -m stray "HEAD^{tree}")" -t "$stray" - >/dev/null
+sed -i "\\|/shipped:|d" "$tmp/repo.git/crate/ship/published"
+was=$(published)
+echo word >word && git add -A && git commit -qm "docs: a word"
+out=$(land)
+settle
+"$root/bin/crate" ship "$tmp/repo.git" >/dev/null 2>&1
+if grep -Eq "app says $(cat shipped/note) *\$" <<<"$out" && [ "$(published)" = "$was" ] &&
+  [ "$("$engine" image inspect --format '{{len .RootFS.Layers}}' "$stray" 2>/dev/null || echo 0)" = 0 ]; then
+  ok "an image of a run that never landed is neither run nor published, and an untouched app keeps none"
+else not_ok "an image of a run that never landed is neither run nor published, and an untouched app keeps none" "published: $(published) was: $was kept: $(kept_revs)
+$out"; fi
+
 # an app with no publish never ships. Its image stays for the next check, and crate apply takes the older one away
 setup
 sed -i '/^publish = /d' crate.toml

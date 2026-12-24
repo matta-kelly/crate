@@ -240,7 +240,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 	if err := t.check(ctx, s, failed); err != nil || t.kind != system.Check {
 		return err
 	}
-	if err := r.keepApps(ctx, s, t, spec); err != nil {
+	if err := r.keepApps(ctx, s, t); err != nil {
 		return t.say(err)
 	}
 	// A passed check packs each npm version its land would make, in the tools member that checked it (npm.go).
@@ -276,13 +276,12 @@ func (r *Repo) specOf(ctx context.Context, t trial) (system.Spec, error) {
 		if err != nil {
 			return system.Spec{}, err
 		}
-		image := r.keptApp(a.Name, hash)
-		held, err := devimage.InStore(ctx, image)
+		held, err := r.isKept(ctx, a.Name, hash, t.dir, "HEAD")
 		if err != nil {
 			return system.Spec{}, err
 		}
 		if held {
-			kept[a.Name] = image
+			kept[a.Name] = r.keptApp(a.Name, hash)
 		}
 	}
 	var annotations map[string]string
@@ -345,11 +344,12 @@ func (t trial) check(ctx context.Context, s *system.System, failed func(error) e
 	return nil
 }
 
-// keepApps keeps the image of each app that a passed check built, by the hash of the app's inputs: the checks to come play
-// the app from it, and the ship publishes it once a green main holds it (ship.go).
-func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial, spec system.Spec) error {
+// keepApps keeps the image of each app that the run's changes touch, by the hash of the app's inputs. Once the run's commit is
+// on main, the checks to come play the app from it, and the ship publishes it (ship.go). One that was built only because it
+// had no image may hold what another change of the run did, so it goes with the check.
+func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial) error {
 	for _, a := range t.decl.Apps {
-		if !slices.Contains(spec.Apps, a.Name) || spec.Kept[a.Name] != "" {
+		if !slices.Contains(t.apps, a.Name) {
 			continue
 		}
 		hash, err := devimage.InputsHash(t.dir, "HEAD", a.Inputs())

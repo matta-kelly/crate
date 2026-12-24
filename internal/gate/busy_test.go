@@ -104,6 +104,15 @@ func TestTheKeptImageOfTheGreenMainStays(t *testing.T) {
 	if err := f.repo.appendState("ship", "published", "localhost:5000/o/web:1"); err != nil { // so there is nothing to publish
 		t.Fatal(err)
 	}
+	publishing, _, err := f.repo.tryLock("ship/ship.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.repo.DropKept(io.Discard)
+	if data, _ := os.ReadFile(removed); len(data) != 0 {
+		t.Errorf("beside a publish, these went:\n%s", data)
+	}
+	publishing()
 	f.repo.DropKept(io.Discard)
 	if data, _ := os.ReadFile(removed); string(data) != old+"\n" {
 		t.Errorf("expected only %s to go, got\n%s", old, data)

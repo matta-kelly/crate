@@ -39,6 +39,20 @@ func (r *Repo) keptApp(app, hash string) string { return r.keptApps() + app + ":
 // keptApps is what the name of each kept app's image starts with.
 func (r *Repo) keptApps() string { return "localhost/crate-" + r.Name() + "-app-" }
 
+// isKept says whether the image of an app's inputs is there, and is of the history of a commit that dir knows. That of a run
+// that never landed is not: it may hold what was refused.
+func (r *Repo) isKept(ctx context.Context, app, hash, dir, commit string) (bool, error) {
+	of, err := lookup(ctx, "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, r.keptApp(app, hash))
+	if errors.Is(err, process.ErrNotKnown) {
+		return false, err
+	}
+	if err != nil || !commitID.MatchString(of) {
+		return false, nil
+	}
+	_, err = work(dir, "merge-base", "--is-ancestor", of, commit)
+	return err == nil, nil
+}
+
 // greenMain is the main to publish: main, for a repo with no postsubmit, else the last main postsubmit passed. ""
 // for none.
 func (r *Repo) greenMain() string {
@@ -82,7 +96,7 @@ func (r *Repo) shipWork(ctx context.Context) (main string, todo []shipped, err e
 		if err != nil {
 			return main, nil, err
 		}
-		held, err := devimage.InStore(ctx, r.keptApp(a.Name, hash))
+		held, err := r.isKept(ctx, a.Name, hash, r.Bare, main)
 		if err != nil {
 			return main, nil, err
 		}
@@ -147,7 +161,7 @@ func (r *Repo) Ship(out io.Writer) error {
 		}
 		defer func() {
 			if !more {
-				r.DropKept(out)
+				r.dropKept(out)
 			}
 		}()
 		main, todo, err := r.shipWork(ctx)
@@ -291,6 +305,15 @@ func (r *Repo) runFiles(commit, folder string, only, may []string) ([]ship.File,
 // It is clean-up, so it asks the store once (process.Once). A store that is busy has not said what an image is, and an
 // image it has not said anything of stays: never removed on a "not known yet", for the next run to ask again.
 func (r *Repo) DropKept(out io.Writer) {
+	unlock, free, err := r.tryLock("ship/ship.lock")
+	if err != nil || !free { // a publish drops them itself
+		return
+	}
+	defer unlock()
+	r.dropKept(out)
+}
+
+func (r *Repo) dropKept(out io.Writer) {
 	ctx := process.Once(context.Background())
 	main, now := r.greenMain(), []string{}
 	if main == "" {
