@@ -117,6 +117,15 @@ func (s *System) runIn(ctx context.Context, stdin io.Reader, prog string, env []
 	return text, err
 }
 
+// podman runs one podman, its output to out.
+func podman(ctx context.Context, out io.Writer, args ...string) error {
+	text, err := process.Combined(ctx, process.Call{Name: "podman " + strings.Join(args, " "), Prog: "podman", Args: args})
+	if text != "" {
+		fmt.Fprintln(out, text)
+	}
+	return err
+}
+
 // ask runs a podman call that is no lookup of the store (a container's own health check), within limit.Podman, and gives
 // its stdout. Its output is not the caller's.
 func ask(ctx context.Context, args ...string) (string, error) {

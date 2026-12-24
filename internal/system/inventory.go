@@ -6,19 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/limit"
-	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
@@ -131,149 +124,4 @@ func NameOf(things []Thing, folder string) string {
 		return t.Labels[nameLabel]
 	}
 	return ""
-}
-
-// Stop stops all that runs of the change held. Its data stays.
-func Stop(ctx context.Context, held *change.Held, things []Thing) error {
-	return held.While(networkKind, change.Note(held.Folder, networkKind), func() (err error) {
-		for _, t := range Of(things, held.Folder) {
-			how := map[string]string{podKind: "pod stop -t 10", containerKind: "stop -t 0"}[t.Kind] // a tools member only sleeps
-			if t.Running {
-				err = errors.Join(err, podman(ctx, io.Discard, append(strings.Fields(how), t.Ref)...))
-			}
-		}
-		return err
-	})
-}
-
-// podman runs one podman, its output to out.
-func podman(ctx context.Context, out io.Writer, args ...string) error {
-	text, err := process.Combined(ctx, process.Call{Name: "podman " + strings.Join(args, " "), Prog: "podman", Args: args})
-	if text != "" {
-		fmt.Fprintln(out, text)
-	}
-	return err
-}
-
-// drop removes one thing.
-func drop(ctx context.Context, t Thing, out io.Writer) error {
-	how := map[string]string{podKind: "pod rm -f -t 10", containerKind: "rm -f -v -t 0", halfKind: "rm -f", volumeKind: "volume rm", networkKind: "network rm"}
-	args := append(strings.Fields(how[t.Kind]), t.Ref)
-	if t.Labels[appLabel] != "" { // a dev server has nothing to end well, and may not hear that it should
-		args = []string{"pod", "rm", "-f", "-t", "0", t.Ref}
-	}
-	if podman(ctx, out, args...) == nil {
-		return nil
-	}
-	if err := podman(ctx, out, args...); err != nil { // what a killed podman took half apart fails to go once
-		return fmt.Errorf("the %s %s is still there: %w", t.Kind, t.Name, err)
-	}
-	return nil
-}
-
-// Remove removes all that the ended change owns, its data too, but the bases of a check whose folder is there.
-func Remove(ctx context.Context, held *change.Held, proof change.Ended, router Router, out io.Writer) error {
-	if err := proof.Of(held); err != nil {
-		return err
-	}
-	all, err := Inventory(ctx)
-	if err != nil {
-		return err
-	}
-	if err := held.While(networkKind, "", func() error { return dropAll(ctx, held, all, router, out) }); err != nil {
-		return err
-	}
-	kept := "" // a check's bases, for the next one in its folder
-	if there, err := change.There(held.Folder); err == nil && there && gate(change.Note(held.Folder, kindNote)) {
-		kept = change.Note(held.Folder, setupName)
-	}
-	// its volumes are left, but those that podman removed with a pod
-	all, err = list(ctx, volumeKind, []string{"volume", "ls", "--filter", "label=" + folderLabel + "=" + held.Folder})
-	for _, t := range Of(all, held.Folder) {
-		if !slices.Contains(strings.Fields(kept), t.Name) {
-			err = errors.Join(err, drop(ctx, t, out))
-		}
-	}
-	if err == nil {
-		err = held.Forget()
-	}
-	if err == nil && kept != "" {
-		err = held.SetNote(setupName, kept)
-	}
-	return err
-}
-
-// dropAll drops all of a workspace but its data. Its network and podman's DNS file of that are one thing here: a podman
-// that is killed can leave the file when the network goes, and in any later network with the same addresses it answers
-// with a dead one. Its volumes go after this (Remove), so a change whose file is still there is found again.
-//
-// What has no label is the change's by its name alone: a half-made container, the slice, the routes, the DNS file, the
-// fetched folder and the secrets. So none of that goes while a thing that is not the change's has the name.
-func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router, out io.Writer) (err error) {
-	mine, own := Of(all, held.Folder), len(others(all, held.Folder, held.Name)) == 0
-	if own {
-		halves := []string{held.Name + "-tools"}
-		for _, t := range mine {
-			if t.Kind == podKind {
-				halves = append(append(halves, strings.Fields(t.Labels[containersLabel])...), fmt.Sprintf("%.12s-infra", t.Ref))
-			}
-		}
-		for _, t := range all {
-			if t.Kind == halfKind && slices.Contains(halves, t.Name) {
-				err = errors.Join(err, drop(ctx, t, out))
-			}
-		}
-	}
-	for _, t := range mine {
-		if t.Kind != volumeKind && t.Kind != networkKind {
-			err = errors.Join(err, drop(ctx, t, out))
-		}
-	}
-	if err != nil {
-		return err
-	}
-	if own { // the slice stops first: in it, the netavark of a podman that was killed may still write the file
-		if router != nil {
-			err = router.Remove(held.Name, held.Name)
-		}
-		err = errors.Join(err, machine.Default().StopSlice(cmp.Or(change.Note(held.Folder, kindNote), Work), held.Name),
-			dropNoted(ctx, held, secretsNote, nil, out), dropNoted(ctx, held, imagesNote, nil, out), os.RemoveAll(fetchedDir(held.Name)))
-	}
-	for _, t := range mine {
-		if t.Kind == networkKind {
-			err = errors.Join(err, drop(ctx, t, out))
-		}
-	}
-	if err != nil || !own {
-		return err
-	}
-	if _, there := lookup(ctx, "network", "exists", held.Name); process.ExitCode(there) != 1 {
-		return there // a network that is there keeps its file
-	}
-	root, err := lookup(ctx, "info", "--format", "{{.Store.RunRoot}}")
-	if err != nil {
-		return err
-	}
-	dns := filepath.Join(strings.TrimSpace(root), "networks", "aardvark-dns")
-	if err := os.Remove(filepath.Join(dns, held.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	// podman's DNS server reads its files again when told, and ends when there are none. A podman that was killed can leave
-	// it in an outside network that has ended, where nobody asks it: untold, it would be the server of each network from then on
-	text, _ := os.ReadFile(filepath.Join(dns, "aardvark.pid"))
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(text)))
-	if name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); pid > 0 && string(name) == "aardvark-dns\n" {
-		_ = syscall.Kill(pid, syscall.SIGHUP) // one that ended by itself since needs no word
-	}
-	return nil
-}
-
-// dropNoted removes the podman secrets that the change's plays made, or the images its check built, by the note that names
-// them, but those in keep. They have no label.
-func dropNoted(ctx context.Context, held *change.Held, note string, keep []string, out io.Writer) error {
-	gone := slices.DeleteFunc(strings.Fields(change.Note(held.Folder, note)), func(name string) bool { return slices.Contains(keep, name) })
-	if len(gone) == 0 {
-		return nil
-	}
-	return podman(ctx, out, append(map[string][]string{secretsNote: {"secret", "rm", "--ignore"}, imagesNote: {"image", "rm", "--ignore"}}[note], gone...)...)
 }
