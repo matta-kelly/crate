@@ -852,8 +852,14 @@ func TestAnAttemptThatWaitsForItsTurnSaysSo(t *testing.T) {
 	if !strings.Contains(line, "waits for its turn") {
 		t.Errorf("it says %q", line)
 	}
-	w.ok(first, "down")
 	go func() { _, _ = io.Copy(io.Discard, says) }()
+	w.fail("network ls -q", "exit 125") // whether the first one's network is there is not known now, so it keeps its place
+	w.lose()
+	time.Sleep(time.Second)
+	if now := w.kept(); strings.Contains(strings.Join(now, ""), "second") {
+		t.Errorf("the second did not wait: %q", now)
+	}
+	w.fail("", "")
 	must(t, up.Wait())
 }
 
