@@ -62,7 +62,7 @@ func (r *Repo) buildImages(ctx context.Context, dir, base string, decl declarati
 		}
 		if img.Test != "" {
 			if err := devimage.TestIn(ctx, dir, "HEAD", kept, img.Test, "", out); err != nil {
-				r.dropImage(kept)
+				devimage.RemoveImage(kept) // so no later run takes it as kept
 				step.End(err)
 				fmt.Fprintf(out, "crate: the image %s failed its test: %v\n", img.Publish, err)
 				return err
@@ -148,7 +148,7 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 		}
 		if img.Test != "" {
 			if err := devimage.TestIn(context.Background(), r.Bare, main, kept, img.Test, "", out); err != nil {
-				r.dropImage(kept)
+				devimage.RemoveImage(kept) // so no later run takes it as kept
 				return fail(step, err)
 			}
 		}
@@ -186,6 +186,3 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 	fmt.Fprintf(out, "crate: published %s\n", ref)
 	return nil
 }
-
-// dropImage takes a build that failed its test out of this machine's store, so no later run takes it as kept.
-func (r *Repo) dropImage(tag string) { _, _ = lookup(context.Background(), "image", "rm", "-f", tag) }

@@ -214,8 +214,8 @@ func (r *Repo) revert(green, red, path string) (string, error) {
 	if _, err := r.Enter(sha, true); err != nil {
 		return "", err
 	}
-	_, err = r.StartWorker()
-	return sha, err
+	_, side, err := r.StartWorker()
+	return sha, errors.Join(err, side)
 }
 
 func tail(path string, n int) string {

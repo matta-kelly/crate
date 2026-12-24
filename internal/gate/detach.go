@@ -29,8 +29,9 @@ const (
 // not yet published (StartShip), the dev image cache's pending work (StartCache), the declared images not yet published
 // (StartImages), the declared artifacts not yet published (StartArtifacts), the npm versions whose packed package is
 // not on their GitHub release yet (StartNpm), and a postsubmit that crate could not run (startRetry), so none of them,
-// when it cannot start, ever holds the queue.
-func (r *Repo) StartWorker() (string, error) {
+// when it cannot start, ever holds the queue. side is what it found of those: the change is in the queue and the worker is
+// not their failure, so a pusher is told of it apart from a failed land.
+func (r *Repo) StartWorker() (state string, side, err error) {
 	var failed []error
 	for _, job := range []struct {
 		what  string
@@ -47,59 +48,21 @@ func (r *Repo) StartWorker() (string, error) {
 			failed = append(failed, fmt.Errorf("%s did not start: %w", job.what, err))
 		}
 	}
-	state, err := r.startWorker()
-	var worker error
-	if err != nil {
-		worker = fmt.Errorf("its worker did not start: %w", err)
+	if state, err = r.startWorker(); err != nil {
+		err = fmt.Errorf("its worker did not start: %w", err)
 	}
-	var side error
-	if joined := errors.Join(failed...); joined != nil {
-		side = &SideJobError{Err: joined}
-	}
-	return state, errors.Join(worker, side)
-}
-
-// SideJobError is what StartWorker found of the jobs beside the worker (the publish, the dev image cache, the images,
-// the artifacts, the npm release, a postsubmit to run again) that did not start. The change is in the queue and the
-// worker is not its failure: a pusher is told of it apart from a failed land, and each job's own record stays.
-type SideJobError struct{ Err error }
-
-func (e *SideJobError) Error() string { return e.Err.Error() }
-func (e *SideJobError) Unwrap() error { return e.Err }
-
-// SplitSideJobs separates the side jobs' error from the rest of an error StartWorker gave: the rest is nil when only
-// a side job did not start.
-func SplitSideJobs(err error) (side, rest error) {
-	if err == nil {
-		return nil, nil
-	}
-	var parts []error
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		parts = joined.Unwrap()
-	} else {
-		parts = []error{err}
-	}
-	var sides, others []error
-	for _, part := range parts {
-		if _, ok := part.(*SideJobError); ok {
-			sides = append(sides, part)
-		} else {
-			others = append(others, part)
-		}
-	}
-	return errors.Join(sides...), errors.Join(others...)
+	return state, errors.Join(failed...), err
 }
 
 // startWorkerFor starts the worker for a pusher who waits. A side job that did not start is told to the pusher once,
 // as that and not as a failed land, and the land goes on; only the worker's own failure is an error.
 func (r *Repo) startWorkerFor(out io.Writer, told *string) (string, error) {
-	state, err := r.StartWorker()
-	side, rest := SplitSideJobs(err)
+	state, side, err := r.StartWorker()
 	if side != nil && side.Error() != *told {
 		*told = side.Error()
 		fmt.Fprintf(out, "crate: not a failed land, a job beside it did not start: %v\ncrate: your change is in the queue and the land goes on\n", side)
 	}
-	return state, rest
+	return state, err
 }
 
 func (r *Repo) startWorker() (string, error) {

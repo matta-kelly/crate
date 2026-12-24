@@ -5,7 +5,6 @@ package gate
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,9 +124,9 @@ containerfile = "file"
 		}
 		want = append(want, job.says+" did not start: mkdir "+f.repo.state(job.name)+": not a directory")
 	}
-	state, err := f.repo.StartWorker()
-	if side, rest := SplitSideJobs(err); state != WorkerIdle || rest != nil || side == nil || side.Error() != strings.Join(want, "\n") {
-		t.Errorf("expected an idle worker and\n%s\ngot %s, and\n%v\nand %v", strings.Join(want, "\n"), state, side, rest)
+	state, side, err := f.repo.StartWorker()
+	if state != WorkerIdle || err != nil || side == nil || side.Error() != strings.Join(want, "\n") {
+		t.Errorf("expected an idle worker and\n%s\ngot %s, and\n%v\nand %v", strings.Join(want, "\n"), state, side, err)
 	}
 
 	for _, job := range jobs {
@@ -143,8 +142,8 @@ containerfile = "file"
 		}
 		defer unlock()
 	}
-	if _, err := f.repo.StartWorker(); err != nil {
-		t.Errorf("jobs under way: expected no error, got %v", err)
+	if _, side, err := f.repo.StartWorker(); side != nil || err != nil {
+		t.Errorf("jobs under way: expected no error, got %v and %v", side, err)
 	}
 	for _, job := range jobs {
 		if _, err := os.Stat(f.repo.state(job.name, "run.log")); err == nil {
@@ -152,16 +151,3 @@ containerfile = "file"
 		}
 	}
 }
-
-func TestOnlyTheWorkersOwnFailureFailsAPusher(t *testing.T) {
-	side := &SideJobError{Err: os.ErrInvalid}
-	if s, rest := SplitSideJobs(side); s == nil || rest != nil {
-		t.Errorf("a side job alone: expected a side error and no rest, got %v and %v", s, rest)
-	}
-	own := os.ErrPermission
-	if s, rest := SplitSideJobs(joinErrors(own, side)); s == nil || rest == nil || rest.Error() != own.Error() {
-		t.Errorf("the worker's failure beside a side job: expected both apart, got %v and %v", s, rest)
-	}
-}
-
-func joinErrors(errs ...error) error { return errors.Join(errs...) }
