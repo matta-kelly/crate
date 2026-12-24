@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -28,12 +29,18 @@ const (
 	week = 8 * 24 * time.Hour // past the week after which one with no folder goes
 )
 
+var serial atomic.Int64
+
 // one is a repo with a server, a main clone and worktrees beside it.
 type one struct {
-	*ws
-	env  []string
-	path string // the PATH crate runs with
-	base string // the one it has when nothing is made to fail
+	t     *testing.T
+	dir   string // which holds them all
+	root  string // the main clone
+	name  string // the repo's
+	slice string // crate's slice for this test's runs, so its line and its units are the test's own
+	env   []string
+	path  string // the PATH crate runs with
+	base  string // the one it has when nothing is made to fail
 }
 
 // counts is the part that each machine file has.
@@ -68,8 +75,8 @@ func newOne(t *testing.T, files map[string]string) *one {
 func newWorld(t *testing.T, path, image string, files map[string]string) *one {
 	t.Helper()
 	dir := t.TempDir()
-	w := &one{ws: &ws{t: t, dir: dir, root: filepath.Join(dir, "clone"), slice: testSliceName(),
-		name: fmt.Sprintf("opc%dx%d", os.Getpid(), wsSerial.Add(1))}, path: path, base: path}
+	w := &one{t: t, dir: dir, root: filepath.Join(dir, "clone"), slice: testSliceName(),
+		name: fmt.Sprintf("opc%dx%d", os.Getpid(), serial.Add(1)), path: path, base: path}
 	stopUserSlices(t, w.slice)
 	all := map[string]string{
 		"crate.toml": fmt.Sprintf("crate = \"5\"\nname = %q\nservices = \"pod.yaml\"\n[dev]\nimage = %q\n"+
@@ -103,6 +110,21 @@ func newWorld(t *testing.T, path, image string, files map[string]string) *one {
 		}
 	})
 	return w
+}
+
+// tagDevImage has the machine hold the repo's dev image: it is from, under the tag that crate gives it.
+func (w *one) tagDevImage(from string) {
+	w.t.Helper()
+	listing := w.in(w.root, "git", "ls-tree", "-r", "HEAD", "--", ".crate/Containerfile", "package-lock.json")
+	sum := sha256.Sum256([]byte(listing + "\n"))
+	image, _, tagged := strings.Cut(from, ":")
+	if !tagged {
+		from += ":latest"
+	}
+	if exec.Command("podman", "image", "exists", from).Run() != nil {
+		w.in(w.dir, "podman", "pull", "-q", from)
+	}
+	w.in(w.dir, "podman", "tag", from, fmt.Sprintf("%s:%x", image, sum[:8]))
 }
 
 // end ends each change of this world: by a down in each of its folders, and by a down of its path for one that has none.
