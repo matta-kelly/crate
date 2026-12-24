@@ -33,6 +33,7 @@ type Thing struct {
 	Labels     map[string]string
 	Running    bool // something of it runs
 	Whole      bool // all of it runs
+	Restarted  bool // podman has started something of a pod again, which ended by itself
 }
 
 // Folder is the change it belongs to, "" for none.
@@ -65,6 +66,7 @@ func list(ctx context.Context, kind string, args []string) (things []Thing, err 
 		ID, Name, State, Status, Pod string
 		Names                        []string
 		Labels                       map[string]string
+		Containers                   []struct{ RestartCount int } // of a pod
 	}
 	if err := json.Unmarshal([]byte(out), &rows); err != nil || rows == nil {
 		return nil, fmt.Errorf("podman %s gave no list, but %q (%v)", strings.Join(args, " "), out, err)
@@ -74,6 +76,9 @@ func list(ctx context.Context, kind string, args []string) (things []Thing, err 
 		half := r.State == "storage"
 		t := Thing{Kind: map[bool]string{false: kind, true: halfKind}[half], Name: cmp.Or(r.Name, strings.Join(r.Names, ",")), Ref: cmp.Or(r.ID, r.Name), Labels: r.Labels,
 			Running: runs || r.Status == "Degraded", Whole: runs || kind == volumeKind || kind == networkKind}
+		for _, c := range r.Containers {
+			t.Restarted = t.Restarted || c.RestartCount > 0
+		}
 		if r.Pod == "" || half {
 			things = append(things, t)
 		}

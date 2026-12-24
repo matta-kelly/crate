@@ -605,6 +605,15 @@ func TestCase5AfterAKillTheNextUpFinishes(t *testing.T) {
 func killAndCheck(t *testing.T, w, near *one, names string, kills int) {
 	dir, by := w.worktree("kill"), near.worktree("near")
 	word, hit, tries, taken, visits := w.word(dir), 0, 0, 0, 0
+	// where a removal looks for them: were they elsewhere, it would find none and say nothing
+	files := w.dns()
+	if len(files) == 0 {
+		t.Fatal("podman has no DNS file of a network that is there, where crate takes them away")
+	}
+	pid, _ := os.ReadFile(filepath.Join(filepath.Dir(files[0]), "aardvark.pid"))
+	if name, _ := os.ReadFile("/proc/" + strings.TrimSpace(string(pid)) + "/comm"); string(name) != "aardvark-dns\n" {
+		t.Errorf("the process %q that podman notes as its DNS server is %q", pid, name)
+	}
 	for ; hit < kills && tries < 4*kills; tries++ {
 		k := []struct {
 			verb, call string
@@ -1042,8 +1051,8 @@ spec:
 	}
 }
 
-// A service that has ended is said at once, and holds no command back. One that podman starts again and again may be listed as
-// running at a look, and is then not said.
+// A service that has ended is said at once, and holds no command back. So is one that podman starts again and again, which may
+// be listed as running at a look.
 func TestAServiceThatEndsIsNotWaitedFor(t *testing.T) {
 	t.Parallel()
 	for _, policy := range []string{"Never", "Always"} {
@@ -1055,7 +1064,7 @@ func TestAServiceThatEndsIsNotWaitedFor(t *testing.T) {
 			for range 3 {
 				r := w.crate(dir, "run", "true")
 				said := strings.Contains(r.err, "the service postgres has ended") && strings.Contains(r.err, "no disk")
-				if r.code != 0 || r.took > 15*time.Second || !said && policy == "Never" {
+				if r.code != 0 || r.took > 15*time.Second || !said {
 					t.Errorf("a run beside a service that ended: exit %d after %v\n%s", r.code, r.took, r.err)
 				}
 			}

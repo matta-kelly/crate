@@ -153,7 +153,8 @@ func (s *System) Same(ctx context.Context, things []Thing) (same bool, err error
 // it so when that needs no more than starts. It asks podman for what has the name alone, when the caller has no things:
 // nothing else can have the names of its things.
 func (s *System) isLevel(ctx context.Context, things []Thing, turn *change.Held) (level, skipped bool, err error) {
-	if things == nil {
+	given := things != nil
+	if !given {
 		if things, err = inventory(ctx, "--filter", "label="+nameLabel+"="+s.spec.Name); err != nil {
 			return false, false, err
 		}
@@ -174,10 +175,14 @@ func (s *System) isLevel(ctx context.Context, things []Thing, turn *change.Held)
 		steps := s.steps()
 		for _, p := range v.parts {
 			steps.at(p, false)
+			// a service that ends again and again is listed as running at one look, and not at the next
+			if !given && p.app == "" && p.waits() && v.have[podKind+" "+strings.TrimPrefix(p.name, "ready ")].Restarted {
+				err = errors.Join(err, p.make(ctx))
+			}
 		}
 		steps.end(nil)
 	}
-	return level, v.skipped, nil
+	return level, v.skipped, err
 }
 
 // makeLevel makes all as the folder asks for. It looks again after each clear, and when setup is to run in another way.
@@ -472,8 +477,7 @@ func (s *System) takeStep(ctx context.Context, held *change.Held, p part) error 
 func codeNote(p part) string { return "code " + p.name }
 
 // makeThing makes a thing, or starts it when it is there as it should be, and only does not run or began with other code. The
-// step that it undoes is to
-// do again.
+// step that it undoes is to do again.
 func (s *System) makeThing(ctx context.Context, held *change.Held, v view, p part) error {
 	t, there := v.of(p)
 	same := there && t.Labels[keyLabel] == p.key
