@@ -56,12 +56,22 @@ git -C "$tmp/repo.git" tag v0.1.0 main
 echo two >release/note && git add -A && git commit -qm "feat: two"
 mkdir "$tmp/same" && (umask 022 && git archive HEAD | tar -x -C "$tmp/same")
 "$engine" build -q --no-hostname --build-arg VERSION=0.1.1 -f release/Containerfile -t localhost/persons:own "$tmp/same" >/dev/null
-images=$("$engine" images -q | sort -u | wc -l)
+# own: the images that this engine holds itself, not those it reads from the machine's store
+own() { "$engine" images --filter readonly=false --no-trunc --format "$1" | sort -u; }
+person=$("$engine" image inspect --format '{{.Id}}' localhost/persons:own)
+own '{{.Repository}}:{{.Tag}}' >"$tmp/names"
+own '{{.ID}}' >"$tmp/ids"
 out=$(land)
 settle
-if grep -q "Using cache" <<<"$out" && "$engine" image exists localhost/persons:own && [ "$("$engine" images -q | sort -u | wc -l)" -le "$images" ]; then
-  ok "an artifact's build leaves no image, and takes no other away"
-else not_ok "an artifact's build leaves no image, and takes no other away" "$images then: $("$engine" images)
+# a build leaves what its earlier stages made, with no name, to the build cache and the machine's prune. What the last stage
+# made, a COPY here, is the artifact's image
+named=$(own '{{.Repository}}:{{.Tag}}' | comm -13 "$tmp/names" -)
+last=$(own '{{.ID}}' | comm -13 "$tmp/ids" - | while read -r id; do "$engine" image history --no-trunc --format '{{.CreatedBy}}' "$id" | sed -n 1p; done | grep COPY)
+if grep -q "Using cache" <<<"$out" && [ "$("$engine" image inspect --format '{{.Id}}' localhost/persons:own 2>/dev/null)" = "$person" ] &&
+  [ -z "${named//<none>:<none>/}" ] && [ -z "$last" ]; then
+  ok "an artifact's build leaves no image of its own, and takes no other away"
+else not_ok "an artifact's build leaves no image of its own, and takes no other away" "named: $named last stage: $last persons: $person
+$("$engine" images)
 $out"; fi
 log=$(cat "$tmp/repo.git/crate/artifacts/run.log" 2>&1)
 if grep -q "crate: landed" <<<"$out" && grep -q "building $reg/o/thing 0.1.1" <<<"$out" && [ "$(tags)" = "0.1.0 0.1.1" ] &&
