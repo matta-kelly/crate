@@ -330,7 +330,7 @@ func TestACheckRecordsEachStepInOrder(t *testing.T) {
 	if got := strings.Join(steps, " "); got != want {
 		t.Errorf("expected the steps %q, got %q", want, got)
 	}
-	if err := w.sys.Remove(); err != nil {
+	if err := w.sys.End(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 }

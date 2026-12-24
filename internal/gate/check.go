@@ -162,7 +162,7 @@ func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refus
 // run runs the repo's scripts/check.sh with args in a system of kind and name, made from the checkout dir as a
 // person's workspace is: its network, its services, its tools member on the repo's image, and the apps it names,
 // each built. The tools
-// member's volumes are kept between runs: they hold its setup, which runs once per key (internal/system/gate.go). Up
+// member's volumes are kept between runs: they hold its setup, which runs once per key (internal/system/check.go). Up
 // and the check together stop at limit, or when ctx ends. Each step goes on rec. Its error says whose fault it is
 // (internal/fault): the change's own (its declaration, its build, its setup, its app, its check, its limit), or else
 // crate's machine's.
@@ -222,7 +222,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		return refuse(err)
 	}
 	if err := s.Image(ctx); err != nil {
-		_ = s.Remove()
+		_ = s.End()
 		return refuse(err)
 	}
 	// The dev image this check runs in goes to the registry by its hash, in the background (cache.go).
@@ -232,7 +232,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		}
 	}
 	defer func() {
-		if err := s.Remove(); err != nil {
+		if err := s.End(); err != nil {
 			fmt.Fprintf(out, "crate: %v\n", err)
 		}
 	}()

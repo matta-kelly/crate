@@ -114,7 +114,7 @@ func conflict(name string, theirs []Thing) error {
 // Read is what is known of the change now, with the things podman keeps.
 func Read(things []Thing, folder string) change.Facts {
 	f := change.Read(folder, NameOf(things, folder), slices.ContainsFunc(Of(things, folder), func(t Thing) bool { return t.Running }))
-	f.Dead = gate(change.Note(folder, kindNote)) && len(change.Users(NameOf(things, folder))) == 0
+	f.Dead = isCheck(change.Note(folder, kindNote)) && len(change.Users(NameOf(things, folder))) == 0
 	return f
 }
 

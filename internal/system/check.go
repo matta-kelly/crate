@@ -13,38 +13,38 @@ import (
 	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/limit"
-	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/record"
 )
 
-// A check and postsubmit are workspaces too, of the queue's own checkouts, made by the same level and ended by the same
-// removal. What differs is here: one is alone in its name from Hold to Remove, it starts clean, its apps are built, and it
-// keeps only its bases.
+// A check and postsubmit, which this package calls a check alike, are workspaces too, of the queue's own checkouts, made by
+// the same steps (level.go) and ended by the same removal. What differs is here: one is alone in its name from Hold to End,
+// it starts clean, its apps are built, and it keeps only its bases.
 //
 // A base is a tools volume that [tools] setup filled once, from a read-only checkout. Each run mounts it as an overlay, so it
-// reads what setup made, and what it writes goes with it. The bases are kept for as long as the setup note holds the key of
-// what setup is made from. A setup that writes outside its volumes cannot fill a base (the read-only checkout refuses it):
+// reads what setup made, and what it writes goes with it. The bases are kept for as long as their note holds the key of
+// what setup is made from, and names them. A setup that writes outside its volumes cannot fill a base (the read-only checkout refuses it):
 // its note begins with each, and it runs in each run, in the tools member, over the volumes of the run before. The volumes
 // of a repo with no setup are kept that way too.
 
 // errRefused is a setup that writes outside its volumes.
 var errRefused = errors.New("setup writes outside its volumes")
 
-// each begins the setup note of a check whose tools member writes to its volumes themselves.
-const each = "each "
+// basesNote is the note of a check's bases, and the step that fills them. each begins the note of volumes that the tools
+// member writes to themselves.
+const basesNote, each = "bases", "each "
 
-// gate says that a kind is a check or postsubmit.
-func gate(kind string) bool { return kind == Check || kind == Postsubmit }
+// isCheck says that a kind is a check or postsubmit.
+func isCheck(kind string) bool { return kind == Check || kind == Postsubmit }
 
 // OfQueue says that a folder is a check's or postsubmit's: it runs now, or was killed, or only its bases are kept.
 func OfQueue(folder string) bool {
 	kind := change.Note(folder, kindNote)
-	return gate(kind) || kind == "" && change.Note(folder, setupName) != ""
+	return isCheck(kind) || kind == "" && change.Note(folder, basesNote) != ""
 }
 
 // turn waits for the machine to have a place for one more of the kind, as many as its [count], and ends what a check that
 // was killed there left.
-func (s *System) turn(ctx context.Context) (err error) {
+func (s *System) turn(ctx context.Context) (release func(), err error) {
 	stays := func(folder string) bool { // an attempt has its place until its down, and a check for as long as it lives
 		if change.Note(folder, kindNote) != Attempt {
 			return false
@@ -55,16 +55,16 @@ func (s *System) turn(ctx context.Context) (err error) {
 	soon, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	left := ""
-	if s.release, left, err = s.m.Hold(soon, s.spec.Kind, s.spec.Name, s.spec.Checkout, stays); err != nil && soon.Err() != nil && ctx.Err() == nil {
-		if s.spec.Kind == Attempt {
+	if release, left, err = s.m.Hold(soon, s.kind, s.spec.Name, s.spec.Checkout, stays); err != nil && soon.Err() != nil && ctx.Err() == nil {
+		if s.kind == Attempt {
 			fmt.Fprintf(s.out(), "crate: %s waits for its turn: the machine runs as many attempts now as its [count] lets it\n", s.spec.Name)
 		}
 		long, cancel := context.WithTimeout(ctx, limit.Hold())
 		defer cancel()
-		s.release, left, err = s.m.Hold(long, s.spec.Kind, s.spec.Name, s.spec.Checkout, stays)
+		release, left, err = s.m.Hold(long, s.kind, s.spec.Name, s.spec.Checkout, stays)
 	}
-	if err != nil || !gate(change.Note(left, kindNote)) {
-		return err
+	if err != nil || !isCheck(change.Note(left, kindNote)) {
+		return release, err
 	}
 	soon, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
@@ -74,22 +74,22 @@ func (s *System) turn(ctx context.Context) (err error) {
 			fmt.Fprintf(s.out(), "crate: what a check that was killed left of %s is still there: %v\n", dead.Name, err)
 		}
 	}
-	return nil
+	return release, nil
 }
 
-// Hold waits for the check's place on its machine and takes its name, both until Remove.
+// Hold waits for the check's place on its machine and takes its name, both until End.
 func (s *System) Hold(ctx context.Context) error {
 	if err := CheckName(s.spec.Name); err != nil {
 		return err
 	}
 	step := s.spec.Record.Step(record.Hold)
-	err := s.turn(ctx)
-	if err == nil {
+	release, err := s.turn(ctx)
+	if s.release = release; err == nil {
 		if s.held, err = s.lock(ctx, true); err == nil {
 			s.held.Used()
 			s.clean = change.Note(s.spec.Checkout, kindNote) == "" // Remove forgets it last
 			// whoever finds what is left of it, knows it is a check's
-			err = errors.Join(s.held.SetNote(change.NameNote, s.spec.Name), s.held.SetNote(kindNote, s.spec.Kind))
+			err = errors.Join(s.held.SetNote(change.NameNote, s.spec.Name), s.held.SetNote(kindNote, s.kind))
 			if err != nil {
 				s.held.Release()
 			}
@@ -106,15 +106,28 @@ func (s *System) Hold(ctx context.Context) error {
 func (s *System) Up(ctx context.Context) error {
 	ctx = s.keepBudget(ctx)
 	s.resolveEngine(ctx)
-	err := s.held.SetNote(networkKind, "") // so the level begins with a removal, when there is something to remove
-	for same := false; !same && err == nil; {
-		same, err = s.level(ctx, s.held, true)
+	if err := s.held.SetNote(wholeNote, ""); err != nil { // so it begins with a removal, when there is something to remove
+		return err
 	}
+	_, err := s.makeLevel(ctx, s.held, asked{})
 	return err
 }
 
-// Remove ends the check: all but its bases goes, by its own time and not the run's, and then its name and its place.
-func (s *System) Remove() error {
+// clearCheck takes away all that is there but the bases this check wants, unless they are all there is: then the check before
+// it took all else with it.
+func (s *System) clearCheck(ctx context.Context, held *change.Held, v view) (cleared bool, err error) {
+	if err := held.SetNote(basesNote, v.bases.kept); err != nil {
+		return false, err
+	}
+	other := func(t Thing) bool { return !slices.Contains(strings.Fields(v.bases.kept), t.Name) }
+	if s.clean && !slices.ContainsFunc(Of(v.things, held.Folder), other) {
+		return false, held.SetNote(wholeNote, "whole")
+	}
+	return true, held.While(wholeNote, "whole", func() error { return Remove(ctx, held, change.Asked(held.Folder), nil, s.out()) })
+}
+
+// End ends the check: all but its bases goes, by its own time and not the run's, and then its name and its place.
+func (s *System) End() error {
 	ctx, cancel := context.WithTimeout(s.storeCtx(context.Background()), limit.Up())
 	defer cancel()
 	err := Remove(ctx, s.held, change.Asked(s.spec.Checkout), nil, s.out())
@@ -127,19 +140,28 @@ func (s *System) Remove() error {
 	return err
 }
 
-// bases is the setup note of a run that fills its volumes, or finds them filled. kept becomes the note they are kept by: that
-// one or its each, and none when what is there was made from something else.
-func (s *System) bases(decl declaration.Declaration, key string, volumes []member.Volume) (note string) {
-	for _, v := range volumes {
-		note += " " + v.Name
+// bases is what a check knows of its tools volumes.
+type bases struct {
+	want string // the note they have once setup filled them: its key, and their names
+	kept string // the note of what is there now that this check can use: want, or each and want, or "" for nothing
+}
+
+// fill says that the volumes are bases, which setup fills when they are not filled yet.
+func (b bases) fill() bool { return b.want != "" && !strings.HasPrefix(b.kept, each) }
+
+// basesOf is what the folder asks for of its volumes, against what the check before this one left there.
+func (s *System) basesOf(src source) bases {
+	names := ""
+	for _, v := range src.tools.Volumes {
+		names += " " + v.Name
 	}
-	switch note, s.kept = key+note, change.Note(s.spec.Checkout, setupName); {
-	case decl.Tools.Setup == "":
-		s.kept = each + strings.TrimPrefix(note, key)
-	case s.kept != note && s.kept != each+note:
-		s.kept = ""
+	b := bases{want: src.setup + names, kept: change.Note(s.spec.Checkout, basesNote)}
+	if src.decl.Tools.Setup == "" {
+		b.kept = each + names
+	} else if b.kept != b.want && b.kept != each+b.want {
+		b.kept = ""
 	}
-	return note
+	return b
 }
 
 // setupKey is the key of setup's output, as the label holds it.
@@ -155,6 +177,11 @@ func (s *System) setupKey(decl declaration.Declaration, folders []string) string
 		fmt.Fprintf(h, "env %s=%s\n", key, decl.Tools.Env[key])
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))[:16]
+}
+
+// primePart is the step that fills the bases.
+func (s *System) primePart(src source, b bases) part {
+	return part{kind: stepKind, name: basesNote, key: b.want, make: func(ctx context.Context) error { return s.prime(ctx, src.decl, src.folders) }}
 }
 
 // prime runs setup once, in a member like the tools member, with the checkout read-only and the bases its own, so what
@@ -181,7 +208,7 @@ func (s *System) prime(ctx context.Context, decl declaration.Declaration, folder
 		return fmt.Errorf("up: ran past its limit at setup: %w", ctx.Err())
 	}
 	if err != nil {
-		fmt.Fprintf(s.out(), "crate: setup did not fill its volumes from a read-only checkout, so it runs in each %s: %v\n", s.spec.Kind, err)
+		fmt.Fprintf(s.out(), "crate: setup did not fill its volumes from a read-only checkout, so it runs in each %s: %v\n", s.kind, err)
 		for _, v := range spec.Volumes { // what it left in them is no whole setup
 			if _, err := s.call(ctx, "volume", "rm", v.Name); err != nil {
 				return err

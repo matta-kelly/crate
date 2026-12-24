@@ -204,7 +204,7 @@ func TestACheckThatPrintsAMountedSecretIsMaskedInTheRunsOutputAndItsReason(t *te
 	if data, _ := os.ReadFile(files[0]); !strings.Contains(string(data), "hello ***") {
 		t.Errorf("expected the greeting kept and the Secret masked (hello *** ***), got %q", data)
 	}
-	if err := w.sys.Remove(); err != nil {
+	if err := w.sys.End(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 }

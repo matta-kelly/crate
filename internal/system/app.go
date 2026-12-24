@@ -39,7 +39,7 @@ func (s *System) appPod(app string) string { return s.spec.Name + "-" + app }
 // runs says this kind runs the app: a check and postsubmit the apps the caller names (Spec.Apps), each built; a
 // person's workspace and an attempt each app's dev server.
 func (s *System) runs(a declaration.App) bool {
-	if gate(s.spec.Kind) {
+	if isCheck(s.kind) {
 		return slices.Contains(s.spec.Apps, a.Name)
 	}
 	return a.Command != ""
@@ -84,19 +84,17 @@ func (s *System) shape(a declaration.App, image string, dev *Dev) (Render, error
 
 // appEnv is what the tools member reaches the apps by: CRATE_APP_URL_<APP> for each app this kind runs that has a
 // port, by its full name and its first port (a browser needs it: the alias alone is a top-level domain, which Chrome
-// sends to https), and CRATE_ROUTER for a person's workspace with routes.
-func (s *System) appEnv(apps []shaped) ([]string, error) {
-	var env []string
+// sends to https), and routerEnv, the workspace's CRATE_ROUTER, when it has one.
+func (s *System) appEnv(apps []shaped, routerEnv string) (env []string) {
 	for _, sh := range apps {
 		if s.runs(sh.app) && len(sh.render.Ports) > 0 {
 			env = append(env, fmt.Sprintf("%s=http://%s:%d", URLEnv(sh.app.Name), s.appPod(sh.app.Name), sh.render.Ports[0].Port))
 		}
 	}
-	routerEnv, err := s.routerEnv(apps)
-	if err != nil || routerEnv == "" {
-		return env, err
+	if routerEnv != "" {
+		env = append(env, routerEnv)
 	}
-	return append(env, routerEnv), nil
+	return env
 }
 
 // URLEnv is the name of the env that holds an app's URL: CRATE_APP_URL_ and its name in upper case, each - a _.
@@ -108,7 +106,7 @@ func URLEnv(app string) string {
 // router is on its network, so a member reaches another workspace's app there by that workspace's host. "" for none.
 func (s *System) routerEnv(apps []shaped) (string, error) {
 	routed := slices.ContainsFunc(apps, func(sh shaped) bool { return s.runs(sh.app) && len(sh.render.Ports) > 0 })
-	if s.spec.Kind != Work || !routed {
+	if s.kind != Work || !routed {
 		return "", nil
 	}
 	within, err := s.spec.Router.Within()

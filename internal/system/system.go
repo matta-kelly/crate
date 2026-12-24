@@ -60,25 +60,31 @@ type Spec struct {
 
 // System is a system of one name on one machine.
 type System struct {
-	m                     machine.Machine
-	spec                  Spec
-	image                 string
-	held                  *change.Held      // the name of a check, from its Hold to its Remove
-	release               func()            // lets go of the place on the machine that turn took
-	clean                 bool              // the check before this one took all it left with it (Hold)
-	kept                  string            // the setup note that a check's volumes are kept by (bases)
-	placed                machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
-	remote                func() bool       // whether podman is a client of a remote engine; engineRemote when nil
-	known                 []Thing           // what podman keeps, when the caller has just asked (Same)
-	skipped               bool              // setup had not passed, and Level left it out (NoSetup)
-	passed, again         string            // when names were passed now (up -e) with each, and when the services were asked for again
-	engineKnown, engineIs bool              // the answer of engineRemote, kept by resolveEngine
-	budget                *process.Budget   // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its down
-	masked                []func()          // lets go of each Secret held as the run's (secrets.Hold)
+	m      machine.Machine
+	spec   Spec
+	kind   string            // the spec's, or Attempt for a workspace that was made as one: it is one until its down, whoever asks
+	image  string            // the tools member's (Image, Same)
+	placed machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
+
+	// a check's, from its Hold to its End
+	held    *change.Held // its name
+	release func()       // lets go of its place on the machine
+	clean   bool         // the check before this one took all it left with it
+
+	remote                func() bool     // whether podman is a client of a remote engine; engineRemote when nil
+	engineKnown, engineIs bool            // the answer of engineRemote, kept by resolveEngine
+	budget                *process.Budget // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its End
+	masked                []func()        // lets go of each Secret held as the run's (secrets.Hold)
 }
 
 // New makes a system on m. It starts nothing.
-func New(m machine.Machine, spec Spec) *System { return &System{m: m, spec: spec} }
+func New(m machine.Machine, spec Spec) *System {
+	s := &System{m: m, spec: spec, kind: spec.Kind}
+	if change.Note(spec.Checkout, kindNote) == Attempt {
+		s.kind = Attempt
+	}
+	return s
+}
 
 // keepBudget is ctx with the budget of waiting for a busy store of the run it belongs to, made now when it has none, and
 // keeps it, so the down of this system waits within the same one and not within a budget of its own.

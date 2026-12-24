@@ -171,7 +171,7 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 	w.sys = w.system(false)
 	t.Cleanup(func() {
 		if w.gate() {
-			_ = w.sys.Remove()
+			_ = w.sys.End()
 		} else {
 			_ = w.end()
 		}
@@ -340,7 +340,7 @@ func (w *world) podmanOK(args ...string) string {
 // over ends a check, which leaves its base and nothing else.
 func (w *world) over() {
 	w.t.Helper()
-	if err := w.sys.Remove(); err != nil {
+	if err := w.sys.End(); err != nil {
 		w.t.Fatalf("Remove: %v", err)
 	}
 	for _, left := range w.leftovers() {
@@ -628,7 +628,7 @@ func TestDownPutsItsOutputToTheCaller(t *testing.T) {
 		t.Errorf("up's output: expected the setup's line, got %q", w.out.String())
 	}
 	before := len(w.out.String())
-	if err := w.sys.Remove(); err != nil {
+	if err := w.sys.End(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if len(w.out.String()) == before {

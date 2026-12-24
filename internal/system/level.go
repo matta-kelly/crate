@@ -15,30 +15,77 @@ import (
 	"github.com/matta-kelly/crate/internal/record"
 )
 
+// A workspace is level when it is what its folder asks for now. To make it so is five steps, each a func of this file:
+//
+//	look     reads what the folder asks for, part by part (plan), and what podman has
+//	refuse   ends it when what podman has is not this folder's to change
+//	clear    takes away what a killed or failed podman left half made, and then it looks again
+//	compare  says whether each part is as the folder asks for (differs)
+//	act      makes, starts or replaces each part that is not, in order
+//
+// When all is level already, it is look, refuse and compare alone, beside the commands that run in it.
+
 // The notes of a change that say what its up asked for: its kind, when names were last passed (up -e) and which, never a
 // value, and when its services were last asked for again. The last two name the podman secrets and the built images it may
 // have, which have no label.
 const kindNote, passedNote, againNote, secretsNote, imagesNote = "kind", "passed", "again", "secrets", "images"
 
+// wholeNote says that nothing of the workspace is half made: it is away while podman makes, starts or removes a thing.
+const wholeNote = "whole"
+
+// setupName is the step of [tools] setup, and its note: the key of what the setup that passed was made from.
+const setupName = "setup"
+
+// unwell begins the note of an app that did not pass its health command: up asks again, and a command does not wait for it.
+const unwell = "unwell "
+
+// asked is what an up asks for beside what the folder holds: when names were passed (up -e) with each, and when the services
+// were asked for again. "" is what the last up asked for, by its note.
+type asked struct{ passed, again string }
+
+// view is what one look finds.
+type view struct {
+	plan
+	asked   asked
+	things  []Thing          // what podman has
+	have    map[string]Thing // the same, by kind and name
+	theirs  []Thing          // what has this workspace's names, and is not this folder's
+	gone    []Thing          // what is this folder's, and it does not ask for now; never its data
+	whole   bool             // nothing is half made
+	skipped bool             // setup has not passed, and is left out with all that waits for it (NoSetup)
+}
+
 // Level makes the workspace what its folder asks for now, changes nothing that is so already, and never removes a volume.
 // It gives the change held as a command's, so what the caller runs meets just that, and the caller releases it.
-func (s *System) Level(ctx context.Context) (held *change.Held, err error) {
+func (s *System) Level(ctx context.Context) (*change.Held, error) {
+	now := asked{}
+	if len(s.spec.Pass) > 0 {
+		now.passed = stamp() + " " + strings.Join(s.spec.Pass, " ")
+	}
+	return s.level(ctx, now)
+}
+
+// Services makes the services again, with their data, and the rest as Level does.
+func (s *System) Services(ctx context.Context) (*change.Held, error) {
+	return s.level(ctx, asked{again: stamp()})
+}
+
+func stamp() string { return fmt.Sprint(time.Now().UnixNano()) }
+
+func (s *System) level(ctx context.Context, now asked) (held *change.Held, err error) {
 	ctx = s.keepBudget(ctx)
 	s.resolveEngine(ctx)
-	if s.attempt() && s.spec.Kind != Attempt {
+	if s.kind != s.spec.Kind {
 		fmt.Fprintf(s.out(), "crate: %s is an attempt, with no way out and no route, until crate down\n", s.spec.Name)
-		s.spec.Kind = Attempt
-	}
-	if len(s.spec.Pass) > 0 {
-		s.passed = stamp() + " " + strings.Join(s.spec.Pass, " ")
 	}
 	step := s.spec.Record.Step(record.Hold)
-	if s.spec.Kind == Attempt { // the machine counts these
-		if err = s.turn(ctx); err == nil {
-			defer s.release()
+	if s.kind == Attempt { // the machine counts these
+		var release func()
+		if release, err = s.turn(ctx); err == nil {
+			defer release()
 		}
 	}
-	alone := s.passed+s.again != ""
+	alone := now != asked{}
 	if err == nil {
 		held, err = s.lock(ctx, alone)
 	}
@@ -46,53 +93,286 @@ func (s *System) Level(ctx context.Context) (held *change.Held, err error) {
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil && held != nil {
+			held.Release()
+			held = nil
+		}
+	}()
 	if err := s.Image(ctx); err != nil {
-		held.Release()
-		return nil, err
+		return held, err
 	}
 	up, cancel := context.WithTimeout(ctx, limit.Up())
 	defer cancel()
-	for {
-		same, err := s.level(up, held, alone)
-		if same {
-			if s.skipped {
-				fmt.Fprintln(s.out(), "crate: setup has not passed for what this folder holds now, so the command runs in an environment that does not match it")
-			}
-			return held, held.Share()
-		}
-		held.Release()
-		if err != nil {
-			return nil, err
-		}
-		alone = true
-		if held, err = s.lock(ctx, alone); err != nil {
-			return nil, err
+	level, skipped := false, false
+	if !alone {
+		if level, skipped, err = s.isLevel(up, nil); err == nil && !level {
+			held.Release()
+			held, err = s.lock(ctx, true)
 		}
 	}
+	if err == nil && !level {
+		skipped, err = s.makeLevel(up, held, now)
+	}
+	if err != nil {
+		return held, err
+	}
+	if skipped {
+		fmt.Fprintln(s.out(), "crate: setup has not passed for what this folder holds now, so the command runs in an environment that does not match it")
+	}
+	return held, held.Share()
 }
-
-// attempt says whether the workspace was made as one: it is one until its down, whoever asks.
-func (s *System) attempt() bool { return change.Note(s.spec.Checkout, kindNote) == Attempt }
 
 // Same says whether the workspace is what its folder asks for now, by the things podman keeps, and changes nothing.
 func (s *System) Same(ctx context.Context, things []Thing) (same bool, err error) {
-	if s.attempt() {
-		s.spec.Kind = Attempt
-	}
-	s.known = things
 	if s.image, err = devimage.Tag(devimage.Options{Root: s.spec.Checkout}); err != nil {
 		return false, err
 	}
-	return s.level(ctx, nil, false)
+	same, _, err = s.isLevel(ctx, things)
+	return same, err
 }
 
-// Services makes the services again, with their data, and the rest as Level does.
-func (s *System) Services(ctx context.Context) (*change.Held, error) {
-	s.again = stamp()
-	return s.Level(ctx)
+// isLevel says whether all is as the folder asks for, and changes nothing. It asks podman for what has the name alone, when
+// the caller has no things: nothing else can have the names of its things.
+func (s *System) isLevel(ctx context.Context, things []Thing) (level, skipped bool, err error) {
+	if things == nil {
+		if things, err = inventory(ctx, "--filter", "label="+nameLabel+"="+s.spec.Name); err != nil {
+			return false, false, err
+		}
+	}
+	v, err := s.look(ctx, things, asked{})
+	if err == nil {
+		err = s.refuse(v)
+	}
+	if err != nil || !v.whole {
+		return false, false, err
+	}
+	if level = s.compare(v); level {
+		steps := s.steps()
+		for _, p := range v.parts {
+			steps.at(p, false)
+		}
+		steps.end(nil)
+	}
+	return level, v.skipped, nil
 }
 
-func stamp() string { return fmt.Sprint(time.Now().UnixNano()) }
+// makeLevel makes all as the folder asks for. It looks again after each clear, and when setup is to run in another way.
+func (s *System) makeLevel(ctx context.Context, held *change.Held, now asked) (skipped bool, err error) {
+	for again := true; again; {
+		things, err := inventory(ctx)
+		if err != nil {
+			return false, err
+		}
+		v, err := s.look(ctx, things, now)
+		if err == nil {
+			err = s.refuse(v)
+		}
+		if err == nil {
+			err = s.begin(held, v)
+		}
+		if err != nil {
+			return false, err
+		}
+		if again, err = s.clear(ctx, held, v); err == nil && !again {
+			skipped = v.skipped
+			again, err = s.act(ctx, held, v)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return skipped, nil
+}
+
+// look reads what the folder asks for now, and what is there of it among the things.
+func (s *System) look(ctx context.Context, things []Thing, now asked) (v view, err error) {
+	folder := s.spec.Checkout
+	v = view{things: things, have: map[string]Thing{}, whole: change.Note(folder, wholeNote) != "",
+		asked: asked{cmp.Or(now.passed, change.Note(folder, passedNote)), cmp.Or(now.again, change.Note(folder, againNote))}}
+	if v.plan, err = s.plan(ctx, v.asked); err != nil {
+		return v, err
+	}
+	for _, t := range things {
+		v.have[t.Kind+" "+t.Name] = t
+	}
+	v.theirs = others(things, folder, s.spec.Name) // by name, whether the folder asks for it or not
+	for _, p := range v.parts {
+		if t, there := v.of(p); there && t.Folder() != folder && !slices.ContainsFunc(v.theirs, func(o Thing) bool { return o.Ref == t.Ref }) {
+			v.theirs = append(v.theirs, t)
+		}
+	}
+	v.gone = slices.DeleteFunc(Of(things, folder), func(t Thing) bool {
+		return t.Kind == volumeKind || slices.ContainsFunc(v.parts, func(p part) bool { return p.kind == t.Kind && p.name == t.Name })
+	})
+	at := slices.IndexFunc(v.parts, func(p part) bool { return p.name == setupName })
+	if s.spec.NoSetup && at >= 0 && change.Note(folder, setupName) != v.parts[at].key {
+		// its apps wait for setup too, and stay as they are, with all that an edit since would take away
+		v.skipped, v.parts, v.gone, v.secrets = true, v.parts[:at], nil, strings.Fields(change.Note(folder, secretsNote))
+	}
+	return v, nil
+}
+
+// of is what podman has for a part.
+func (v view) of(p part) (Thing, bool) {
+	t, there := v.have[p.kind+" "+p.name]
+	return t, there
+}
+
+// refuse is an error when the names are another's, or when an attempt is asked for where a person's workspace is up.
+func (s *System) refuse(v view) error {
+	if len(v.theirs) > 0 {
+		return conflict(s.spec.Name, v.theirs)
+	}
+	if s.kind == Attempt && change.Note(s.spec.Checkout, kindNote) != Attempt && len(Of(v.things, s.spec.Checkout)) > 0 {
+		return fmt.Errorf("this checkout's workspace %s is up: an attempt runs in a worktree of its own, so run crate down first", s.spec.Name)
+	}
+	return nil
+}
+
+// begin places the workspace on the machine, and notes what it was asked for and what it may have that has no label, before
+// anything of it is made.
+func (s *System) begin(held *change.Held, v view) error {
+	images := ""
+	for _, a := range s.spec.Apps {
+		images += s.appPod(a) + " "
+	}
+	_, err := s.place()
+	return errors.Join(err, held.SetNote(change.NameNote, s.spec.Name), held.SetNote(passedNote, v.asked.passed), held.SetNote(againNote, v.asked.again),
+		held.SetNote(secretsNote, strings.TrimSpace(change.Note(held.Folder, secretsNote)+" "+strings.Join(v.secrets, " "))),
+		held.SetNote(kindNote, s.kind), held.SetNote(imagesNote, images))
+}
+
+// clear drops all that runs of a workspace that a killed or failed podman left half made. A check is always cleared, of all
+// but its bases (clearCheck). It says whether it did, and so whether to look again.
+func (s *System) clear(ctx context.Context, held *change.Held, v view) (cleared bool, err error) {
+	switch {
+	case v.whole:
+		return false, nil
+	case isCheck(s.kind):
+		return s.clearCheck(ctx, held, v)
+	}
+	return true, held.While(wholeNote, "whole", func() error { return dropAll(ctx, held, v.things, s.spec.Router, s.out()) })
+}
+
+// compare says whether all is as the folder asks for.
+func (s *System) compare(v view) (level bool) {
+	return len(v.gone) == 0 && change.Note(s.spec.Checkout, secretsNote) == strings.Join(v.secrets, " ") &&
+		!slices.ContainsFunc(v.parts, func(p part) bool { return s.differs(v, p) })
+}
+
+// differs says whether a part is not there, was made from something else, or does not run. A step is there when its note holds
+// its key, and the note is read now, since what is made before it may undo it.
+func (s *System) differs(v view, p part) bool {
+	if p.kind == stepKind {
+		note := change.Note(s.spec.Checkout, p.name)
+		return note != p.key && !(s.spec.Command && note == unwell+p.key)
+	}
+	t, there := v.of(p)
+	switch {
+	case !there || t.Labels[keyLabel] != p.key:
+		return true
+	case p.app != "" && p.kind == podKind && s.spec.Command: // an app that stopped by itself holds no command back
+		return !t.Running
+	}
+	return !t.Whole
+}
+
+// act makes each part that differs what the folder asks for, in the plan's order, and records its steps. It says whether to
+// look again: a check's setup that cannot fill its bases runs in another way.
+func (s *System) act(ctx context.Context, held *change.Held, v view) (again bool, err error) {
+	steps := s.steps()
+	defer func() { steps.end(err) }()
+	for _, p := range v.parts {
+		todo := s.differs(v, p)
+		if steps.at(p, todo); !todo {
+			continue
+		}
+		if p.kind == stepKind {
+			err = s.takeStep(ctx, held, p)
+		} else {
+			err = s.makeThing(ctx, held, v, p)
+		}
+		if errors.Is(err, errRefused) {
+			return true, held.SetNote(basesNote, each+p.key)
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	steps.end(nil)
+	for _, t := range v.gone {
+		if err := held.While(wholeNote, "whole", func() error { return drop(ctx, t, s.out()) }); err != nil {
+			return false, err
+		}
+	}
+	return false, errors.Join(dropNoted(ctx, held, secretsNote, v.secrets, s.out()), held.SetNote(secretsNote, strings.Join(v.secrets, " ")))
+}
+
+// steps are those of a run's record, one after the other: each has the parts that follow one another in it.
+type steps struct {
+	run   *record.Run
+	check bool
+	name  string // of the one that is recorded now
+	now   *record.Step
+}
+
+func (s *System) steps() *steps { return &steps{run: s.spec.Record, check: isCheck(s.kind)} }
+
+// at is where the record is now: at a part, which is to do or is level. A workspace's setup is a step only when it runs. Of a
+// check only what is done is a step, but its setup always is.
+func (r *steps) at(p part, todo bool) {
+	if of := p.step + p.app; of != r.name && (todo || (p.step == record.Setup) == r.check) {
+		r.end(nil)
+		if r.name = of; p.step != "" {
+			r.now = r.run.Step(p.step).For(p.app)
+		}
+	}
+}
+
+func (r *steps) end(err error) {
+	r.now.End(err)
+	r.now = nil
+}
+
+// takeStep does a step, and its note says so once it has passed.
+func (s *System) takeStep(ctx context.Context, held *change.Held, p part) error {
+	err := held.While(p.name, p.key, func() error { return p.make(ctx) })
+	switch {
+	case err == nil || ctx.Err() != nil || isCheck(s.kind):
+		return err
+	case s.spec.Command && p.app != "":
+		fmt.Fprintf(s.out(), "crate: the command runs, though not all of its workspace does: %v\n", err)
+		return held.SetNote(p.name, unwell+p.key)
+	case p.name == setupName:
+		return fmt.Errorf("%w\nto mend it from inside the workspace: crate run --no-setup <command>", err)
+	}
+	return err
+}
+
+// makeThing makes a thing, or starts it when it is there as it should be and only does not run. The step that it undoes is to
+// do again.
+func (s *System) makeThing(ctx context.Context, held *change.Held, v view, p part) error {
+	t, there := v.of(p)
+	same := there && t.Labels[keyLabel] == p.key
+	if p.undoes != "" {
+		if err := held.SetNote(p.undoes, ""); err != nil {
+			return err
+		}
+	}
+	return held.While(wholeNote, "whole", func() error {
+		switch {
+		case same && p.kind == podKind:
+			return s.startPod(ctx, t.Ref, s.placed)
+		case same:
+			_, err := s.call(ctx, "start", t.Ref)
+			return err
+		case there && (p.kind == containerKind || p.app != ""): // --replace leaves the volumes of a container's image, and waits for an app
+			return errors.Join(drop(ctx, t, s.out()), p.make(ctx))
+		}
+		return p.make(ctx)
+	})
+}
 
 // lock holds the workspace's name for the change, and says for whom when it has to wait. Its folder is seen by that.
 func (s *System) lock(ctx context.Context, alone bool) (*change.Held, error) {
@@ -110,159 +390,3 @@ func (s *System) lock(ctx context.Context, alone bool) (*change.Held, error) {
 	}
 	return held, change.Seen(s.spec.Checkout)
 }
-
-// level compares each part with what is there, and says whether they are the same. With act it makes them the same,
-// but after a podman that was killed or failed it only clears what that left, and the next look makes it all again.
-func (s *System) level(ctx context.Context, held *change.Held, act bool) (same bool, err error) {
-	things := s.known
-	if things == nil {
-		var filters []string
-		if !act { // to see that all is as it should be, what has the name is enough: nothing else can have the names of its things
-			filters = []string{"--filter", "label=" + nameLabel + "=" + s.spec.Name}
-		}
-		if things, err = inventory(ctx, filters...); err != nil {
-			return false, err
-		}
-	}
-	have := map[string]Thing{}
-	for _, t := range things {
-		have[t.Kind+" "+t.Name] = t
-	}
-	passed := cmp.Or(s.passed, change.Note(s.spec.Checkout, passedNote))
-	parts, secrets, err := s.parts(ctx, passed)
-	if err != nil {
-		return false, err
-	}
-	theirs := others(things, s.spec.Checkout, s.spec.Name) // by name, whether the folder asks for it or not
-	for _, p := range parts {
-		if t, there := have[p.kind+" "+p.name]; there && t.Folder() != s.spec.Checkout && !slices.ContainsFunc(theirs, func(o Thing) bool { return o.Ref == t.Ref }) {
-			theirs = append(theirs, t)
-		}
-	}
-	if len(theirs) > 0 {
-		return false, conflict(s.spec.Name, theirs)
-	}
-	if s.spec.Kind == Attempt && !s.attempt() && len(Of(things, s.spec.Checkout)) > 0 {
-		return false, fmt.Errorf("this checkout's workspace %s is up: an attempt runs in a worktree of its own, so run crate down first", s.spec.Name)
-	}
-	wanted, images := strings.Join(secrets, " "), ""
-	for _, a := range s.spec.Apps {
-		images += s.appPod(a) + " "
-	}
-	whole := change.Note(s.spec.Checkout, networkKind) != ""
-	if !whole && !act {
-		return false, nil
-	}
-	if act {
-		_, err = s.place()
-		err = errors.Join(err, held.SetNote(change.NameNote, s.spec.Name), held.SetNote(passedNote, passed),
-			held.SetNote(againNote, cmp.Or(s.again, change.Note(s.spec.Checkout, againNote))),
-			held.SetNote(secretsNote, strings.TrimSpace(change.Note(s.spec.Checkout, secretsNote)+" "+wanted)),
-			held.SetNote(kindNote, s.spec.Kind), held.SetNote(imagesNote, images))
-		if err != nil {
-			return false, err
-		}
-	}
-	if !whole && gate(s.spec.Kind) {
-		other := func(t Thing) bool { return !slices.Contains(strings.Fields(s.kept), t.Name) }
-		// only the bases that this check wants are there, once the one before it took all else with it
-		whole = s.clean && !slices.ContainsFunc(Of(things, s.spec.Checkout), other)
-		if err := held.SetNote(setupName, s.kept); err != nil {
-			return false, err
-		}
-		if !whole {
-			return false, held.While(networkKind, "whole", func() error { return Remove(ctx, held, change.Asked(held.Folder), nil, s.out()) })
-		}
-		if err := held.SetNote(networkKind, "whole"); err != nil {
-			return false, err
-		}
-	}
-	if !whole {
-		return false, held.While(networkKind, "whole", func() error { return dropAll(ctx, held, things, s.spec.Router, s.out()) })
-	}
-	for _, t := range Of(things, s.spec.Checkout) { // what the folder does not ask for now goes, but never its data
-		if t.Kind != volumeKind && !slices.ContainsFunc(parts, func(p part) bool { return p.kind == t.Kind && p.name == t.Name }) {
-			parts = append(parts, part{kind: t.Kind, name: t.Name, key: "gone", undoes: "gone", make: func() error { return drop(ctx, t, s.out()) }})
-		}
-	}
-	if at := slices.IndexFunc(parts, func(p part) bool { return p.name == setupName }); s.spec.NoSetup && at >= 0 && change.Note(s.spec.Checkout, setupName) != parts[at].key {
-		s.skipped, parts, wanted = true, parts[:at], change.Note(s.spec.Checkout, secretsNote) // its apps wait for setup too, and stay as they are
-		secrets = strings.Fields(wanted)
-	}
-	differs := func(p part) bool {
-		t, there := have[p.kind+" "+p.name]
-		switch note := change.Note(s.spec.Checkout, p.name); {
-		case p.kind == stepKind:
-			return note != p.key && !(s.spec.Command && note == unwell+p.key)
-		case !there || t.Labels[keyLabel] != p.key:
-			return true
-		case p.app != "" && p.kind == podKind && s.spec.Command: // an app that stopped by itself holds no command back
-			return !t.Running
-		}
-		return !t.Whole
-	}
-	if !act && (slices.ContainsFunc(parts, differs) || change.Note(s.spec.Checkout, secretsNote) != wanted) {
-		return false, nil
-	}
-	var step *record.Step
-	defer func() { step.End(err) }()
-	at := "" // the step that is recorded now
-	for _, p := range parts {
-		todo := differs(p)
-		// a workspace's setup is a step only when it runs. Of a check only what is done is a step, but its setup always is
-		if of := p.step + p.app; of != at && (todo || (p.step == record.Setup) == gate(s.spec.Kind)) {
-			step.End(nil)
-			if step, at = nil, of; p.step != "" {
-				step = s.spec.Record.Step(p.step).For(p.app)
-			}
-		}
-		if !todo {
-			continue
-		}
-		t, there := have[p.kind+" "+p.name]
-		same := there && t.Labels[keyLabel] == p.key
-		do := p.make
-		switch {
-		case same && p.kind == podKind:
-			do = func() error { return s.startPod(ctx, t.Ref, s.placed) }
-		case same:
-			do = func() error { _, err := s.call(ctx, "start", t.Ref); return err }
-		case there && (p.kind == containerKind || p.app != ""): // --replace leaves the volumes of a container's image, and waits for an app
-			do = func() error { return errors.Join(drop(ctx, t, s.out()), p.make()) }
-		}
-		note, text := p.name, p.key
-		if p.kind != stepKind {
-			note, text = networkKind, "whole"
-			if p.undoes != "" {
-				err = held.SetNote(p.undoes, "")
-			}
-			if err != nil {
-				return false, err
-			}
-		}
-		err := held.While(note, text, do)
-		if errors.Is(err, errRefused) {
-			return false, held.SetNote(setupName, each+p.key)
-		}
-		if err != nil && ctx.Err() == nil && s.spec.Command && p.kind == stepKind && p.app != "" {
-			fmt.Fprintf(s.out(), "crate: the command runs, though not all of its workspace does: %v\n", err)
-			err = held.SetNote(note, unwell+text)
-		}
-		if err != nil && ctx.Err() == nil && p.name == setupName && !gate(s.spec.Kind) {
-			err = fmt.Errorf("%w\nto mend it from inside the workspace: crate run --no-setup <command>", err)
-		}
-		if err != nil {
-			return false, err
-		}
-	}
-	if act {
-		err = errors.Join(dropNoted(ctx, held, secretsNote, secrets, s.out()), held.SetNote(secretsNote, wanted))
-	}
-	return err == nil, err
-}
-
-// setupName is the step of [tools] setup, and its note.
-const setupName = "setup"
-
-// unwell begins the note of an app that did not pass its health command: up asks again, and a command does not wait for it.
-const unwell = "unwell "

@@ -1,7 +1,6 @@
 package system
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,7 +10,9 @@ import (
 	"syscall"
 
 	"github.com/matta-kelly/crate/internal/change"
+	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/router"
 	"go.yaml.in/yaml/v3"
@@ -23,162 +24,262 @@ type part struct {
 	kind, name string
 	key        string // changes with all it is made from
 	undoes     string // the step that is to do again once this thing is made or started
-	step, app  string // the step of the record it belongs to, "" for none, and the app that step is of
-	make       func() error
+	make       func(context.Context) error
+	step, app  string // the step of the record it belongs to, "" for none, and the app that step is of (in)
 }
 
-// parts is all the workspace is made of, in the order it is made: its network, its services, its tools member and its
-// setup, its apps, which run what setup made, and the routes to them. secrets are podman's, which the apps' plays make.
-func (s *System) parts(ctx context.Context, passed string) (parts []part, secrets []string, err error) {
-	decl, services, err := s.read()
+// plan is all that a workspace is made of, in the order it is made.
+type plan struct {
+	parts   []part
+	secrets []string // podman's, which the apps' plays make
+	bases   bases    // of a check
+}
+
+// source is what the parts are made from, read once.
+type source struct {
+	decl     declaration.Declaration
+	services []Service
+	folders  []string // of the tools volumes
+	apps     []shaped
+	tools    member.Spec
+	router   string // the env of an app that is the router's URL (routerEnv)
+	setup    string // the key of what setup is made from
+	mounted  string // what the disk knows the mounted folders by
+	asked    asked
+}
+
+// plan is the parts of the workspace: its network, its services, its tools member and its setup, its apps, which run what
+// setup made, and the routes to them. A check's setup comes before its tools member, when it fills bases (check.go).
+func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
+	src, err := s.source(ctx, now)
 	if err != nil {
-		return nil, nil, err
+		return p, err
 	}
-	folders, err1 := decl.Tools.Folders()
-	apps, err2 := s.shapes(decl)
-	tools, err3 := s.toolsSpec(decl, folders)
-	env, err4 := s.appEnv(apps)
-	routerEnv, err5 := s.routerEnv(apps)
-	// setup is made from the image, which holds the [dev] inputs (they name the lockfiles) as they are committed, and from
-	// what the folder now holds of them that is not. The last path is no file: with no path at all, git gives all edits
-	edits, err6 := change.Git(s.spec.Checkout, slices.Concat([]string{"diff", "--no-ext-diff", "--binary", "HEAD", "--"}, decl.Dev.Inputs, []string{".git/none"})...)
-	setup := specKey([]string{s.setupKey(decl, folders), edits})
-	mounted, err7 := s.mounted()
-	if err := errors.Join(fault.Change(err1), err2, err3, err4, err5, err6, err7); err != nil {
-		return nil, nil, err
+	first := "" // the network is of the services' step, when there are any
+	if len(src.services) > 0 {
+		first = record.Services
 	}
-	// a workspace's setup is done again once something it may have written to is new. A check's is done by its bases alone
-	undoes, bases, fills := setupName, "", false
-	if gate(s.spec.Kind) {
-		undoes, bases = "", s.bases(decl, setup, tools.Volumes)
-		fills = !strings.HasPrefix(s.kept, each)
+	undoes := setupName // a volume or a tools member that is new has nothing of what setup made
+	if isCheck(s.kind) {
+		undoes, p.bases = "", s.basesOf(src)
 	}
-	when, names := "", strings.Fields(passed) // when names were passed, then each
-	if len(names) > 0 {
-		when, names = names[0], names[1:]
+	p.parts = in(first, "", s.networkPart())
+	for _, service := range src.services {
+		p.parts = append(p.parts, in(record.Services, "", s.serviceParts(service, undoes, src.asked.again)...)...)
 	}
-	again := cmp.Or(s.again, change.Note(s.spec.Checkout, againNote))
-	at, app := "", "" // the step of the record that what is added now belongs to
-	add := func(kind, name, key, undoes string, do func() error) {
-		parts = append(parts, part{kind, name, key, undoes, at, app, do})
-	}
-	ground := func(kind, name, undoes string, args ...string) {
-		key := strings.Join(args, " ")
-		add(kind, name, key, undoes, func() error {
-			_, err := s.call(ctx, slices.Concat([]string{kind, "create"}, args, s.labels(key), []string{name})...)
-			return err
-		})
-	}
-	// pod is a document's Pod: keyed is what its key is made from, and document gives what is played
-	pod := func(name, keyed, aliases, also string, document func() (string, error)) (key string) {
-		args, of := []string{"--replace", "--network", s.spec.Name + ":alias=" + aliases}, app
-		if gate(s.spec.Kind) {
-			args = args[1:] // it starts with no pod
+	if p.bases.fill() {
+		p.parts = slices.Concat(p.parts, in(record.Setup, "", append(s.volumeParts(src.tools, basesNote), s.primePart(src, p.bases))...),
+			in(record.Tools, "", s.toolsPart(src, undoes, true)))
+	} else {
+		p.parts = slices.Concat(p.parts, in(record.Tools, "", append(s.volumeParts(src.tools, undoes), s.toolsPart(src, undoes, false))...))
+		if src.decl.Tools.Setup != "" {
+			p.parts = append(p.parts, in(record.Setup, "", s.setupPart(src))...)
 		}
-		key = specKey(append(args, keyed, also))
-		add(podKind, name, key, "ready "+name, func() error {
-			text, err := document()
-			if err == nil {
-				text, err = label(text, name, append(s.labels(key), "--label="+appLabel+"="+of))
-			}
-			if err != nil {
-				return err
-			}
-			return s.playDocument(ctx, text, args, s.placed)
-		})
-		return key
-	}
-	if len(services) > 0 {
-		at = record.Services
-	}
-	network := []string{"--opt", "isolate=strict"}
-	if s.spec.Kind == Attempt {
-		network = append(network, "--internal") // it has no way out
-	}
-	ground(networkKind, s.spec.Name, "routes", network...)
-	for _, service := range services {
-		for _, v := range emptyDirs(service.Document) {
-			ground(volumeKind, v, undoes) // made here, since kube play takes one that is there, and labels none it makes
-		}
-		pod(service.Name, service.Document, service.Alias, again, func() (string, error) { return service.Document, nil })
-	}
-	at = record.Tools
-	if fills {
-		at = record.Setup
-	}
-	for i, v := range tools.Volumes {
-		ground(volumeKind, v.Name, map[bool]string{false: undoes, true: setupName}[fills])
-		tools.Volumes[i].Overlay = fills
-	}
-	if fills {
-		add(stepKind, setupName, bases, "", func() error { return s.prime(ctx, decl, folders) })
-	}
-	at = record.Tools
-	tools.Network, tools.Env = s.spec.Name, append(tools.Env, env...)
-	key := specKey(append(s.runArgs(tools), mounted))
-	tools.Labels = s.labels(key)
-	add(containerKind, tools.Name, key, undoes, func() error {
-		tools.Placement = s.placed
-		_, err := s.call(ctx, s.runArgs(tools)...)
-		return err
-	})
-	if at = record.Setup; decl.Tools.Setup != "" && !fills {
-		name := map[bool]string{false: setupName, true: "setup of this run"}[gate(s.spec.Kind)]
-		add(stepKind, name, setup, "", func() error { return s.setup(ctx, decl.Tools.Setup) })
 	}
 	var routes []router.Route
-	for _, sh := range apps {
+	for _, sh := range src.apps {
 		if !s.runs(sh.app) {
 			continue
 		}
-		at, app = "", "" // a build has a step of its own
-		shape := func(value func(string) string) (Render, error) {
-			return s.shape(sh.app, "", s.dev(sh.app, folders, routerEnv, names, value))
-		}
-		if gate(s.spec.Kind) {
-			add(stepKind, "build "+sh.app.Name, "built", "", func() error { return s.build(ctx, sh) })
-			shape = func(func(string) string) (Render, error) {
-				return s.shape(sh.app, "localhost/"+s.appPod(sh.app.Name), nil)
-			}
-		}
-		at, app = record.App, sh.app.Name
-		// a name's value is in no key, as a key is a label: when it was passed stands for it
-		r, err := shape(func(string) string { return when })
+		render, err := s.appRender(src, sh.app, func(string) string { return src.asked.when() })
 		if err != nil {
-			return nil, nil, fault.Change(err)
+			return p, fault.Change(err)
 		}
-		secrets = append(secrets, r.Secrets...)
-		for _, v := range slices.Concat(emptyDirs(r.Document), r.Files) {
-			ground(volumeKind, v, "")
+		if isCheck(s.kind) {
+			p.parts = append(p.parts, s.buildPart(sh)) // a build records a step of its own
 		}
-		key := pod(r.Pod, r.Document, app+",alias="+r.Pod, setup+mounted, func() (string, error) {
-			for _, name := range names {
+		p.parts = append(p.parts, in(record.App, sh.app.Name, s.appParts(src, sh.app, render)...)...)
+		p.secrets = append(p.secrets, render.Secrets...)
+		for _, port := range render.Ports {
+			routes = append(routes, router.Route{Name: port.Name, Target: render.Pod, Port: port.Port})
+		}
+	}
+	if s.kind == Work {
+		p.parts = append(p.parts, s.routesPart(routes))
+	}
+	return p, nil
+}
+
+// in puts parts in a step of the record, of an app or of none.
+func in(step, app string, parts ...part) []part {
+	for i := range parts {
+		parts[i].step, parts[i].app = step, app
+	}
+	return parts
+}
+
+// source reads the folder, and refuses what cannot be made before anything starts.
+func (s *System) source(ctx context.Context, now asked) (src source, err error) {
+	src.asked = now
+	if src.decl, src.services, err = s.read(); err != nil {
+		return src, err
+	}
+	folders, wrong := src.decl.Tools.Folders()
+	apps, err := s.shapes(src.decl)
+	if err := errors.Join(fault.Change(wrong), err); err != nil {
+		return src, err
+	}
+	src.folders, src.apps = folders, apps
+	if src.tools, err = s.toolsSpec(src.decl, src.folders); err != nil {
+		return src, err
+	}
+	if src.router, err = s.routerEnv(src.apps); err != nil {
+		return src, err
+	}
+	src.tools.Network, src.tools.Env = s.spec.Name, append(src.tools.Env, s.appEnv(src.apps, src.router)...)
+	// setup is made from the image, which holds the [dev] inputs (they name the lockfiles) as they are committed, and from
+	// what the folder now holds of them that is not. The last path is no file: with no path at all, git gives all edits
+	edits, err := change.Git(s.spec.Checkout, slices.Concat([]string{"diff", "--no-ext-diff", "--binary", "HEAD", "--"}, src.decl.Dev.Inputs, []string{".git/none"})...)
+	if err != nil {
+		return src, err
+	}
+	src.setup = specKey([]string{s.setupKey(src.decl, src.folders), edits})
+	src.mounted, err = s.mounted()
+	return src, err
+}
+
+// when is when names were passed, which stands for their values in a key: a key is a label, and holds no value.
+func (a asked) when() string {
+	when, _, _ := strings.Cut(a.passed, " ")
+	return when
+}
+
+// names are the names that were passed.
+func (a asked) names() []string {
+	_, names, _ := strings.Cut(a.passed, " ")
+	return strings.Fields(names)
+}
+
+// networkPart is the network, whose routes are to make again when it is new.
+func (s *System) networkPart() part {
+	args := []string{"--opt", "isolate=strict"}
+	if s.kind == Attempt {
+		args = append(args, "--internal") // it has no way out
+	}
+	return s.createPart(networkKind, s.spec.Name, "routes", args...)
+}
+
+// createPart is a network or a volume. Crate makes the volumes itself, since kube play takes one that is there, and labels
+// none that it makes.
+func (s *System) createPart(kind, name, undoes string, args ...string) part {
+	key := strings.Join(args, " ")
+	return part{kind: kind, name: name, key: key, undoes: undoes, make: func(ctx context.Context) error {
+		_, err := s.call(ctx, slices.Concat([]string{kind, "create"}, args, s.labels(key), []string{name})...)
+		return err
+	}}
+}
+
+// serviceParts are a service's volumes and its Pod, which is made again when the services are asked for again.
+func (s *System) serviceParts(service Service, undoes, again string) (parts []part) {
+	for _, v := range emptyDirs(service.Document) {
+		parts = append(parts, s.createPart(volumeKind, v, undoes))
+	}
+	return append(parts, s.podPart(pod{name: service.Name, keyed: service.Document, aliases: service.Alias, also: again,
+		document: func() (string, error) { return service.Document, nil }}))
+}
+
+// volumeParts are the tools volumes.
+func (s *System) volumeParts(tools member.Spec, undoes string) (parts []part) {
+	for _, v := range tools.Volumes {
+		parts = append(parts, s.createPart(volumeKind, v.Name, undoes))
+	}
+	return parts
+}
+
+// toolsPart is the tools member, over its volumes themselves or, with overlay, over what they hold as bases.
+func (s *System) toolsPart(src source, undoes string, overlay bool) part {
+	tools := src.tools
+	tools.Volumes = slices.Clone(tools.Volumes)
+	for i := range tools.Volumes {
+		tools.Volumes[i].Overlay = overlay
+	}
+	key := specKey(append(s.runArgs(tools), src.mounted))
+	tools.Labels = s.labels(key)
+	return part{kind: containerKind, name: tools.Name, key: key, undoes: undoes, make: func(ctx context.Context) error {
+		tools.Placement = s.placed
+		_, err := s.call(ctx, s.runArgs(tools)...)
+		return err
+	}}
+}
+
+// setupPart is [tools] setup in the tools member. In a check it is a step of the run alone: its own note goes with the run.
+func (s *System) setupPart(src source) part {
+	return part{kind: stepKind, name: setupName, key: src.setup, make: func(ctx context.Context) error { return s.setup(ctx, src.decl.Tools.Setup) }}
+}
+
+// appRender is an app's definition as this kind runs it: a check its built image, any other its dev server, with each name
+// that was passed at its value.
+func (s *System) appRender(src source, a declaration.App, value func(name string) string) (Render, error) {
+	if isCheck(s.kind) {
+		return s.shape(a, "localhost/"+s.appPod(a.Name), nil)
+	}
+	return s.shape(a, "", s.dev(a, src.folders, src.router, src.asked.names(), value))
+}
+
+// buildPart is the image of an app of a check.
+func (s *System) buildPart(sh shaped) part {
+	return part{kind: stepKind, name: "build " + sh.app.Name, key: "built", make: func(ctx context.Context) error { return s.build(ctx, sh) }}
+}
+
+// appParts are an app's volumes, its Pod and, when it has a health command, the wait for it to pass.
+func (s *System) appParts(src source, a declaration.App, r Render) (parts []part) {
+	for _, v := range slices.Concat(emptyDirs(r.Document), r.Files) {
+		parts = append(parts, s.createPart(volumeKind, v, ""))
+	}
+	runs := s.podPart(pod{name: r.Pod, keyed: r.Document, aliases: a.Name + ",alias=" + r.Pod, also: src.setup + src.mounted, app: a.Name,
+		document: func() (string, error) {
+			for _, name := range src.asked.names() {
 				if _, there := os.LookupEnv(name); !there {
-					return "", fmt.Errorf("app %s is to be made again, and up -e gave it %s, whose value crate keeps nowhere: run crate up with each -e again", sh.app.Name, name)
+					return "", fmt.Errorf("app %s is to be made again, and up -e gave it %s, whose value crate keeps nowhere: run crate up with each -e again", a.Name, name)
 				}
 			}
-			r, err := shape(os.Getenv)
+			r, err := s.appRender(src, a, os.Getenv)
 			return r.Document, err
-		})
-		if r.Health {
-			add(stepKind, "ready "+r.Pod, key, "", func() error { return s.ready(ctx, r.Container) })
-		}
-		for _, p := range r.Ports {
-			routes = append(routes, router.Route{Name: p.Name, Target: r.Pod, Port: p.Port})
-		}
+		}})
+	parts = append(parts, runs)
+	if r.Health {
+		parts = append(parts, part{kind: stepKind, name: "ready " + r.Pod, key: runs.key, make: func(ctx context.Context) error { return s.ready(ctx, r.Container) }})
 	}
-	if at, app = "", ""; s.spec.Kind == Work {
-		add(stepKind, "routes", specKey([]string{fmt.Sprint(routes)}), "", func() error {
-			if len(routes) == 0 {
-				return s.spec.Router.Remove(s.spec.Name, s.spec.Name)
-			}
-			if err := s.spec.Router.Add(s.spec.Name, s.spec.Name, routes); err != nil {
-				return fmt.Errorf("app: its routes: %w", err)
-			}
-			return nil
-		})
+	return parts
+}
+
+// pod is the Pod of a document, a service's or an app's.
+type pod struct {
+	name, aliases string
+	keyed, also   string                 // what its key is made from: the document with no value in it, and what else it is made again for
+	app           string                 // the app it is, "" for a service
+	document      func() (string, error) // what is played
+}
+
+func (s *System) podPart(p pod) part {
+	args := []string{"--network", s.spec.Name + ":alias=" + p.aliases}
+	if !isCheck(s.kind) { // a check starts with no pod
+		args = append([]string{"--replace"}, args...)
 	}
-	return parts, secrets, nil
+	key := specKey(append(slices.Clone(args), p.keyed, p.also))
+	return part{kind: podKind, name: p.name, key: key, undoes: "ready " + p.name, make: func(ctx context.Context) error {
+		text, err := p.document()
+		if err == nil {
+			text, err = label(text, p.name, append(s.labels(key), "--label="+appLabel+"="+p.app))
+		}
+		if err != nil {
+			return err
+		}
+		return s.playDocument(ctx, text, args, s.placed)
+	}}
+}
+
+// routesPart is the router's routes to the apps' ports.
+func (s *System) routesPart(routes []router.Route) part {
+	return part{kind: stepKind, name: "routes", key: specKey([]string{fmt.Sprint(routes)}), make: func(context.Context) error {
+		if len(routes) == 0 {
+			return s.spec.Router.Remove(s.spec.Name, s.spec.Name)
+		}
+		if err := s.spec.Router.Add(s.spec.Name, s.spec.Name, routes); err != nil {
+			return fmt.Errorf("app: its routes: %w", err)
+		}
+		return nil
+	}}
 }
 
 // mounted is what the disk knows the mounted folders by. A container that runs keeps the folder it began with, though that was

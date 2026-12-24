@@ -52,7 +52,7 @@ func TestTheGatesCaseThroughTheAPI(t *testing.T) {
 				t.Errorf("the extra env: expected seen, got %q", got)
 			}
 
-			if err := w.sys.Remove(); err != nil {
+			if err := w.sys.End(); err != nil {
 				t.Fatalf("Remove: %v", err)
 			}
 			if got := w.podmanOK("run", "--rm", "-v", keep+":/v", alpine, "cat", "/v/out"); strings.TrimSpace(got) != "written" {
@@ -91,7 +91,7 @@ func TestUpPastItsLimitLeavesNothing(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) && !strings.Contains(strings.ToLower(err.Error()), "limit") {
 		t.Errorf("Up past its ctx: expected it to say it ran past its limit, got %v", err)
 	}
-	if err := w.sys.Remove(); err != nil {
+	if err := w.sys.End(); err != nil {
 		t.Error(err)
 	}
 	w.mustLeaveNothing() // its setup did not end, so it has no base
@@ -200,7 +200,7 @@ func TestAFailedImageReturnsItsCallErrorAndKeepsItsPlaceUntilRemove(t *testing.T
 	if got := ops(); got != "Hold Place " {
 		t.Errorf("the machine's calls: %s", got)
 	}
-	if err := w.sys.Remove(); err != nil {
+	if err := w.sys.End(); err != nil {
 		t.Fatal(err)
 	}
 	if got := ops(); got != "Hold Place Release " {
@@ -255,7 +255,7 @@ func TestARemovalThatFailsNamesWhatIsLeftAndTheNextCheckFinishes(t *testing.T) {
 	path := os.Getenv("PATH")
 	podmanWrapper(t, "network rm")
 
-	err := w.sys.Remove()
+	err := w.sys.End()
 	if err == nil || !strings.Contains(err.Error(), w.name) {
 		t.Fatalf("a down whose network rm fails: expected an error that names what is left (%q), got %v", w.name, err)
 	}
@@ -296,7 +296,7 @@ func warmRun(t *testing.T, w *world) (count int, leak bool) {
 	count = strings.Count(w.mustRun("cat", "node_modules/count"), "x")
 	leak = w.run("test", "-e", "node_modules/leak").code == 0
 	w.mustRun("sh", "-c", "echo leak > node_modules/leak")
-	if err := w.sys.Remove(); err != nil {
+	if err := w.sys.End(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	return count, leak
@@ -392,7 +392,7 @@ func TestWhatAKilledCheckLeftIsEndedByTheNext(t *testing.T) {
 		if err := next.sys.Hold(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if err := next.sys.Remove(); err != nil {
+		if err := next.sys.End(); err != nil {
 			t.Fatal(err)
 		}
 	}

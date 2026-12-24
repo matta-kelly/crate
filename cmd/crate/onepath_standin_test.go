@@ -945,7 +945,7 @@ func TestARoundEndsOnlyWhatAKilledCheckLeft(t *testing.T) {
 	}
 	base := w.name + "-check-node-modules"
 	w.put("state", filepath.Join("crate/changes", filepath.Base(note(dir)), "kind"), "check")
-	w.put("state", filepath.Join("crate/changes", filepath.Base(note(dir)), "setup"), "key "+base)
+	w.put("state", filepath.Join("crate/changes", filepath.Base(note(dir)), "bases"), "key "+base)
 	w.idle(dir, day)
 	w.quiet()
 	was := w.kept()

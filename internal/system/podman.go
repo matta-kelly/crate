@@ -70,7 +70,7 @@ func (s *System) isRemote() bool {
 
 // place is the system's slice on its machine, kept for the podman calls that write the store (call).
 func (s *System) place() (machine.Placement, error) {
-	placement, err := s.m.Place(s.spec.Kind, s.spec.Name)
+	placement, err := s.m.Place(s.kind, s.spec.Name)
 	if err != nil {
 		return "", err
 	}

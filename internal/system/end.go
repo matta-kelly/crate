@@ -20,7 +20,7 @@ import (
 	"github.com/matta-kelly/crate/internal/process"
 )
 
-// How a workspace ends: by its owner (Down), once it landed (Land), as a check (Remove, gate.go), or by the timer (Stop, Remove).
+// How a workspace ends: by its owner (Down), once it landed (Land), as a check (End, check.go), or by the timer (Stop, Remove).
 // All but a stop go by Remove, with a proof that the change ended.
 
 // Down ends the change for its owner: all it runs and its data, never its folder, and nothing that is not its own. With
@@ -84,7 +84,7 @@ func (s *System) Land(ctx context.Context, sent, as string) error {
 
 // Stop stops all that runs of the change held. Its data stays.
 func Stop(ctx context.Context, held *change.Held, things []Thing) error {
-	return held.While(networkKind, change.Note(held.Folder, networkKind), func() (err error) {
+	return held.While(wholeNote, change.Note(held.Folder, wholeNote), func() (err error) {
 		for _, t := range Of(things, held.Folder) {
 			how := map[string]string{podKind: "pod stop -t 10", containerKind: "stop -t 0"}[t.Kind] // a tools member only sleeps
 			if t.Running {
@@ -120,12 +120,12 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 	if err != nil {
 		return err
 	}
-	if err := held.While(networkKind, "", func() error { return dropAll(ctx, held, all, router, out) }); err != nil {
+	if err := held.While(wholeNote, "", func() error { return dropAll(ctx, held, all, router, out) }); err != nil {
 		return err
 	}
 	kept := "" // a check's bases, for the next one in its folder
-	if there, err := change.There(held.Folder); err == nil && there && gate(change.Note(held.Folder, kindNote)) {
-		kept = change.Note(held.Folder, setupName)
+	if there, err := change.There(held.Folder); err == nil && there && isCheck(change.Note(held.Folder, kindNote)) {
+		kept = change.Note(held.Folder, basesNote)
 	}
 	// its volumes are left, but those that podman removed with a pod
 	all, err = list(ctx, volumeKind, []string{"volume", "ls", "--filter", "label=" + folderLabel + "=" + held.Folder})
@@ -138,7 +138,7 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 		err = held.Forget()
 	}
 	if err == nil && kept != "" {
-		err = held.SetNote(setupName, kept)
+		err = held.SetNote(basesNote, kept)
 	}
 	return err
 }
