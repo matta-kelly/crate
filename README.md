@@ -533,6 +533,9 @@ prints the check's output and the verdict.
   - a linked worktree that landed is removed, with its workspace and its branch
   - it is kept, and crate says for what, when it holds more than what landed, by a look after the verdict: a later commit,
     an edit, a file that no rule of the commit ignores, an ignored file with `.env` in its path, or a repo
+  - it is kept too when its workspace's name is on things with no folder's label, as an older crate made them: once the
+    folder is gone, nothing would end those. crate names them
+  - "removed" is said once crate looked for all of it and found nothing. If not, it says what is left
   - the commits that only the worktree's log held (an amend and a rebase leave some) stay in the repo for 30 days, as
     `refs/crate/left/<day>/<commit>`. `git log <commit>` shows one
   - the main clone is never removed. In it, and in a worktree that is kept, the branch moves to main, unless it has a later

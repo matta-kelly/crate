@@ -553,6 +553,60 @@ func TestALandKeepsWhatCameWhileItWaited(t *testing.T) {
 	}
 }
 
+// A land says that a workspace is removed only when all of it was read back as gone. What another crate made in its name is in
+// the way as for up: the change lands, and its folder stays.
+func TestALandSaysOnlyWhatIsSo(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		do    func(w *one, dir string)
+		stays bool // the folder
+		says  []string
+	}{
+		"all of it goes": {func(w *one, dir string) {}, false, []string{"land removed, with its workspace and branch land;"}},
+		"a workspace from before crate gave labels": {func(w *one, dir string) { w.relabel("*", `"crate.`, `"old.`) }, true, []string{"land kept: conflict: ", "with no folder's label"}},
+		"a network that is there after its removal": {func(w *one, dir string) { w.fail("network rm", "exit 0") }, false, []string{"land is gone, and not all that ran for it", "the network ", "crate down "}},
+		"a branch that is elsewhere": {func(w *one, dir string) {
+			w.in(dir, "git", "checkout", "-q", "--detach")
+			w.in(w.root, "git", "branch", "-q", "-f", "land", "main")
+		}, false, []string{"land removed, with its workspace;"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newStandIn(t, nil)
+			w.queue()
+			dir := w.worktree("land")
+			w.ok(dir, "up")
+			w.put("land", "code.txt", "code-2\n")
+			sent := w.commit("land", "two")
+			c.do(w, dir)
+			was := w.kept()
+			said := w.land(dir, func() {})
+			for _, want := range c.says {
+				if !strings.Contains(said, want) {
+					t.Errorf("expected it to say %q", want)
+				}
+			}
+			if strings.Contains(said, "land removed") != strings.Contains(c.says[0], "land removed") {
+				t.Error("what it says is removed is not so")
+			}
+			if w.in(w.root, "git", "rev-parse", "main") != sent {
+				t.Error("main has not moved")
+			}
+			if (w.crateFile("land", "crate.toml") != "") != c.stays {
+				t.Error("the folder is not as expected")
+			}
+			if c.stays && !slices.Equal(w.kept(), was) {
+				t.Errorf("expected\n%q kept, got\n%q", was, w.kept())
+			}
+			if t.Failed() {
+				t.Log(said)
+			}
+			w.fail("", "")
+			w.relabel("*", `"old.`, `"crate.`)
+		})
+	}
+}
+
 // text is what a file of this world holds, "" for none.
 func (w *one) text(path string) string {
 	text, _ := os.ReadFile(w.at(path))

@@ -113,7 +113,13 @@ func landVerb(args []string) error {
 	err = endLanded(dir, sha, as)
 	switch there, gone := change.There(dir); {
 	case err == nil:
-		fmt.Printf("crate land: %s removed, with its workspace and branch %s; the repo is %s\n", dir, branch, first)
+		of := ""
+		if branch != "" && mustOut("-C", repo, "for-each-ref", "refs/heads/"+branch) == "" {
+			of = " and branch " + branch
+		}
+		fmt.Printf("crate land: %s removed, with its workspace%s; the repo is %s\n", dir, of, first)
+	case errors.Is(err, system.ErrLeft):
+		fmt.Fprintf(os.Stderr, "crate land: %s is gone, and %v\n", dir, err)
 	case gone == nil && !there:
 		fmt.Printf("crate land: %s is gone: another crate land of it ended it\n", dir)
 	default:

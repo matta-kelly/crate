@@ -49,8 +49,13 @@ func (s *System) Down(ctx context.Context, left bool) error {
 	return err
 }
 
+// ErrLeft is why a change whose folder went is not all gone.
+var ErrLeft = errors.New("not all that ran for it")
+
 // Land ends the change whose folder landed, sent as the one commit and on main as the other: its folder and its branch, then
-// all it runs and its data. Else it is kept, and the error says why. What is read before the lock only saves a wait for it.
+// all it runs and its data. Else it is kept, and the error says why: so too when what has its name is of no folder, as what
+// crate made before it gave labels is, since nothing ends that once the folder is gone. ErrLeft is of a folder that went, and
+// nil is that all of it was looked for and is gone. What is read before the lock only saves a wait for it.
 func (s *System) Land(ctx context.Context, sent, as string) error {
 	if _, err := change.Landed(s.spec.Checkout, sent, as); err != nil {
 		return err
@@ -63,6 +68,9 @@ func (s *System) Land(ctx context.Context, sent, as string) error {
 	ctx, cancel := context.WithTimeout(ctx, limit.Up())
 	defer cancel()
 	things, err := Inventory(ctx)
+	if theirs := slices.DeleteFunc(others(things, s.spec.Checkout, s.spec.Name), func(t Thing) bool { return t.Folder() != "" }); err == nil && len(theirs) > 0 {
+		err = conflict(s.spec.Name, theirs)
+	}
 	if err == nil {
 		err = Stop(ctx, held, things) // so that nothing of it writes in the folder from here
 	}
@@ -76,8 +84,16 @@ func (s *System) Land(ctx context.Context, sent, as string) error {
 	if err != nil {
 		return err
 	}
-	if err := Remove(ctx, held, proof, s.spec.Router, s.out()); err != nil {
-		fmt.Fprintf(s.out(), "crate: the folder is gone, and not all that ran for it: crate down %s ends the rest\n%v\n", s.spec.Checkout, err)
+	err = Remove(ctx, held, proof, s.spec.Router, s.out())
+	if things, asked := Inventory(ctx); asked != nil {
+		err = errors.Join(err, asked)
+	} else {
+		for _, t := range Of(things, s.spec.Checkout) {
+			err = errors.Join(err, fmt.Errorf("the %s %s is still there", t.Kind, t.Name))
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: crate down %s ends the rest\n%w", ErrLeft, s.spec.Checkout, err)
 	}
 	return nil
 }
