@@ -20,7 +20,8 @@ new)
   ln "$user/systemd/private" "$own/systemd/private"
   ln -s "$own" "$dir/user"
   # podman names its locks in memory by the user, so an engine beside the user's own keeps them in files
-  printf '[engine]\nlock_type = "file"\n' >"$dir/containers.conf"
+  # a container has no keyring of its own here: the kernel lets a user have 200 of them, for the real workspaces too
+  printf '[engine]\nlock_type = "file"\n[containers]\nkeyring = false\n' >"$dir/containers.conf"
   for tool in podman buildah; do
     real=$(command -v "$tool") || continue
     tmpdir="--tmpdir $dir/tmp"
