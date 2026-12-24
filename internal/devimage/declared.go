@@ -128,14 +128,12 @@ func buildTree(ctx context.Context, root, rev string, args []string, placement m
 		return err
 	}
 	defer os.RemoveAll(dir)
-	var tree bytes.Buffer
-	// git's tar.umask of 0022: the modes are git's own, 0644 and 0755, never the checkout's
-	if err := run(ctx, call{name: "git archive", limit: limit.Git(), dir: root, prog: "git",
-		args: []string{"-c", "tar.umask=0022", "archive", rev}}, &tree, out); err != nil {
+	tree, err := treeOf(ctx, root, rev, out)
+	if err != nil {
 		return err
 	}
 	if err := run(ctx, call{name: "tar", limit: limit.Git(), dir: dir, prog: "tar", args: []string{"-x", "-C", dir},
-		stdin: &tree}, out, out); err != nil {
+		stdin: tree}, out, out); err != nil {
 		return err
 	}
 	full := []string{"build", "--no-hostname"}
@@ -143,11 +141,7 @@ func buildTree(ctx context.Context, root, rev string, args []string, placement m
 		full = append(full, "--cgroup-parent="+string(placement))
 	}
 	full = append(append(full, args...), dir)
-	if err := run(ctx, call{name: "podman build", limit: limit.Build(), dir: dir, prog: "podman", args: full, in: placement},
-		out, out); err != nil {
-		return fault.Own(err)
-	}
-	return nil
+	return fault.Own(run(ctx, call{name: "podman build", limit: limit.Build(), dir: dir, prog: "podman", args: full, in: placement}, out, out))
 }
 
 // InStore says this machine's store holds the tag. Exit 1 of `image exists` is its answer "no"; any other failure is
@@ -175,13 +169,15 @@ func Copy(local, dest, authfile string, stderr io.Writer) error {
 // hashOf is the 16 hex of the sha256 of s.
 func hashOf(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))[:16] }
 
-// TestIn runs test in the image tag, with no network, on rev's tree at /tmp/test, as a dev image's smoke runs: the image
-// proves what it holds from inside, and nothing of the repo's runs on this machine. A test that fails is the change's
-// (fault.Own).
+// TestIn runs test in the image tag, with no network, on rev's tree: the image proves what it holds from inside, and
+// nothing of the repo's runs on this machine. A test that fails is the change's (fault.Own).
 func TestIn(ctx context.Context, root, rev, tag, test string, placement machine.Placement, out io.Writer) error {
-	var tree bytes.Buffer
-	if err := run(ctx, call{name: "git archive", limit: limit.Git(), dir: root, prog: "git",
-		args: []string{"-c", "tar.umask=0022", "archive", rev}}, &tree, out); err != nil {
+	return testIn(ctx, "the image's test", root, rev, tag, test, placement, out)
+}
+
+func testIn(ctx context.Context, name, root, rev, tag, test string, placement machine.Placement, out io.Writer) error {
+	tree, err := treeOf(ctx, root, rev, out)
+	if err != nil {
 		return err
 	}
 	contain, err := member.Contain(member.Caps)
@@ -192,11 +188,15 @@ func TestIn(ctx context.Context, root, rev, tag, test string, placement machine.
 	if placement != "" {
 		args = append(args, "--cgroup-parent="+string(placement))
 	}
-	script := "mkdir -p /tmp/test && tar -x -C /tmp/test && cd /tmp/test && " + test
-	args = append(args, tag, "sh", "-c", script)
-	if err := run(ctx, call{name: "the image's test", limit: limit.Smoke(), prog: "podman", args: args, stdin: &tree,
-		in: placement}, out, out); err != nil {
-		return fault.Own(err)
-	}
-	return nil
+	args = append(args, tag, "sh", "-c", "mkdir -p /tmp/test && tar -x -C /tmp/test && cd /tmp/test && "+test)
+	return fault.Own(run(ctx, call{name: name, limit: limit.Smoke(), prog: "podman", args: args, stdin: tree, in: placement}, out, out))
+}
+
+// treeOf is rev's tree as git holds it, as a tar. git's tar.umask of 0022: the modes are git's own, 0644 and 0755, never the
+// checkout's.
+func treeOf(ctx context.Context, root, rev string, out io.Writer) (*bytes.Buffer, error) {
+	var tree bytes.Buffer
+	err := run(ctx, call{name: "git archive", limit: limit.Git(), dir: root, prog: "git",
+		args: []string{"-c", "tar.umask=0022", "archive", rev}}, &tree, out)
+	return &tree, err
 }

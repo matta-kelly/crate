@@ -20,7 +20,7 @@ const (
 	image  = "ghcr.io/matta-kelly/que-pasa-dev"
 	inputs = "\n[dev]\ninputs = [\".crate/pod.yaml\", \".crate/Containerfile\", \"package-lock.json\"]\n"
 	setup  = "\n[tools]\nsetup = \"npm ci\"\n"
-	smoke  = "sh -c mkdir -p /tmp/smoke && tar -x -C /tmp/smoke && cd /tmp/smoke && npm ci"
+	smoke  = "sh -c mkdir -p /tmp/test && tar -x -C /tmp/test && cd /tmp/test && npm ci"
 )
 
 // declares commits this as the checkout's crate.toml, after its name.
@@ -67,8 +67,8 @@ func TestLocalBuildsSmokesAndTagsWhenNothingHasTheImage(t *testing.T) {
 		}
 		candidate := got.tag + "-candidate"
 		want := regexp.MustCompile("^podman image exists " + got.tag + "\npodman pull " + got.tag +
-			"\npodman build " + parent + `-f \.crate/Containerfile -t ` + candidate + ` \.` +
-			"\npodman run -i --rm --network none --cap-drop=all --cap-add=DAC_OVERRIDE --cap-add=FOWNER --cap-add=SETFCAP " +
+			"\npodman build --no-hostname " + parent + `-f \.crate/Containerfile -t ` + candidate + ` /\S+/crate-image-\d+` +
+			"\npodman run -i --rm --network none --pull never --cap-drop=all --cap-add=DAC_OVERRIDE --cap-add=FOWNER --cap-add=SETFCAP " +
 			`--security-opt=no-new-privileges --pids-limit=2048 --memory=\d+ --memory-swap=\d+ ` + parent + candidate + " " + regexp.QuoteMeta(smoke) +
 			"\npodman tag " + candidate + " " + got.tag + "\npodman image rm " + candidate + "\n$")
 		if !want.MatchString(got.calls) {
@@ -90,8 +90,18 @@ func TestTheBuildReadsTheDeclaredContainerfileAndNoSetupIsNoSmoke(t *testing.T) 
 	git(t, root, "add", "Other")
 	declares(t, root, "[dev]\ncontainerfile = \"Other\"\ninputs = [\"Other\"]\n")
 	got := local(t, root, "")
-	if got.err != nil || !strings.Contains(got.calls, "podman build -f Other -t ") || strings.Contains(got.calls, "podman run") {
+	if got.err != nil || !strings.Contains(got.calls, "podman build --no-hostname -f Other -t ") || strings.Contains(got.calls, "podman run") {
 		t.Errorf("expected a build of Other and no smoke, got %v\n%s", got.err, got.calls)
+	}
+}
+
+// The tag is the hash of what the commit holds, so the build reads the commit: an edit that is not committed is not in the image.
+func TestAnEditThatIsNotCommittedIsNotInTheImage(t *testing.T) {
+	root, _ := given(t)
+	must(t, os.WriteFile(filepath.Join(root, "package-lock.json"), []byte("edited\n"), 0o644))
+	got := local(t, root, "")
+	if built := read(t, filepath.Join(os.Getenv("T"), "built")); got.err != nil || got.source != devimage.Built || built != "c\n" {
+		t.Errorf("expected a build of the lockfile as it is committed, got %q, %+v", built, got)
 	}
 }
 

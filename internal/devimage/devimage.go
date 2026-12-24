@@ -10,12 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
-	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/machine"
-	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
 )
 
@@ -115,7 +112,7 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 	}
 	source := Pulled
 	pull := append(append([]string{"pull"}, registryFlags(tag, "")...), tag)
-	if err = p.podmanIn(placement, "podman pull", limit.Pull(), p.stderr, pull...); err != nil {
+	if err = run(p.ctx, call{name: "podman pull", limit: limit.Pull(), prog: "podman", args: pull, in: placement}, p.stderr, p.stderr); err != nil {
 		fmt.Fprintf(p.stderr, "crate: %v, so %s is built\n", err, tag)
 		if err = p.buildTo(tag, placement); err != nil {
 			return tag, "", err
@@ -188,40 +185,20 @@ func digestOf(ref, authfile string, deniedIsMissing bool) (digest string, found 
 	return "", false, fmt.Errorf("the registry, for %s: %s", ref, msg)
 }
 
-// buildTo builds to <tag>-candidate and smokes that, both in placement, then moves it to <tag>. The move is the last step, so
-// no <tag> reaches this machine's store unless its smoke passed. The candidate is dropped either way.
+// buildTo builds the commit's tree to <tag>-candidate and smokes that, both in placement, then moves it to <tag>. The move is
+// the last step, so no <tag> reaches this machine's store unless its smoke passed. The candidate is dropped either way.
 //
 // The smoke is [tools] setup, run in the candidate with no network on a copy of the commit's tree: it proves the image
 // holds what the lockfiles name, so a workspace's setup needs no download. A repo with no setup has no smoke.
 func (p *plan) buildTo(tag string, placement machine.Placement) error {
 	candidate := tag + "-candidate"
 	defer p.drop(candidate)
-	build := []string{"build"}
-	if placement != "" {
-		build = append(build, "--cgroup-parent="+string(placement))
-	}
-	build = append(build, "-f", p.containerfile, "-t", candidate, ".")
-	if err := p.podmanIn(placement, "podman build", limit.Build(), p.stderr, build...); err != nil {
-		return fault.Own(err)
+	if err := BuildAt(p.ctx, p.root, p.rev, p.containerfile, candidate, placement, p.stderr); err != nil {
+		return err
 	}
 	if p.setup != "" {
-		tree, err := git(p.root, "archive", p.rev)
-		if err != nil {
+		if err := testIn(p.ctx, "the smoke ([tools] setup with no network)", p.root, p.rev, candidate, p.setup, placement, p.stderr); err != nil {
 			return err
-		}
-		smoke := "mkdir -p /tmp/smoke && tar -x -C /tmp/smoke && cd /tmp/smoke && " + p.setup
-		contain, err := member.Contain(member.Caps)
-		if err != nil {
-			return err
-		}
-		args := append([]string{"run", "-i", "--rm", "--network", "none"}, contain...)
-		if placement != "" {
-			args = append(args, "--cgroup-parent="+string(placement))
-		}
-		args = append(args, candidate, "sh", "-c", smoke)
-		if err := run(p.ctx, call{name: "the smoke ([tools] setup with no network)", limit: limit.Smoke(), dir: p.root, prog: "podman",
-			args: args, stdin: strings.NewReader(tree), in: placement}, p.stderr, p.stderr); err != nil {
-			return fault.Own(err)
 		}
 	}
 	_, err := lookup(p.ctx, call{name: "podman tag", dir: p.root, prog: "podman", args: []string{"tag", candidate, tag}}, p.stderr)
@@ -231,9 +208,4 @@ func (p *plan) buildTo(tag string, placement machine.Placement) error {
 // drop takes a tag out of this machine's store, whether or not it is there.
 func (p *plan) drop(tag string) {
 	_, _ = lookup(p.ctx, call{name: "podman image rm", dir: p.root, prog: "podman", args: []string{"image", "rm", tag}}, io.Discard)
-}
-
-// podmanIn is podman in placement's slice, for a call that writes the store: what it pulls or builds is the slice's.
-func (p *plan) podmanIn(placement machine.Placement, name string, d time.Duration, out io.Writer, args ...string) error {
-	return run(p.ctx, call{name: name, limit: d, dir: p.root, prog: "podman", args: args, in: placement}, out, out)
 }

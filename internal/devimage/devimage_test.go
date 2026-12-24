@@ -10,6 +10,7 @@ import (
 // A stand-in podman and skopeo first on PATH. Each appends its arguments as one line to $T/calls. The registry
 // ($T/registry) and the store ($T/local) start empty, so a build is needed. A pull fails unless $PULLS is set. A
 // listing of the store (images) fails, as crate never makes one; image exists fails with $EXISTS_ERR when it is set. The
+// build keeps the lockfile of its context in $T/built. The
 // subcommand $FAIL fails, $HANG never answers, and no one removes the image $IN_USE.
 const podmanStub = `#!/usr/bin/env bash
 echo "podman $*" >>"$T/calls"
@@ -19,7 +20,7 @@ echo "podman $*" >>"$T/calls"
 case $1$2 in imageexists|imagerm|tag*) while [ -e "$T/lock" ]; do sleep 0.1; done ;; esac
 case $1$2 in imagerm) while [ "$3" = "$LOCKRM" ] && [ -e "$T/lockrm" ]; do sleep 0.1; done ;; esac
 case $1 in
-build) echo "STEP 1"; tag=; while [ $# -gt 0 ]; do [ "$1" = -t ] && tag=$2; shift; done; echo "$tag" >>"$T/local" ;;
+build) echo "STEP 1"; cat "${!#}/package-lock.json" >"$T/built"; tag=; while [ $# -gt 0 ]; do [ "$1" = -t ] && tag=$2; shift; done; echo "$tag" >>"$T/local" ;;
 tag) echo "$3" >>"$T/local" ;;
 push) ref=${!#}; echo "$ref sha256:$(echo "$ref" | sha256sum | cut -c1-64)" >>"$T/registry" ;;
 images) echo "crate must never list the store" >&2; exit 99 ;;
