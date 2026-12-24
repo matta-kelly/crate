@@ -76,8 +76,8 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 		var apps []string
 		apps, err = changedApps(dir, rn.base, decl)
 		if err == nil {
-			err = r.run(ctx, rec, system.Check, r.slotSystem(rn.slot), dir, decl, apps, seconds(decl.Timeout, 900),
-				[]string{"CHECK_BASE=" + rn.base}, nil, out)
+			err = r.run(ctx, trial{kind: system.Check, name: r.slotSystem(rn.slot), dir: dir, decl: decl, apps: apps,
+				limit: seconds(decl.Timeout, 900), env: []string{"CHECK_BASE=" + rn.base}, rec: rec, out: out})
 		} else {
 			fmt.Fprintf(out, "crate: the apps the run changed: %v\n", err)
 		}
@@ -159,132 +159,151 @@ func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refus
 	return ctx.Err()
 }
 
-// run runs the repo's scripts/check.sh with args in a system of kind and name, made from the checkout dir as a
-// person's workspace is: its network, its services, its tools member on the repo's image, and the apps it names,
-// each built. The tools
-// member's volumes are kept between runs: they hold its setup, which runs once per key (internal/system/check.go). Up
-// and the check together stop at limit, or when ctx ends. Each step goes on rec. Its error says whose fault it is
-// (internal/fault): the change's own (its declaration, its build, its setup, its app, its check, its limit), or else
-// crate's machine's.
-func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string, decl declaration.Declaration, apps []string, limit time.Duration, env, args []string, out io.Writer) error {
+// trial is one run of a repo's scripts/check.sh with args, in a system of kind and name, made from the checkout dir with the
+// apps it names built. Up and the check together stop at limit. Each step goes on rec.
+type trial struct {
+	kind, name, dir string
+	decl            declaration.Declaration
+	apps            []string
+	limit           time.Duration
+	env, args       []string
+	rec             *record.Run
+	out             io.Writer
+}
+
+func (t trial) say(err error) error {
+	fmt.Fprintf(t.out, "crate: %v\n", err)
+	return err
+}
+
+// run runs a trial: the system is made as a person's workspace is (internal/system/check.go), the check runs in its tools
+// member, what a passed check made is kept to ship, and the system ends. It stops at the trial's limit, or when ctx ends. Its
+// error says whose fault it is (internal/fault): the change's own (its declaration, its build, its setup, its app, its
+// check, its limit), or else crate's machine's.
+func (r *Repo) run(ctx context.Context, t trial) error {
 	// one budget of waiting for a busy store for the whole run: its image, its up and its down together (the queue's check
 	// has taken it already, so the builds after the run share it; a postsubmit takes its own here)
 	ctx = busyBudget(ctx)
-	refuse := func(err error) error {
-		fmt.Fprintf(out, "crate: %v\n", err)
-		return err
+	var err error
+	if t.dir, err = filepath.EvalSymlinks(t.dir); err != nil { // a workspace is its folder's real path
+		return t.say(err)
 	}
-	image, err := imageOf(decl)
-	if err != nil || image != "" {
-		// A ref is the image as it is; the repo's own dev image is the system's step, in its slice (System.Image).
-		rec.Step(record.Image).End(err)
-	}
+	spec, err := r.specOf(t)
 	if err != nil {
-		return refuse(fault.Change(err))
+		return t.say(err)
 	}
-	if dir, err = filepath.EvalSymlinks(dir); err != nil { // a workspace is its folder's real path
-		return refuse(err)
-	}
-	var annotations map[string]string
-	if len(apps) > 0 {
-		source := ""
-		if url, err := r.git("remote", "get-url", "github"); err == nil {
-			source = ship.Source(url)
-		}
-		// the same commit the keep names, and the same time the run files carry
-		commit, err := work(dir, "rev-parse", "HEAD")
-		if err != nil {
-			return refuse(err)
-		}
-		stamp, err := work(dir, "log", "-1", "--format=%cI", commit)
-		if err != nil {
-			return refuse(err)
-		}
-		created, err := time.Parse(time.RFC3339, stamp)
-		if err != nil {
-			return refuse(err)
-		}
-		annotations = ship.Annotations(source, commit, created)
-	}
-	s := system.New(machine.Default(), system.Spec{
-		Kind:        kind,
-		Name:        name,
-		Checkout:    dir,
-		Image:       image,
-		Mounts:      []system.Mount{{Path: r.Bare}},
-		Env:         env,
-		Out:         out,
-		Record:      rec,
-		Annotations: annotations,
-		Apps:        apps,
-	})
+	s := system.New(machine.Default(), spec)
 	if err := s.Hold(ctx); err != nil {
-		return refuse(err)
+		return t.say(err)
 	}
 	if err := s.Image(ctx); err != nil {
 		_ = s.End()
-		return refuse(err)
-	}
-	// The dev image this check runs in goes to the registry by its hash, in the background (cache.go).
-	if decl.Image == "dev" {
-		if err := r.StartCache(); err != nil {
-			fmt.Fprintf(out, "crate: the dev image's push did not start: %v\n", err)
-		}
+		return t.say(err)
 	}
 	defer func() {
 		if err := s.End(); err != nil {
-			fmt.Fprintf(out, "crate: %v\n", err)
+			_ = t.say(err)
 		}
 	}()
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	// The dev image this check runs in goes to the registry by its hash, in the background (cache.go).
+	if t.decl.Image == "dev" {
+		if err := r.StartCache(); err != nil {
+			fmt.Fprintf(t.out, "crate: the dev image's push did not start: %v\n", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, t.limit)
 	defer cancel()
 	// The limit is the change's own (crate.toml's timeout), less the time its asks wait for a store that does not answer;
 	// a stop is the caller's, and no one's fault.
 	began, spent0 := time.Now(), process.BudgetOf(ctx).Spent()
-	stopped := func() error {
-		return stoppedBy(ctx, kind, limit, time.Since(began)-(process.BudgetOf(ctx).Spent()-spent0), refuse)
+	failed := func(err error) error {
+		if ctx.Err() != nil {
+			return stoppedBy(ctx, t.kind, t.limit, time.Since(began)-(process.BudgetOf(ctx).Spent()-spent0), t.say)
+		}
+		return t.say(err)
 	}
 	if err := s.Up(ctx); err != nil {
-		if ctx.Err() != nil {
-			return stopped()
+		return failed(err)
+	}
+	if err := s.Fetch(ctx, t.out); err != nil {
+		return failed(err)
+	}
+	if err := t.check(ctx, s, failed); err != nil || t.kind != system.Check {
+		return err
+	}
+	if err := r.keepApps(ctx, s, t); err != nil {
+		return t.say(err)
+	}
+	// A passed check packs each npm version its land would make, in the tools member that checked it (npm.go).
+	if t.decl.Ship == ShipNpm {
+		if err := r.packNpm(ctx, s, t.dir, t.decl, t.rec, t.out); err != nil {
+			if ctx.Err() != nil {
+				return failed(err)
+			}
+			return err // it is said already
 		}
-		return refuse(err)
 	}
-	if err := s.Fetch(ctx, out); err != nil {
-		if ctx.Err() != nil {
-			return stopped()
+	return nil
+}
+
+// specOf is the system of a trial: on the repo's image, with the bare repo to read, and the annotations of what it builds.
+func (r *Repo) specOf(t trial) (system.Spec, error) {
+	image, err := imageOf(t.decl)
+	if err != nil || image != "" {
+		// A ref is the image as it is; the repo's own dev image is the system's step, in its slice (System.Image).
+		t.rec.Step(record.Image).End(err)
+	}
+	if err != nil {
+		return system.Spec{}, fault.Change(err)
+	}
+	var annotations map[string]string
+	if len(t.apps) > 0 {
+		// the same commit the keep names, and the same time the run files carry
+		commit, err := work(t.dir, "rev-parse", "HEAD")
+		if err != nil {
+			return system.Spec{}, err
 		}
-		return refuse(err)
+		source, created, err := r.origin(commit)
+		if err != nil {
+			return system.Spec{}, err
+		}
+		annotations = ship.Annotations(source, commit, created)
 	}
-	if info, err := os.Stat(filepath.Join(dir, "scripts", "check.sh")); err != nil || info.Mode().Perm()&0o111 == 0 {
-		return refuse(fault.Change(errors.New("scripts/check.sh is missing, or not executable")))
+	return system.Spec{Kind: t.kind, Name: t.name, Checkout: t.dir, Image: image, Mounts: []system.Mount{{Path: r.Bare}}, Env: t.env,
+		Out: t.out, Record: t.rec, Annotations: annotations, Apps: t.apps}, nil
+}
+
+// check runs scripts/check.sh in the system's tools member, as a step whose reason, when it fails, is what the check printed.
+// failed is the error of a run that could not go on, or was stopped.
+func (t trial) check(ctx context.Context, s *system.System, failed func(error) error) error {
+	if info, err := os.Stat(filepath.Join(t.dir, "scripts", "check.sh")); err != nil || info.Mode().Perm()&0o111 == 0 {
+		return t.say(fault.Change(errors.New("scripts/check.sh is missing, or not executable")))
 	}
-	step := rec.Step(record.Check)
-	// what the check printed, as its failure's reason: the end of it, and each crate-step: line's own lines
+	step := t.rec.Step(record.Check)
+	// what the check printed: the end of it, and each crate-step: line's own lines
 	said := &lastLines{}
-	steps := &stepWriter{out: out, rec: rec, tail: said}
-	code, err := s.Run(ctx, append([]string{"scripts/check.sh"}, args...), nil, nil, steps, io.MultiWriter(out, said))
+	steps := &stepWriter{out: t.out, rec: t.rec, tail: said}
+	code, err := s.Run(ctx, append([]string{"scripts/check.sh"}, t.args...), nil, nil, steps, io.MultiWriter(t.out, said))
 	steps.flush()
 	said.flush()
 	switch {
 	case ctx.Err() != nil:
 		// past its limit is the change's own, and any other stop is crate's: the step says which, as the run does
-		err := stopped()
-		reason := "stopped"
+		err, reason := failed(err), "stopped"
 		if fault.IsChange(err) {
 			reason = firstLine(err)
 		}
 		step.EndWith(err, reason)
 		return err
-	case err != nil:
-		step.End(err)
-		return refuse(err)
-	case code >= 125 && code <= 127:
+	case err == nil && code >= 125 && code <= 127:
 		// podman exec keeps 125 to 127 for its own failures: check.sh is there and executable (above)
-		err := fmt.Errorf("podman exec exited %d: podman could not run scripts/check.sh", code)
+		err = fmt.Errorf("podman exec exited %d: podman could not run scripts/check.sh", code)
+	}
+	if err != nil {
 		step.End(err)
-		return refuse(err)
-	case code != 0:
+		return t.say(err)
+	}
+	if code != 0 {
 		reason := said.whole()
 		if reason == "" {
 			reason = fmt.Sprintf("scripts/check.sh exited %d and printed nothing", code)
@@ -294,29 +313,22 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		return err
 	}
 	step.End(nil)
-	// A passed check keeps the image of each app it built that ships, by the hash of the app's inputs, until a green main
-	// holds them and it is published (ship.go).
-	if kind == system.Check {
-		for _, a := range decl.Apps {
-			if a.Publish == "" || !slices.Contains(apps, a.Name) {
-				continue
-			}
-			hash, err := devimage.InputsHash(dir, "HEAD", a.Inputs())
-			if err == nil {
-				err = s.KeepApp(ctx, a.Name, r.keptApp(a.Name, hash))
-			}
-			if err != nil {
-				return refuse(fmt.Errorf("the check passed, but the image of %s is not kept to ship: %w", a.Name, err))
-			}
+	return nil
+}
+
+// keepApps keeps the image of each app that a passed check built and that ships, by the hash of the app's inputs, until a
+// green main holds them and it is published (ship.go).
+func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial) error {
+	for _, a := range t.decl.Apps {
+		if a.Publish == "" || !slices.Contains(t.apps, a.Name) {
+			continue
 		}
-		// A passed check packs each npm version its land would make, in the tools member that checked it (npm.go).
-		if decl.Ship == ShipNpm {
-			if err := r.packNpm(ctx, s, dir, decl, rec, out); err != nil {
-				if ctx.Err() != nil {
-					return stopped()
-				}
-				return err
-			}
+		hash, err := devimage.InputsHash(t.dir, "HEAD", a.Inputs())
+		if err == nil {
+			err = s.KeepApp(ctx, a.Name, r.keptApp(a.Name, hash))
+		}
+		if err != nil {
+			return fmt.Errorf("the check passed, but the image of %s is not kept to ship: %w", a.Name, err)
 		}
 	}
 	return nil

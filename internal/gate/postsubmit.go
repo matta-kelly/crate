@@ -78,8 +78,8 @@ func (r *Repo) Postsubmit(out io.Writer) error {
 	// the apps the mains since the last green changed, as a check's are; every app when no main is green yet
 	apps, err := changedApps(dir, green, decl)
 	if err == nil {
-		err = r.run(context.Background(), rec, system.Postsubmit, r.postsubmitSystem(), dir, decl, apps,
-			seconds(decl.PostsubmitTimeout, 3600), nil, strings.Fields(decl.Postsubmit), logFile)
+		err = r.run(context.Background(), trial{kind: system.Postsubmit, name: r.postsubmitSystem(), dir: dir, decl: decl, apps: apps,
+			limit: seconds(decl.PostsubmitTimeout, 3600), args: strings.Fields(decl.Postsubmit), rec: rec, out: logFile})
 	}
 	if err == nil {
 		rec.End(record.Pass, record.Detail{})
