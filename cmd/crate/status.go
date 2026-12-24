@@ -98,7 +98,7 @@ func printSent(only string) {
 
 // row is a workspace's line of the table, and what is to be said below it.
 func row(folder string, things []system.Thing, now time.Time) (line, notes string) {
-	f, name := system.Read(things, folder), system.NameOf(things, folder)
+	f, name := system.Read(things, folder, false), system.NameOf(things, folder)
 	note := func(text string) {
 		notes += "  " + name + ": " + strings.ReplaceAll(strings.TrimSpace(text), "\n", "\n    ") + "\n"
 	}

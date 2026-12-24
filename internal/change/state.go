@@ -36,12 +36,13 @@ func at(name string) string {
 func lockFile(name string) string { return at(name + ".lock") }
 
 // Held is a change's name, locked. A slice, a network, its DNS file and routes are all by name, so one lock holds the name,
-// whoever has it. The commands that run in the change share it. Whoever makes, starts, stops or removes anything is alone.
+// whoever has it. The commands that run in the change share it. Whoever makes, stops or removes anything is alone. Who
+// only starts something again takes a turn among those who share it (Turn).
 type Held struct {
 	Folder string // the change
 	Name   string
 	file   *os.File
-	alone  bool
+	alone  bool // in the name, or in its turn
 	mu     sync.Mutex
 	works  map[string]*work // what goes on under a note now (While)
 }
@@ -68,8 +69,36 @@ func Hold(ctx context.Context, folder, name string, alone bool) (*Held, error) {
 	return &Held{Folder: folder, Name: name, file: f, alone: alone}, nil
 }
 
-// Users are the other commands that hold a name's lock now, by the kernel's own list.
+// Turn does what each of those who share the name may find to do, by one after the other: who comes later finds it done.
+func (h *Held) Turn(do func() error) error {
+	release, err := state.Lock(at(h.Name+".turn"), true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	h.alone = true
+	defer func() { h.alone = false }()
+	return do()
+}
+
+// Users are the commands that hold a name's lock now, for one who does not. The lock itself says whether there are any. Who
+// they are is in the kernel's list of all locks, which may miss one while others come and go.
 func Users(name string) (users []string) {
+	for range 5 {
+		lock, err := state.Lock(lockFile(name), false)
+		if err == nil {
+			lock()
+			return nil
+		}
+		if users = listed(name); len(users) > 0 {
+			return users
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return []string{"a crate command"}
+}
+
+func listed(name string) (users []string) {
 	file, err := os.Stat(lockFile(name))
 	locks, _ := os.ReadFile("/proc/locks")
 	if err != nil {

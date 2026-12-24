@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -373,5 +374,53 @@ func TestANoteIsWrittenOnceAllItsWorkPassed(t *testing.T) {
 	}
 	if err := held.While("whole", "yes", func() error { return nil }); err != nil || change.Note(r.at("w"), "whole") != "yes" {
 		t.Errorf("work after one that failed: %v", err)
+	}
+}
+
+// Whether a name is in use is asked of its lock. The kernel's list of all locks may miss one while others come and go.
+func TestAUserIsAlwaysSeen(t *testing.T) {
+	r := newRepo(t)
+	if held, err := change.Hold(context.Background(), r.at("w"), "name", true); err != nil {
+		t.Fatal(err)
+	} else {
+		held.Release()
+	}
+	if users := change.Users("name"); len(users) > 0 {
+		t.Errorf("nobody is in it, and it says %q", users)
+	}
+	user := exec.Command("flock", "-s", r.at("state/crate/changes/name.lock"), "-c", "echo in; read line")
+	in, err1 := user.StdinPipe()
+	out, err2 := user.StdoutPipe()
+	if err := errors.Join(err1, err2, user.Start()); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = out.Read(make([]byte, 3))
+	done := make(chan bool)
+	for i := range 4 { // locks that come and go, on each processor
+		go func() {
+			file, _ := os.Create(r.at("churn" + string(rune('a'+i))))
+			for {
+				select {
+				case <-done:
+					file.Close()
+					return
+				default:
+					_ = syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
+					_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+				}
+			}
+		}()
+	}
+	missed := 0
+	for range 3000 {
+		if len(change.Users("name")) == 0 {
+			missed++
+		}
+	}
+	close(done)
+	in.Close()
+	_ = user.Wait()
+	if missed > 0 {
+		t.Errorf("its user was missed %d times of 3000", missed)
 	}
 }

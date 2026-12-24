@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha1"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -59,63 +57,21 @@ func edited(folder string) (last time.Time) {
 	return last
 }
 
-// Files is what the folder holds now at the paths, saved or not: each file that git tracks or does not ignore, with its mode
-// and what is in it as git names that. So an edit changes it, and a commit of the same files does not. Git knows which files
-// are as it has them, and only the others are read.
-func Files(folder string, paths []string) (files map[string]string, err error) {
-	ask := func(args ...string) []string {
-		text, e := Git(folder, slices.Concat([]string{"--literal-pathspecs"}, args, []string{"-z", "--"}, paths)...)
-		err = errors.Join(err, e)
-		return parts(text)
-	}
-	files = map[string]string{}
+// Files is each file that the folder holds now at the paths, of those that git tracks or does not ignore, with the time of its
+// last change of any kind. So an edit that was taken back is a change too, and no file is read.
+func Files(folder string, paths []string) (map[string]string, error) {
+	files := map[string]string{}
 	if len(paths) == 0 {
 		return files, nil
 	}
-	for _, line := range ask("ls-files", "--stage") {
-		what, path, _ := strings.Cut(line, "\t")
-		files[path] = what[:max(0, strings.LastIndexByte(what, ' '))] // its last word is the stage of a merge
-	}
-	for _, path := range append(ask("diff-files", "--name-only"), ask("ls-files", "--others", "--exclude-standard")...) {
-		what, e := onDisk(filepath.Join(folder, path))
-		if delete(files, path); e == nil {
-			files[path] = what
-		} else if !missing(e) {
-			err = errors.Join(err, e)
+	text, err := Git(folder, append([]string{"--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"}, paths...)...)
+	for _, path := range parts(text) {
+		var info syscall.Stat_t
+		if syscall.Lstat(filepath.Join(folder, path), &info) == nil {
+			files[path] = fmt.Sprint(info.Ino, info.Ctim)
 		}
 	}
 	return files, err
-}
-
-// onDisk is a file's mode and git's name for what is in it.
-func onDisk(path string) (string, error) {
-	info, err := os.Lstat(path)
-	if err != nil || info.IsDir() { // a repo inside this one
-		return "160000", err
-	}
-	mode, text := "100644", io.Reader(nil)
-	size := info.Size()
-	if info.Mode()&fs.ModeSymlink != 0 {
-		to, err := os.Readlink(path)
-		if err != nil {
-			return "", err
-		}
-		mode, text, size = "120000", strings.NewReader(to), int64(len(to))
-	} else {
-		f, err := os.Open(path)
-		if err != nil {
-			return "", err
-		}
-		defer f.Close()
-		text = f
-		if info.Mode()&0o100 != 0 {
-			mode = "100755"
-		}
-	}
-	h := sha1.New()
-	fmt.Fprintf(h, "blob %d\x00", size)
-	_, err = io.Copy(h, text)
-	return fmt.Sprintf("%s %x", mode, h.Sum(nil)), err
 }
 
 // MainClone is why a repo's main clone never goes: it holds the repo.

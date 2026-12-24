@@ -97,7 +97,7 @@ func tend(ctx context.Context, folder string, things []system.Thing, now time.Ti
 			return held.Forget() // it ended since
 		}
 	}
-	f := system.Read(things, folder)
+	f := system.Read(things, folder, act)
 	a := change.Decide(f, now)
 	last := "not known"
 	if !f.Last.IsZero() {
