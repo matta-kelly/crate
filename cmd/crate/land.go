@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -70,11 +71,15 @@ func landVerb(args []string) error {
 			fmt.Printf("crate land: %s landed before, as %.7s, and main does not hold it now: it goes in again\n", sha[:7], before)
 		}
 		ref := "refs/queue/" + sha
+		if err := (change.Sent{Folder: dir, Sha: sha, Repo: serverRepo(dir)}).Keep(); err != nil {
+			return err
+		}
 		if *noWait && !inQueue {
 			if err := gitRun(os.Stderr, "push", "-q", "--no-verify", "-o", "crate.wait=no", "server", "HEAD:"+ref); err != nil {
+				change.Told(dir)
 				return fmt.Errorf("the server refused %s; its reason is above", sha[:7])
 			}
-			fmt.Printf("crate land: %s is queued; it lands when its check passes\n", sha[:7])
+			fmt.Printf("crate land: %s is queued; it lands when its check passes. crate status says where it is\n", sha[:7])
 			return nil
 		}
 		var said strings.Builder // what the server printed: its verdict line says whose fault a change that did not land is
@@ -92,6 +97,7 @@ func landVerb(args []string) error {
 			return err
 		}
 		if as == "" && pushed != nil && !strings.Contains(said.String(), "crate: not landed") {
+			change.Told(dir)
 			return fmt.Errorf("%s did not enter the queue; the reason is above", sha[:7])
 		}
 		if as == "" {
@@ -102,6 +108,7 @@ func landVerb(args []string) error {
 	if err := gitRun(io.Discard, "-C", repo, "fetch", "-q", "server", "main"); err != nil {
 		return err
 	}
+	change.Told(dir)
 	fmt.Printf("crate land: %s landed; main is %s on the server, and GitHub gets it once it is green\n", sha[:7], mustOut("-C", repo, "rev-parse", "--short", "server/main"))
 	err = endLanded(dir, sha, as)
 	switch there, gone := change.There(dir); {
@@ -134,6 +141,11 @@ func verdict(repo, sha string) (as string, inQueue bool, err error) {
 		}
 	}
 	return as, inQueue, nil
+}
+
+// serverRepo is the server's name of the repo that dir is of.
+func serverRepo(dir string) string {
+	return strings.TrimSuffix(path.Base(strings.TrimRight(mustOut("-C", dir, "remote", "get-url", "server"), "/")), ".git")
 }
 
 // answer waits until the change is out of the queue, and is the main commit it landed as, "" when it did not land. before is

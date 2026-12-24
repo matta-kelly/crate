@@ -515,6 +515,47 @@ func TestALandsRecordSaysWhatFailedAndWhatLanded(t *testing.T) {
 	}
 }
 
+// Who sent a change reads what became of it from the logs of its repo: its place in the queue, whether it is checked now, and
+// its verdict with why, on one line.
+func TestTheLogsSayWhatBecameOfAChange(t *testing.T) {
+	f := newFixture(t, "batch = 1\n")
+	says := func(sha, want string) {
+		t.Helper()
+		if got := Said(f.repo.Name(), sha); !strings.HasPrefix(got, want) || strings.Contains(got, "\n") {
+			t.Errorf("expected %q, got %q", want, got)
+		}
+	}
+	red := f.change("a", map[string]string{"red": "x\n", "slow": "x\n"})
+	green := f.change("b", map[string]string{"b": "b\n"})
+	says(red, "is in the queue, place 1 of 2")
+	says(green, "is in the queue, place 2 of 2")
+	checked := make(chan string)
+	go func() {
+		for range 200 {
+			if time.Sleep(20 * time.Millisecond); strings.Contains(Said(f.repo.Name(), red), "checked") {
+				break
+			}
+		}
+		checked <- Said(f.repo.Name(), red)
+	}()
+	f.work(1)
+	if got := <-checked; got != "is in the queue, place 1 of 2, and is checked now" {
+		t.Errorf("while it is checked: %q", got)
+	}
+	says(red, "was refused at test:red.sh: red.sh: it is red. All of it: "+f.repo.entryLog(red))
+	says(green, "landed as "+short(f.repo.main()))
+	says(strings.Repeat("0", 40), "")
+	again, err := f.repo.Enter(red, false)
+	if err != nil || again != 1 {
+		t.Fatal(again, err)
+	}
+	says(red, "is in the queue, place 1 of 1")
+	if err := f.repo.Leave(red, "it left the queue: its ref was deleted"); err != nil {
+		t.Fatal(err)
+	}
+	says(red, "was refused: it left the queue: its ref was deleted")
+}
+
 // A worker whose install is no longer the current one takes no more runs once those it has end, and goes on as the
 // current release: the same arguments, the binary the link names. The queue is not left: a change it had not taken
 // waits for the new binary.

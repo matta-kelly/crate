@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
+	"github.com/matta-kelly/crate/internal/gate"
 	"github.com/matta-kelly/crate/internal/system"
 )
 
@@ -63,10 +65,39 @@ func statusVerb(args []string) error {
 			fmt.Println(onlySays())
 		}
 	}
+	if only := flags.Arg(0); only == "" {
+		printSent("")
+	} else if only, err := filepath.Abs(only); err == nil {
+		printSent(only)
+	}
 	if flags.NArg() == 0 {
 		printUnowned(unowned(things), *all)
 	}
 	return nil
+}
+
+// printSent says of each change that crate land sent, or of the one of a folder, what became of it. It is what the server's logs
+// say, and with none on this machine, what the server answers.
+func printSent(only string) {
+	for _, s := range change.AllSent() {
+		if only != "" && only != s.Folder {
+			continue
+		}
+		said := gate.Said(s.Repo, s.Sha)
+		if said == "" {
+			switch as, inQueue, err := verdict(s.Folder, s.Sha); {
+			case err != nil:
+				said = "was sent, and " + strings.ReplaceAll(err.Error(), "\n", " ")
+			case inQueue:
+				said = "is in the queue"
+			case as != "":
+				said = "landed as " + as[:min(12, len(as))]
+			default:
+				said = "did not land. Why is in its log on the server"
+			}
+		}
+		fmt.Printf("sent from %s: %.7s %s\n", s.Folder, s.Sha, said)
+	}
 }
 
 // row is a workspace's line of the table, and what is to be said below it.

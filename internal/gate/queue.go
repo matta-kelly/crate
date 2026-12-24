@@ -93,7 +93,11 @@ func (r *Repo) changeQueue(change func([]Entry) ([]Entry, error)) error {
 	if err != nil {
 		return err
 	}
-	return state.Write(r.state("queue.json"), append(data, '\n'))
+	if err := state.Write(r.state("queue.json"), append(data, '\n')); err != nil {
+		return err
+	}
+	r.tellQueue(q)
+	return nil
 }
 
 func position(q []Entry, sha string) int {
@@ -186,6 +190,9 @@ func (r *Repo) verdictAs(e Entry, as, why, failed string, f failure) {
 	if as != "" {
 		_, _ = r.git("update-ref", landedRef(e.Sha), as)
 		line, verdict, detail = landedPrefix+short(e.Sha)+" as "+short(as), record.Pass, record.Detail{Landed: as}
+	}
+	if as == "" && f.reason != "" {
+		appendTo(r.entryLog(e.Sha), failedPrefix+f.check+": "+strings.Join(strings.Fields(f.reason), " "))
 	}
 	appendTo(r.entryLog(e.Sha), line)
 	_, _ = r.git("update-ref", "-d", queueRef(e.Sha))

@@ -101,6 +101,30 @@ if [ "$code" -eq 0 ] && grep -q "is queued" <<<"$out" && [ "$took" -lt 5 ] && [ 
 else not_ok "--no-wait returns once queued, and the change lands after" "code=$code took=${took}s
 $out"; fi
 
+# who sent a change and did not wait reads in crate status what became of it
+status() { "$root/bin/crate" status "$tmp/client" 2>&1 | grep -F "$tmp/client: ${sha:0:7} "; }
+touch slow && git add slow && git commit -qm slow
+sha=$(git rev-parse HEAD)
+crate_land --no-wait
+queued=$(status)
+settle
+landed=$(status)
+echo fail >verdict && git commit -qam red
+sha=$(git rev-parse HEAD)
+crate_land --no-wait
+settle
+refused=$(status)
+git reset -q --hard HEAD~ && git rm -q slow && git commit -qm fast
+crate_land
+sha=$(git rev-parse HEAD)
+if grep -q "is in the queue, place 1 of 1" <<<"$queued" && grep -q "landed as " <<<"$landed" &&
+  grep -q "was refused at check: check failed at: verdict" <<<"$refused" && [ -z "$(status)" ]; then
+  ok "status says of a change that was sent its place, that it landed, or why it was refused"
+else not_ok "status says of a change that was sent its place, that it landed, or why it was refused" "queued: $queued
+landed: $landed
+refused: $refused
+after a land that said so itself: $(status)"; fi
+
 # a change in the queue already: crate land waits for its verdict, and moves the branch when it lands
 touch slow && git add slow && git commit -qm slow
 sha=$(git rev-parse HEAD)

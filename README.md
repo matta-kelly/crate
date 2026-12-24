@@ -77,6 +77,9 @@ In a checkout:
   - `LEVEL`: whether the workspace is what its folder asks for now. If not, the next `up` or `run` makes it so
   - `LAST USED`: the last crate command in it, or the last edit that git sees
   - `NEXT`: what the clean-up does, and when, if nobody uses it until then
+  - `sent from <folder>`: the commit that folder sent to the queue last, until a `land` said itself that it landed. In the
+    queue and its place, checked now, landed, or refused and why, on one line with the log that holds all of it. On another
+    machine than the server's there are no logs, so it says no place and no reason
   - what crate cannot tell is `not known`, and why is below the table. So are the things that no workspace owns: crate
     never touches them. `-all` names each one
 - a verb that waits for another crate command in the same workspace, or for an attempt's turn, says so at once, and for what
@@ -538,7 +541,7 @@ prints the check's output and the verdict.
     landed and main still holds it, the next `land` only ends the folder. A commit that landed and was reverted goes in again
   - a copy of a worktree cannot land: its git directory is the first one's
 - not landed: it exits 1
-- `--no-wait` returns once HEAD is queued
+- `--no-wait` returns once HEAD is queued. `crate status` says what became of it
 - a change already in the queue is waited for
 
 ### How the queue works

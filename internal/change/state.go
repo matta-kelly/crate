@@ -160,3 +160,34 @@ func (h *Held) Looked(a Action) error {
 func (h *Held) Forget() error { return os.RemoveAll(dir(h.Folder)) }
 
 func missing(err error) bool { return errors.Is(err, fs.ErrNotExist) }
+
+// Sent is a change that crate land sent to the queue, kept until crate tells its owner that it landed. It is no note of the
+// change, as a down takes those away.
+type Sent struct{ Folder, Sha, Repo string }
+
+func sentFile(folder string) string { return filepath.Join(at("sent"), filepath.Base(dir(folder))) }
+
+// Keep keeps it, in the place of what the folder sent before.
+func (s Sent) Keep() error {
+	if err := os.MkdirAll(at("sent"), 0o755); err != nil {
+		return err
+	}
+	return state.Write(sentFile(s.Folder), []byte(s.Sha+"\n"+s.Repo+"\n"+s.Folder))
+}
+
+// Told forgets what the folder sent.
+func Told(folder string) { _ = os.Remove(sentFile(folder)) }
+
+// AllSent is what each folder that is there sent last.
+func AllSent() (all []Sent) {
+	files, _ := filepath.Glob(at("sent") + "/*")
+	for _, file := range files {
+		text, _ := os.ReadFile(file)
+		if f := strings.SplitN(string(text), "\n", 3); len(f) == 3 {
+			if there, err := There(f[2]); there || err != nil {
+				all = append(all, Sent{Sha: f[0], Repo: f[1], Folder: f[2]})
+			}
+		}
+	}
+	return all
+}
