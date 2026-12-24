@@ -236,7 +236,7 @@ func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router,
 		if router != nil {
 			err = router.Remove(held.Name, held.Name)
 		}
-		err = errors.Join(err, machine.Default().Unplace(cmp.Or(change.Note(held.Folder, kindNote), Work), held.Name),
+		err = errors.Join(err, machine.Default().StopSlice(cmp.Or(change.Note(held.Folder, kindNote), Work), held.Name),
 			dropNoted(ctx, held, secretsNote, nil, out), dropNoted(ctx, held, imagesNote, nil, out), os.RemoveAll(fetchedDir(held.Name)))
 	}
 	for _, t := range mine {

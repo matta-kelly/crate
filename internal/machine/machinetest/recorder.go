@@ -8,7 +8,7 @@ import (
 	"github.com/matta-kelly/crate/internal/machine"
 )
 
-// Call is one call on a Recorder: Op is Hold, Release, Place or Unplace.
+// Call is one call on a Recorder: Op is Hold, Release, Place or StopSlice.
 type Call struct {
 	Op     string
 	Kind   string
@@ -45,10 +45,10 @@ func (r *Recorder) Place(kind, system string) (machine.Placement, error) {
 	return machine.Placement(r.Slice), nil
 }
 
-func (r *Recorder) Unplace(kind, system string) error {
+func (r *Recorder) StopSlice(kind, system string) error {
 	if err := machine.CheckKind(kind); err != nil {
 		return err
 	}
-	r.record("Unplace", kind, system)
+	r.record("StopSlice", kind, system)
 	return nil
 }

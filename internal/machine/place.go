@@ -118,8 +118,8 @@ func memTotal() (uint64, error) {
 	return 0, fmt.Errorf("the machine's memory: /proc/meminfo has no MemTotal in kB")
 }
 
-// Unplace stops the system's leaf slice. A leaf that is not there is already gone.
-func (m *ceiling) Unplace(kind, system string) error {
+// StopSlice stops the system's leaf slice. A leaf that is not there is already gone.
+func (m *ceiling) StopSlice(kind, system string) error {
 	if err := CheckKind(kind); err != nil {
 		return err
 	}

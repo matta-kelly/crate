@@ -90,8 +90,8 @@ func (p Placement) CommandBound(memory uint64, tasks int, prog string, args ...s
 type Machine interface {
 	Hold(ctx context.Context, kind, system, folder string, stays func(folder string) bool) (release func(), left string, err error)
 	Place(kind, system string) (Placement, error)
-	// Unplace stops the system's own slice, once its members are gone, so a removed system leaves no slice.
-	Unplace(kind, system string) error
+	// StopSlice stops the system's own slice, once its members are gone, so a removed system leaves no slice.
+	StopSlice(kind, system string) error
 }
 
 // noMachine is a machine crate places nothing on: a remote engine's, whose work runs on another machine. It still
@@ -104,7 +104,7 @@ func (noMachine) Hold(context.Context, string, string, string, func(string) bool
 
 func (noMachine) Place(kind, system string) (Placement, error) { return "", CheckKind(kind) }
 
-func (noMachine) Unplace(kind, system string) error { return CheckKind(kind) }
+func (noMachine) StopSlice(kind, system string) error { return CheckKind(kind) }
 
 type failing struct{ err error }
 
@@ -112,8 +112,8 @@ func (f failing) Hold(context.Context, string, string, string, func(string) bool
 	return nil, "", f.err
 }
 
-// Unplace has nothing to stop: a failing machine placed nothing.
-func (f failing) Unplace(kind, system string) error { return CheckKind(kind) }
+// StopSlice has nothing to stop: a failing machine placed nothing.
+func (f failing) StopSlice(kind, system string) error { return CheckKind(kind) }
 
 func (f failing) Place(kind, system string) (Placement, error) {
 	if err := CheckKind(kind); err != nil {

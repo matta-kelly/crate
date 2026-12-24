@@ -367,7 +367,7 @@ func TestHelperProcess(t *testing.T) {
 		p, err = m.Place(kind, system)
 		answer = string(p)
 	case "unplace":
-		err = m.Unplace(kind, system)
+		err = m.StopSlice(kind, system)
 	case "hold":
 		ctx, cancel := context.WithTimeout(context.Background(), limit.Hold())
 		defer cancel()
