@@ -41,19 +41,18 @@ type Mount struct {
 // Spec is one system. Kind is one of the four; Name is a queue run's or postsubmit's name, or a workspace's; Checkout is the
 // folder that holds crate.toml. Out is where the steps and failures go.
 type Spec struct {
-	Kind        string
-	Name        string
-	Checkout    string
-	Mounts      []Mount
-	Env         []string
-	Pass        []string // names the dev server takes from the caller's env by name alone (crate up -e); nil for none
-	Out         io.Writer
-	Router      Router            // the machine's router, of a person's workspace and an attempt
-	Command     bool              // Level is for a command, which an app that does not run well does not hold back
-	NoSetup     bool              // Level leaves out a setup that has not passed, and what comes after it
-	Image       string            // the tools member's image when the caller has one; "" for the repo's dev image
-	Record      *record.Run       // the run that records Hold's, Image's and Up's steps; nil for none
-	Annotations map[string]string // each built app's image annotations (ship.Annotations); nil for none
+	Kind     string
+	Name     string
+	Checkout string
+	Mounts   []Mount
+	Env      []string
+	Pass     []string // names the dev server takes from the caller's env by name alone (crate up -e); nil for none
+	Out      io.Writer
+	Router   Router      // the machine's router, of a person's workspace and an attempt
+	Command  bool        // Level is for a command, which an app that does not run well does not hold back
+	NoSetup  bool        // Level leaves out a setup that has not passed, and what comes after it
+	Image    string      // the tools member's image when the caller has one; "" for the repo's dev image
+	Record   *record.Run // the run that records Hold's, Image's and Up's steps; nil for none
 	// Apps names the apps a check and postsubmit play, each from the image that Kept names of it, else from one they build. A
 	// workspace and an attempt run each app's dev server
 	Apps []string

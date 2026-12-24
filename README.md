@@ -759,8 +759,8 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
   - its manifest carries the same three annotations as the run files: `org.opencontainers.image.revision` (the commit
     the check ran), `source` (the repo on GitHub, left out when there is no `github` remote) and `created` (the
     commit's time)
-  - the build sets them by name (`podman build --annotation`), so they replace the base image's own. podman 5.4 has no
-    flag to drop the rest of a base image's annotations
+  - the keep sets them by name, so they replace the base image's own, and those of a build that podman had already made
+    of the same files. podman 5.4 has no flag to drop the rest of a base image's annotations
   - the source is also the image's label
 - the run files: the app's definition at the green main, as a `.kube` and the two files it plays
   ([The definition](#the-definition))

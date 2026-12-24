@@ -16,7 +16,6 @@ import (
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/router"
 	"github.com/matta-kelly/crate/internal/secrets"
-	"github.com/matta-kelly/crate/internal/ship"
 )
 
 // Router is the machine's router, as a person's workspace needs it for its apps' routes.
@@ -144,10 +143,6 @@ func (s *System) dev(a declaration.App, folders []string, routerEnv string, name
 func (s *System) build(ctx context.Context, sh shaped) error {
 	a := sh.app
 	build := []string{"build", "-f", filepath.Join(s.spec.Checkout, a.Containerfile()), "-t", s.appPod(a.Name)}
-	// the three annotations on the manifest, and the source label beside them (ship.ImageFlags)
-	if len(s.spec.Annotations) > 0 {
-		build = append(build, ship.ImageFlags(s.spec.Annotations, "")...)
-	}
 	if s.placed != "" {
 		build = append(build, "--cgroup-parent="+string(s.placed))
 	}
@@ -165,14 +160,8 @@ func (s *System) build(ctx context.Context, sh shaped) error {
 	return err
 }
 
-// KeepApp tags the app's built image as ref, so it outlives the system: a check's image, kept to be shipped once a
-// green main holds it. The system's own name for it goes with the system, as before.
-func (s *System) KeepApp(ctx context.Context, app, ref string) error {
-	if _, err := s.call(ctx, "tag", s.appPod(app), ref); err != nil {
-		return fmt.Errorf("app: the keep of %s's image as %s: %w", app, ref, err)
-	}
-	return nil
-}
+// AppImage is the image that a check built of an app. It goes with the system.
+func (s *System) AppImage(app string) string { return s.appPod(app) }
 
 // ready runs the app's health command again and again until it passes, within limit.AppReady. crate runs it, not
 // podman's timer, so it holds on every machine. An app that stops, or is not healthy in time, fails Up with its

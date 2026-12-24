@@ -54,7 +54,7 @@ func Annotations(source, revision string, created time.Time) map[string]string {
 // ImageFlags are the podman build flags that stamp an image with annotations (Annotations): each on its manifest, in the
 // OCI format, and the source also as a label; and with version, when it is not "", as the label
 // org.opencontainers.image.version, which bootc shows as image.version. podman build keeps the base image's annotations
-// and labels (podman 5.4 has no flag to drop them), so ours are set by name and take their place. An app's build and a
+// and labels (podman 5.4 has no flag to drop them), so ours are set by name and take their place. The keep of an app and a
 // declared image's publish both stamp by this.
 func ImageFlags(annotations map[string]string, version string) []string {
 	keys := make([]string, 0, len(annotations))

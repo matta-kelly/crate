@@ -257,6 +257,17 @@ if got=$(fetch o/other-quadlets "${pin##* }" "$tmp/node" 2>&1) && grep -qx "User
 else not_ok "a node fetches the app's own .kube as it is, beside its YAML stamped with its tag" "pin: $pin
 $got"; fi
 
+# podman gives a build that it has already made of the same files, with the commit that one was made of, which may be of a run
+# that was refused. The image that is kept is one of its own, and names the commit that landed
+echo aside >shipped/aside && git add -A && git commit -qm "fix: an input that is not in the image"
+out=$(land)
+settle
+main=$(main_of "$tmp/repo.git")
+if grep -q "$main" <<<"$(kept_revs)" && in_registry o/shipped "$(tag_of "$main")"; then
+  ok "an app whose build podman had already is kept and published under the commit that landed"
+else not_ok "an app whose build podman had already is kept and published under the commit that landed" "main: $main kept: $(kept_revs) published: $(published)
+$out"; fi
+
 # an image that names a commit which is not on main (its run was refused) is neither run nor published, and an app that no
 # change touches is built for its check alone when it has no other
 stray=$(kept_refs | grep -- '-app-shipped:')

@@ -255,7 +255,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 	return nil
 }
 
-// specOf is the system of a trial: on the repo's image, with the bare repo to read, and the annotations of what it builds.
+// specOf is the system of a trial: on the repo's image, with the bare repo to read.
 func (r *Repo) specOf(ctx context.Context, t trial) (system.Spec, error) {
 	image, err := imageOf(t.decl)
 	if err != nil || image != "" {
@@ -284,21 +284,8 @@ func (r *Repo) specOf(ctx context.Context, t trial) (system.Spec, error) {
 			kept[a.Name] = r.keptApp(a.Name, hash)
 		}
 	}
-	var annotations map[string]string
-	if len(kept) < len(apps) {
-		// the same commit the keep names, and the same time the run files carry
-		commit, err := work(t.dir, "rev-parse", "HEAD")
-		if err != nil {
-			return system.Spec{}, err
-		}
-		source, created, err := r.origin(commit)
-		if err != nil {
-			return system.Spec{}, err
-		}
-		annotations = ship.Annotations(source, commit, created)
-	}
 	return system.Spec{Kind: t.kind, Name: t.name, Checkout: t.dir, Image: image, Mounts: []system.Mount{{Path: r.Bare}}, Env: t.env,
-		Out: t.out, Record: t.rec, Annotations: annotations, Apps: apps, Kept: kept}, nil
+		Out: t.out, Record: t.rec, Apps: apps, Kept: kept}, nil
 }
 
 // check runs scripts/check.sh in the system's tools member, as a step whose reason, when it fails, is what the check printed.
@@ -346,15 +333,25 @@ func (t trial) check(ctx context.Context, s *system.System, failed func(error) e
 
 // keepApps keeps the image of each app that the run's changes touch, by the hash of the app's inputs. Once the run's commit is
 // on main, the checks to come play the app from it, and the ship publishes it (ship.go). One that was built only because it
-// had no image may hold what another change of the run did, so it goes with the check.
+// had no image may hold what another change of the run did, so it goes with the check. The commit is put on it here, not by the
+// build: podman gives a build that it has already made of the same files, with the commit that one was made of.
 func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial) error {
+	commit, err := work(t.dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	source, created, err := r.origin(commit)
+	if err != nil {
+		return err
+	}
+	stamp := ship.ImageFlags(ship.Annotations(source, commit, created), "")
 	for _, a := range t.decl.Apps {
 		if !slices.Contains(t.apps, a.Name) {
 			continue
 		}
 		hash, err := devimage.InputsHash(t.dir, "HEAD", a.Inputs())
 		if err == nil {
-			err = s.KeepApp(ctx, a.Name, r.keptApp(a.Name, hash))
+			err = devimage.Stamp(ctx, s.AppImage(a.Name), r.keptApp(a.Name, hash), stamp, io.Discard)
 		}
 		if err != nil {
 			return fmt.Errorf("the check passed, but the image of %s is not kept: %w", a.Name, err)
