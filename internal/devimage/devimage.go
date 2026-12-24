@@ -113,6 +113,7 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 		return tag, Stored, note(tag)
 	}
 	source := Pulled
+	fmt.Fprintf(p.stderr, "crate: the dev image %s is not on this machine, so crate pulls it\n", tag)
 	pull := append(append([]string{"pull"}, registryFlags(tag, "")...), tag)
 	if err = run(p.ctx, call{name: "podman pull", limit: limit.Pull(), prog: "podman", args: pull, in: placement}, p.stderr, p.stderr); err != nil {
 		fmt.Fprintf(p.stderr, "crate: %v, so %s is built\n", err, tag)

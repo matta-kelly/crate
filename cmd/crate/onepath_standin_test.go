@@ -807,6 +807,40 @@ func TestStatusSaysWhatIsThereAndWhatComesNext(t *testing.T) {
 	must(t, os.Rename(w.at("away"), w.at("off")))
 }
 
+// up and run say each step as it begins, so a long one is known while it runs. What is done already is not said.
+func TestEachStepIsSaidAsItBegins(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, map[string]string{"setup.sh": "touch began; while [ ! -e build/go ]; do sleep 0.02; done\n", ".gitignore": "node_modules\nbuild\nbegan\n"})
+	for _, verb := range [][]string{{"up"}, {"run", "true"}} {
+		dir := w.worktree(verb[0])
+		w.fail("image exists", "exit 1")
+		said, err := os.Create(w.at(verb[0] + ".said"))
+		must(t, err)
+		cmd := w.command(dir, verb...)
+		cmd.Stderr = said
+		must(t, cmd.Start())
+		for range 500 {
+			if time.Sleep(20 * time.Millisecond); w.crateFile(verb[0], "began") != "" {
+				break
+			}
+		}
+		text := w.text(verb[0] + ".said")
+		for _, want := range []string{"is not on this machine, so crate pulls it", "crate: services starts", "crate: tools starts", "crate: setup starts"} {
+			if _, after, is := strings.Cut(text, want); !is {
+				t.Errorf("in setup, crate %v has not said %q:\n%s", verb, want, text)
+			} else {
+				text = after
+			}
+		}
+		w.put(verb[0], "build/go", "")
+		must(t, cmd.Wait())
+		w.fail("", "")
+		if r := w.crate(dir, "run", "true"); r.code != 0 || r.err != "" {
+			t.Errorf("a run with all done says\n%s", r.err)
+		}
+	}
+}
+
 // Without [round] act, the timer says what it would do, and changes nothing, its own notes neither.
 func TestARoundOnlySaysUntilTheMachineFileLetsItAct(t *testing.T) {
 	t.Parallel()

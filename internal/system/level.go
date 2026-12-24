@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -317,15 +318,19 @@ func (s *System) act(ctx context.Context, held *change.Held, v view) (again bool
 	return false, errors.Join(dropNoted(ctx, held, secretsNote, v.secrets, s.out()), held.SetNote(secretsNote, strings.Join(v.secrets, " ")))
 }
 
-// steps are those of a run's record, one after the other: each has the parts that follow one another in it.
+// steps are those of a run's record, one after the other: each has the parts that follow one another in it. A person is told
+// of each as it begins.
 type steps struct {
 	run   *record.Run
+	out   io.Writer
 	check bool
 	name  string // of the one that is recorded now
 	now   *record.Step
 }
 
-func (s *System) steps() *steps { return &steps{run: s.spec.Record, check: isCheck(s.kind)} }
+func (s *System) steps() *steps {
+	return &steps{run: s.spec.Record, out: s.out(), check: isCheck(s.kind)}
+}
 
 // at is where the record is now: at a part, which is to do or is level. A workspace's setup is a step only when it runs. Of a
 // check only what is done is a step, but its setup always is.
@@ -334,6 +339,9 @@ func (r *steps) at(p part, todo bool) {
 		r.end(nil)
 		if r.name = of; p.step != "" {
 			r.now = r.run.Step(p.step).For(p.app)
+			if !r.check && todo {
+				fmt.Fprintf(r.out, "crate: %s starts\n", strings.TrimSpace(p.step+" "+p.app))
+			}
 		}
 	}
 }
