@@ -225,8 +225,9 @@ func TestAWorkspaceKeepsItsNameUntilItsDown(t *testing.T) {
 		t.Errorf("a new name in crate.toml: expected\n%q, got\n%q", was, now)
 	}
 	w.ok(dir, "down")
-	if got := w.ok(dir, "name"); got != w.name+"-new-kept" {
-		t.Errorf("after its down it is called %q", got)
+	w.ok(dir, "up")
+	if now := strings.Join(w.kept(), ""); !strings.Contains(now, `"`+w.name+`-new-kept"`) || strings.Contains(now, `"`+w.name+`-kept"`) {
+		t.Errorf("after its down and an up it is called\n%s", now)
 	}
 }
 

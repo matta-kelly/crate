@@ -5,7 +5,6 @@
 set -uo pipefail
 repo=$(dirname "$(dirname "$(readlink -f "$0")")")
 root=${CRATE_ROOT:-$repo} # the install to test: the built layout
-engine=${CRATE_ENGINE:-podman}
 alpine=docker.io/library/alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
 tmp=$(mktemp -d)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
@@ -28,7 +27,7 @@ setup() {
 echo "base=${CHECK_BASE:-none}"
 echo "schema=$(sha256sum "$CRATE_CHANGE_EVENT_SCHEMA" | cut -d' ' -f1) at $CRATE_CHANGE_EVENT_SCHEMA"
 if (: >>"$CRATE_CHANGE_EVENT_SCHEMA") 2>/dev/null; then echo "schema=writable"; fi
-[ ! -f slow ] || sleep 3
+[ ! -f slow ] || until [ -e go ]; do sleep 0.1; done # a slow one ends when the suite says so
 [ "$(cat verdict)" = pass ] || { echo "check failed at: verdict"; exit 1; }
 echo "check passed"
 SH
@@ -122,9 +121,15 @@ touch slow && git add slow && git commit -qm first
 (cd "$tmp/second" && touch slow other && git add slow other && git commit -qm second)
 land >"$tmp/a.out" &
 a=$!
-sleep 1
+began() { # wait until the check of that folder's change runs, or that land is over
+  until grep -q "^base=" "$CRATE_LOGS/repo/land-$(git -C "$1" rev-parse HEAD).log" 2>/dev/null || ! kill -0 "$2" 2>/dev/null; do sleep 0.05; done
+}
+began "$tmp/client" $a
 (cd "$tmp/second" && land) >"$tmp/b.out" &
 b=$!
+began "$tmp/second" $b
+sleep 1 # the record's times are whole seconds
+touch "$tmp/repo.git/crate/runs/0/go" "$tmp/repo.git/crate/runs/1/go"
 wait $a
 wait $b
 landed=$(git -C "$tmp/repo.git" log --format=%s main | head -2 | tr '\n' ' ')
@@ -154,7 +159,7 @@ $out"; fi
 # a check past its limit is stopped and the change not landed; the next land is not held by it
 setup
 printf 'crate = "5"\nimage = "%s"\ntimeout = "3"\n' "$alpine" >crate.toml
-touch slow && sed -i 's/sleep 3/sleep 30/' scripts/check.sh && git add -A && git commit -qm hang
+touch slow && git add -A && git commit -qm hang
 before=$(main_of "$tmp/repo.git")
 start=$(date +%s)
 out=$(land)
@@ -169,7 +174,7 @@ echo d >d && git add d && git commit -qm d
 if grep -q "crate: landed" <<<"$(land)"; then ok "the next land is not held by the stopped check"
 else not_ok "the next land is not held by the stopped check"; fi
 
-# image "dev": the check runs in crate's own dev image of the change, put on this machine by crate dev-image local:
+# image "dev": the check runs in crate's own dev image of the change, which is on this machine:
 # here its copy, tagged by hand, so the test builds nothing
 setup
 printf 'crate = "5"\nname = "repo"\nimage = "dev"\n\n[dev]\nimage = "localhost/crate-test-dev"\ninputs = ["Containerfile"]\ncontainerfile = "Containerfile"\n' >crate.toml

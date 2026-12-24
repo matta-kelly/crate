@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -211,8 +212,14 @@ func newRel(t *testing.T) *rel {
 	return r
 }
 
+// goCache is this run's own build cache: each test has a HOME of its own, and would build the standard library anew.
+var goCache = sync.OnceValue(func() string {
+	out, _ := exec.Command("go", "env", "GOCACHE").Output()
+	return strings.TrimSpace(string(out))
+})
+
 func (r *rel) env() []string {
-	return append(os.Environ(),
+	return append(os.Environ(), "GOCACHE="+goCache(), "GOFLAGS=-trimpath", // so a copy in another folder is the same build
 		"PATH="+r.bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"T="+r.dir, "HOME="+filepath.Join(r.dir, "home"), "TMPDIR="+filepath.Join(r.dir, "tmp"),
 		"GIT_TERMINAL_PROMPT=0", "CRATE_RELEASE_ARTIFACT=off", "CRATE_EVENTS="+filepath.Join(r.dir, "events"))
@@ -348,6 +355,7 @@ func (r *rel) tagOnOrigin(tag, commit string) {
 // --- the dry run ---
 
 func TestADryRunLeavesTheAssetAndTouchesNothingOutside(t *testing.T) {
+	t.Parallel()
 	r := newRel(t)
 	o := r.just_(nil, "release", "2.0.0", "--dry-run")
 	if o.code != 0 {
@@ -418,6 +426,7 @@ func TestADryRunLeavesTheAssetAndTouchesNothingOutside(t *testing.T) {
 // --- a release ---
 
 func TestAReleaseTagsAndPutsTheAssetOnTheVersionAndTheMajor(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name    string
 		version string
@@ -429,6 +438,7 @@ func TestAReleaseTagsAndPutsTheAssetOnTheVersionAndTheMajor(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRel(t)
 			first := r.git(r.work, "rev-parse", "HEAD~1")
 			if row.seed {
@@ -470,6 +480,7 @@ func TestAReleaseTagsAndPutsTheAssetOnTheVersionAndTheMajor(t *testing.T) {
 }
 
 func TestAReleaseThatIsRefusedMakesNothing(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name    string
 		version string
@@ -497,6 +508,7 @@ func TestAReleaseThatIsRefusedMakesNothing(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRel(t)
 			row.prep(r)
 			o := r.just_(row.env, "release", row.version)
@@ -514,6 +526,7 @@ func TestAReleaseThatIsRefusedMakesNothing(t *testing.T) {
 }
 
 func TestAReleaseThatFailedGoesOnFromTheStepThatFailed(t *testing.T) {
+	t.Parallel()
 	r := newRel(t)
 	first := r.git(r.work, "rev-parse", "HEAD~1")
 	r.tagOnOrigin("v2", first)
@@ -548,6 +561,7 @@ func TestAReleaseThatFailedGoesOnFromTheStepThatFailed(t *testing.T) {
 // --- a rollback ---
 
 func TestARollbackMovesTheMajorAndCopiesTheAsset(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name     string
 		oldHooks bool // the asset of the version to go back to
@@ -561,6 +575,7 @@ func TestARollbackMovesTheMajorAndCopiesTheAsset(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRel(t)
 			first, second := r.git(r.work, "rev-parse", "HEAD~1"), r.head()
 			oldAsset, newAsset := tgz(t, "1.1.0", row.oldHooks), tgz(t, "1.2.0", row.newHooks)
@@ -601,13 +616,13 @@ func TestARollbackMovesTheMajorAndCopiesTheAsset(t *testing.T) {
 
 // --- the check ---
 
-func TestTheCheckRunsGoVetAndGoTestAndTheFourShellTests(t *testing.T) {
+func TestTheCheckRunsGoVetAndGoTestAndEachShellSuite(t *testing.T) {
 	cmd := exec.Command("just", "--dry-run", "check")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("just --dry-run check: %v\n%s", err, out)
 	}
-	for _, want := range []string{"go vet", "go test ./...", "test/hooks.test.sh", "test/apply.test.sh", "test/release.test.sh", "test/postsubmit.test.sh"} {
+	for _, want := range []string{"go vet", "go test ./...", "test/*.test.sh"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the check recipe: expected %q, got\n%s", want, out)
 		}

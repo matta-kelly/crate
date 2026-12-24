@@ -2,31 +2,19 @@
 # The tests of the dev image cache, on real git, the real engine and a real registry (a local one, over plain HTTP): a
 # bare repo with crate on it whose check runs in its own dev image, a second standing in for GitHub, and a client that
 # lands changes. Each dev image a check makes is pushed by its hash, whether its change lands or not, and each green
-# main points :main at its own; this suite reads the registry back as a laptop's pull does.
+# main points :main at its own; this suite reads the registry back.
 set -uo pipefail
 root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")} # the install to test: the built layout
 alpine=docker.io/library/alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
-registry_image=docker.io/library/registry@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278
 tmp=$(mktemp -d)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export XDG_CONFIG_HOME=$tmp/config # the push login is the suite's own
-engine=${CRATE_ENGINE:-podman}
-registry=crate-cache-test-registry-$$
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
-# shellcheck disable=SC2329 # the EXIT trap below runs it
-cleanup() {
-  "$engine" rm -f -t 0 "$registry" >/dev/null 2>&1
-  "$engine" images --filter "reference=$dev" --format '{{.Repository}}:{{.Tag}}' | xargs -r "$engine" image rm >/dev/null 2>&1
-  sweep
-}
-trap cleanup EXIT
+trap sweep EXIT
 
-"$engine" run -d --name "$registry" -p 127.0.0.1::5000 "$registry_image" >/dev/null
-port=$("$engine" port "$registry" 5000/tcp | sed 's/.*://')
-reg=localhost:$port
+serve_registry
 dev=$reg/o/repo-dev
-for _ in $(seq 1 50); do curl -fs "http://$reg/v2/" >/dev/null && break; sleep 0.2; done
 
 login() { mkdir -p "$XDG_CONFIG_HOME/crate" && echo '{"auths":{}}' >"$XDG_CONFIG_HOME/crate/push-auth.json"; }
 no_login() { rm -f "$XDG_CONFIG_HOME/crate/push-auth.json"; }
@@ -89,11 +77,15 @@ if jq -e 'select(.layer == "cache" and .step == "push" and .verdict == "pass")' 
   ok "the record holds the push and the move of :main"
 else not_ok "the record holds the push and the move of :main" "$(grep '"cache"' "$tmp/repo.git/crate/log.jsonl")"; fi
 
-# a laptop pulls by the hash, and builds nothing
+# a machine that has not got it pulls it by the hash, and builds nothing
 "$engine" image rm "$dev:$hash" >/dev/null 2>&1
-pulled=$(cd "$tmp/client" && "$root/bin/crate" dev-image local 2>&1)
-if grep -q "^$dev:$hash$" <<<"$pulled" && ! grep -q "is built" <<<"$pulled"; then ok "a checkout of the green main pulls its dev image by the hash"
-else not_ok "a checkout of the green main pulls its dev image by the hash" "$pulled"; fi
+echo more >NOTES && git add NOTES && git commit -qm "docs: more"
+out=$(land)
+settle
+main=$(main_of "$tmp/repo.git")
+if grep -q "crate: landed" <<<"$out" && ! grep -q "is built" <<<"$out" && "$engine" image exists "$dev:$hash"; then
+  ok "a check on a machine without the dev image pulls it by the hash"
+else not_ok "a check on a machine without the dev image pulls it by the hash" "$out"; fi
 
 # a change the check refuses still pushes the image it made, and :main stays the green main's
 before=$(digest_of main)

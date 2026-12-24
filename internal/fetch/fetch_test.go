@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -95,12 +96,12 @@ func TestAnArtifactIsFetchedByItsDigestWithAllItRefersTo(t *testing.T) {
 	if _, err := exec.LookPath("podman"); err != nil {
 		t.Fatalf("this test runs a registry on real podman: %v", err)
 	}
-	name := "crate-fetch-test-registry-" + strings.ReplaceAll(t.Name(), "/", "-")
+	name := fmt.Sprintf("crate-fetch-test-registry-%d", os.Getpid())
 	image := "docker.io/library/registry@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278"
 	if out, err := exec.Command("podman", "run", "-d", "--name", name, "-p", "127.0.0.1::5000", image).CombinedOutput(); err != nil {
 		t.Fatalf("the registry: %v: %s", err, out)
 	}
-	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-t", "0", name).Run() })
+	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-v", "-t", "0", name).Run() })
 	out, err := exec.Command("podman", "port", name, "5000/tcp").Output()
 	if err != nil {
 		t.Fatal(err)

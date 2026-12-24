@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -34,7 +33,7 @@ const (
 	// devImagePrefix names the [dev] image of each world: a name of this machine's own (localhost/), never a public
 	// registry's, and its own for each world. A world's dev image is then its own to tag, build and drop: crate drops a
 	// repo's other dev images when it makes a new one (dropOlder), so worlds that shared one name would drop each
-	// other's mid-test. A world that has no dev image tagged finds it missing and builds it, as `crate dev-image local`
+	// other's mid-test. A world that has no dev image tagged finds it missing and builds it, as a check
 	// does for an image no one has made.
 	devImagePrefix = "localhost/crate-test/"
 	busyboxImage   = "docker.io/library/busybox:latest"
@@ -83,9 +82,6 @@ type world struct {
 
 func newWorld(t *testing.T, o worldOpts) *world {
 	t.Helper()
-	if _, err := exec.LookPath("podman"); err != nil {
-		t.Fatalf("these tests run on real podman: %v", err)
-	}
 	n := serial.Add(1)
 	w := &world{t: t, dir: t.TempDir()}
 	w.name = o.Name
@@ -181,12 +177,13 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 		} else {
 			_ = w.end()
 		}
-		w.sweep()
 	})
 	return w
 }
 
-// servicesFile is one Pod named WORKSPACE-postgres with a volume WORKSPACE-pgdata, serving "ok" on 5432.
+// servicesFile is one Pod named WORKSPACE-postgres with a volume WORKSPACE-pgdata, serving "ok" on 5432. As each
+// container of these tests, it ends when it is told to: podman waits ten seconds for one that does not, and answers no
+// list of pods to anyone in that time. And it asks no registry for an image that is here.
 func servicesFile() string {
 	return `apiVersion: v1
 kind: Pod
@@ -197,7 +194,8 @@ spec:
   containers:
     - name: postgres
       image: docker.io/library/busybox:latest
-      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; exec httpd -f -p 5432 -h /tmp"]
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; trap 'exit 0' TERM; httpd -f -p 5432 -h /tmp & wait"]
       volumeMounts:
         - {name: WORKSPACE-pgdata, mountPath: /var/lib/postgresql/data}
   volumes:
@@ -230,7 +228,7 @@ func (w *world) git(args ...string) {
 	}
 }
 
-// tagDevImage puts the small alpine image in this machine's store under the tag `crate dev-image local` reads,
+// tagDevImage puts the small alpine image in this machine's store under the tag its dev image has,
 // so a test makes no build. The tag is the hash dev-image gives the [dev] inputs, worked out here so that the
 // fixture needs no declaration parser.
 func (w *world) tagDevImage(busybox bool) {
@@ -340,25 +338,6 @@ func (w *world) podmanOK(args ...string) string {
 	}
 	return out
 }
-
-// objects are the containers, pods, volumes, networks and secrets of this world that podman still holds: those named
-// as the world is, or by its name and a dash. Not those of another world whose name only begins the same (cratetest-1-1
-// is not cratetest-1-10's).
-func (w *world) objects() []object {
-	return listObjects("^" + regexp.QuoteMeta(w.name) + "(-|$)")
-}
-
-// leftovers are the names of this world's objects that podman still holds.
-func (w *world) leftovers() []string {
-	var found []string
-	for _, o := range w.objects() {
-		found = append(found, o.name)
-	}
-	return found
-}
-
-// sweep removes this world's objects.
-func (w *world) sweep() { removeAll(w.objects()) }
 
 func (w *world) mustLeaveNothing() {
 	w.t.Helper()

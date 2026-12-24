@@ -6,25 +6,14 @@ set -uo pipefail
 umask 0002 # a umask that makes files group-writable: the artifact must not take it
 root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")} # the install to test: the built layout
 alpine=docker.io/library/alpine@sha256:0f49f331d9212aff11b932863be4eb01cdf962969aa86dab7d1ee21ac6f5f52b
-registry_image=docker.io/library/registry@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278
 tmp=$(mktemp -d)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export XDG_CONFIG_HOME=$tmp/config # the push login is the suite's own
-engine=${CRATE_ENGINE:-podman}
-registry=crate-artifacts-test-registry-$$
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
-# shellcheck disable=SC2329 # the EXIT trap below runs it
-cleanup() {
-  "$engine" rm -f -t 0 "$registry" >/dev/null 2>&1
-  sweep
-}
-trap cleanup EXIT
+trap sweep EXIT
 
-"$engine" run -d --name "$registry" -p 127.0.0.1::5000 "$registry_image" >/dev/null
-port=$("$engine" port "$registry" 5000/tcp | sed 's/.*://')
-reg=localhost:$port
-for _ in $(seq 1 50); do curl -fs "http://$reg/v2/" >/dev/null && break; sleep 0.2; done
+serve_registry
 mkdir -p "$XDG_CONFIG_HOME/crate" && echo '{"auths":{}}' >"$XDG_CONFIG_HOME/crate/push-auth.json"
 
 accept='Accept: application/vnd.oci.image.manifest.v1+json'

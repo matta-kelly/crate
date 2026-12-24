@@ -73,7 +73,8 @@ spec:
   containers:
     - name: postgres
       image: docker.io/library/busybox:latest
-      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; exec httpd -f -p 5432 -h /tmp"]
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "echo service-up; echo ok >/tmp/index.html; trap 'exit 0' TERM; httpd -f -p 5432 -h /tmp & wait"]
   volumes:
     - name: WORKSPACE-pgdata
       emptyDir: {}
@@ -200,55 +201,24 @@ func (w *ws) leftovers() []string {
 	return found
 }
 
-// --- name ---
-
-// crate name prints <name>-<folder>, or the folder alone when no name is declared, from inside
-// the checkout, from below it, and from another folder with -C.
-func TestNamePrintsTheWorkspacesName(t *testing.T) {
-	rows := []struct {
-		name     string
-		declared string
-		want     string
-	}{
-		{"no declared name", "", "que-pasa"},
-		{"a declared name", "crate = \"5\"\nname = \"alpha\"\n", "alpha-que-pasa"},
-	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			f := newFx(t, "que-pasa")
-			if row.declared != "" {
-				f.commit("crate.toml", row.declared)
-			}
-			f.commit("sub/deeper/file.txt", "x\n")
-			inside := f.run(f.repo, nil, "name")
-			below := f.run(filepath.Join(f.repo, "sub", "deeper"), nil, "name")
-			away := f.run(t.TempDir(), nil, "-C", f.repo, "name")
-			rel := f.run(f.dir, nil, "-C", "que-pasa", "name")
-			if want := row.want + "\n"; inside.code != 0 || inside.out != want {
-				t.Fatalf("crate name: expected exit 0 and %q, got %s", want, inside)
-			}
-			for name, got := range map[string]result{"below its root": below, "with -C": away, "with a relative -C": rel} {
-				if got.code != 0 || got.out != inside.out {
-					t.Errorf("%s: expected %s\ngot %s", name, inside, got)
-				}
-			}
-		})
-	}
-}
-
-// A name that is not a DNS label is refused with the reason, before podman is called.
+// A name that is not a DNS label is refused with the reason, before podman is called: the declared one, and, with none
+// declared, the repo's own folder, which a worktree's name begins with.
 func TestANameThatIsNoDNSLabelIsRefused(t *testing.T) {
-	f := newFx(t, "que-pasa")
+	f := newFx(t, "Bad_Repo")
+	side := filepath.Join(f.dir, "side")
+	f.commit("crate.toml", "crate = \"5\"\n")
+	f.git(f.repo, "worktree", "add", "-q", side)
 	f.commit("crate.toml", "crate = \"5\"\nname = \"Bad_Name\"\n")
-	f.commit("package-lock.json", "lock\n")
 	for _, args := range [][]string{{"up"}, {"up", "--attempt"}} {
-		r := f.run(f.repo, nil, args...)
-		if r.code != 1 || !strings.Contains(r.err, "Bad_Name") || !strings.Contains(r.err, "DNS label") {
-			t.Errorf("crate %v: expected exit 1 and a reason that names Bad_Name and DNS label, got %s", args, r)
+		for dir, name := range map[string]string{f.repo: "Bad_Name-Bad_Repo", side: "Bad_Repo-side"} {
+			r := f.run(dir, nil, args...)
+			if r.code != 1 || !strings.Contains(r.err, name) || !strings.Contains(r.err, "DNS label") {
+				t.Errorf("crate %v: expected exit 1 and a reason that names %s and DNS label, got %s", args, name, r)
+			}
 		}
-		if calls := f.calls(); strings.Contains(calls, "podman") {
-			t.Errorf("crate %v: expected no podman call before the refusal, got\n%s", args, calls)
-		}
+	}
+	if calls := f.calls(); strings.Contains(calls, "podman") {
+		t.Errorf("expected no podman call before the refusal, got\n%s", calls)
 	}
 }
 
@@ -393,7 +363,7 @@ func TestUpRecordsItsRun(t *testing.T) {
 
 // --- the verbs and -C ---
 
-// The verb table gains up, run, services, logs, down and name; each gives the same from another folder with
+// The verbs up, run, services, logs and down each give the same from another folder with
 // -C as from inside. Up twice changes nothing, a stopped member starts again, an attempt in a checkout whose
 // workspace is up is refused, and down leaves nothing.
 func TestTheWorkspaceVerbsAndDashC(t *testing.T) {
@@ -401,9 +371,6 @@ func TestTheWorkspaceVerbsAndDashC(t *testing.T) {
 	w := newWs(t, "")
 	away := t.TempDir()
 	w.mustRun(away, "-C", w.root, "up")
-	if r := w.mustRun(away, "-C", w.root, "name"); strings.TrimSpace(r.out) != w.name {
-		t.Errorf("name with -C: expected %q, got %q", w.name, strings.TrimSpace(r.out))
-	}
 	if got := w.podman("inspect", w.name+"-tools", "--format", "{{.Id}}"); got == "" {
 		t.Fatal("the tools member: expected it made")
 	}

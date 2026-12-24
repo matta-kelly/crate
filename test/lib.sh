@@ -1,7 +1,16 @@
 # shellcheck shell=bash disable=SC2034 # failed is the suite's: it exits with it
 # What crate's shell suites share: the TAP lines, a repo's first main, and a land through its merge queue.
-# A suite sets tmp (its folder) and engine before it sources this, and exits with $failed.
-: "${tmp:?a suite sets tmp}" "${engine:?a suite sets engine}"
+# A suite sets tmp (its folder) before it sources this, traps sweep on its exit, and exits with $failed. It gets a podman
+# engine of its own (engine.sh) as $engine and first on PATH, so suites run side by side; one that needs none sets
+# engine=none.
+: "${tmp:?a suite sets tmp}"
+engines=$(dirname "${BASH_SOURCE[0]}")/engine.sh
+if [ "${engine:-}" != none ]; then
+  engine=podman
+  engine_dir=$("$engines" new) || exit 1
+  PATH=$engine_dir/bin:$PATH
+fi
+export CRATE_SLICE=crate-test-$$ # its slice is its own too
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own; setup's rm of $tmp/* keeps it
 export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
 export CRATE_EVENTS="$tmp/.events" # nor their events: a watcher of the real ones would start on a test's publish
@@ -54,9 +63,18 @@ settle() {
   echo "# settle: crate's worker, postsubmit, publish or cache still runs after a minute: $(pgrep -fa "crate (queue|postsubmit|ship|cache|images|artifacts|npm) $tmp/repo.git" | head -3)"
 }
 
-# sweep: what the suite's runs leave on the engine: the workers, and the kept volumes of its systems.
+# serve_registry: a registry over plain HTTP on the suite's engine, at $reg.
+serve_registry() {
+  "$engine" run -d --name registry -p 127.0.0.1::5000 \
+    docker.io/library/registry@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278 >/dev/null
+  reg=localhost:$("$engine" port registry 5000/tcp | sed 's/.*://')
+  for _ in $(seq 1 50); do curl -fs "http://$reg/v2/" >/dev/null && break; sleep 0.2; done
+}
+
+# sweep: the suite's workers, its engine with all that is on it, its slice and its folders.
 sweep() {
   pkill -f "crate (queue|postsubmit|ship|cache|images|artifacts|npm) $tmp" 2>/dev/null
+  if [ "$engine" = none ]; then systemctl --user stop "$CRATE_SLICE.slice" 2>/dev/null
+  else "$engines" end "$engine_dir" "$CRATE_SLICE" </dev/null; fi
   rm -rf "$tmp" "$tmp.logs"
-  "$engine" volume ls -q | grep -E '^crate-repo-(check-[0-9]+|postsubmit)-' | xargs -r "$engine" volume rm -f >/dev/null 2>&1
 }

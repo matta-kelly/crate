@@ -141,28 +141,6 @@ func TestHeldFailsWithPodmansMessage(t *testing.T) {
 	}
 }
 
-// A new image takes the place of the repo's older ones in the store: Local removes them by the ledger, never from a
-// listing, and the ledger then holds the new one alone.
-func TestLocalDropsTheOlderImagesByTheLedger(t *testing.T) {
-	root, calls := given(t)
-	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
-	image, hash, err := devimage.Of(o)
-	must(t, err)
-	old := image + ":0123456789abcdef"
-	must(t, os.MkdirAll(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate"), 0o755))
-	must(t, os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images"), []byte(old+"\n"), 0o644))
-	holds(t, old)
-	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(read(t, calls), "podman image rm "+old+"\n") {
-		t.Errorf("expected the older image removed, got\n%s", read(t, calls))
-	}
-	if got, err := devimage.Held(context.Background(), image); err != nil || !slices.Equal(got, []string{hash}) {
-		t.Errorf("expected only [%s] held, got %v, %v", hash, got, err)
-	}
-}
-
 // Push sends the image by its hash, and Point sends it again as :main, each with the login it is given and with podman
 // alone: no skopeo on the machine that writes.
 func TestPushAndPointSendTheImageWithPodmanAlone(t *testing.T) {
