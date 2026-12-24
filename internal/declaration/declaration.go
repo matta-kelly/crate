@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
+	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -144,6 +147,19 @@ func (d Declaration) PackageList() []string {
 		return p
 	}
 	return []string{"."}
+}
+
+// Load reads the crate.toml of the checkout dir; one with none has an empty one. A wrong one is the change's fault.
+func Load(dir string) (Declaration, error) {
+	data, err := os.ReadFile(filepath.Join(dir, File))
+	if errors.Is(err, os.ErrNotExist) {
+		return Declaration{}, nil
+	}
+	if err != nil {
+		return Declaration{}, err
+	}
+	decl, err := Parse(data)
+	return decl, fault.Change(err)
 }
 
 // Parse reads the text of a crate.toml. A key it does not know is an error that names it, and a key of an older

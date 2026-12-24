@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/machine"
@@ -63,7 +64,7 @@ func (r *Repo) Postsubmit(out io.Writer) error {
 	}
 	_, _ = work(dir, "checkout", "-q", "-f", "--detach", main)
 	_, _ = work(dir, "clean", "-q", "-fdx", "-e", "node_modules")
-	decl, err := readDeclaration(dir)
+	decl, err := declaration.Load(dir)
 	if err != nil {
 		return err
 	}

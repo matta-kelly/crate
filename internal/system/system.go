@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -237,16 +236,9 @@ func (s *System) setup(ctx context.Context, command string) error {
 
 // read is the checkout's declaration and its rendered services, refused before anything starts.
 func (s *System) read() (declaration.Declaration, []Service, error) {
-	data, err := os.ReadFile(filepath.Join(s.spec.Checkout, declaration.File))
-	if errors.Is(err, os.ErrNotExist) {
-		return declaration.Declaration{}, nil, nil
-	}
+	decl, err := declaration.Load(s.spec.Checkout)
 	if err != nil {
 		return declaration.Declaration{}, nil, err
-	}
-	decl, err := declaration.Parse(data)
-	if err != nil {
-		return declaration.Declaration{}, nil, fault.Change(err)
 	}
 	if decl.Services == "" {
 		return decl, nil, nil

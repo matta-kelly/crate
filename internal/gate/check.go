@@ -60,7 +60,7 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 	fmt.Fprintf(out, "crate: run %d checks %s: %s on main %s\n", rn.slot, short(rn.tip),
 		strings.Join(shorts(rn.shas()), " "), short(rn.base))
 	dir := r.state("runs", strconv.Itoa(rn.slot))
-	decl, err := readDeclaration(dir)
+	decl, err := declaration.Load(dir)
 	if err != nil {
 		fmt.Fprintf(out, "crate: %v\n", err)
 		err = fault.Change(err)
@@ -407,18 +407,6 @@ func imageOf(decl declaration.Declaration) (string, error) {
 	default:
 		return decl.Image, nil
 	}
-}
-
-// readDeclaration reads crate.toml at the checkout dir; a checkout with none has an empty one.
-func readDeclaration(dir string) (declaration.Declaration, error) {
-	data, err := os.ReadFile(filepath.Join(dir, "crate.toml"))
-	if errors.Is(err, os.ErrNotExist) {
-		return declaration.Declaration{}, nil
-	}
-	if err != nil {
-		return declaration.Declaration{}, err
-	}
-	return declaration.Parse(data)
 }
 
 // declarationAt reads crate.toml at commit in the bare repo; none gives an empty one.

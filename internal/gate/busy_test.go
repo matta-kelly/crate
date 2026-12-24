@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
@@ -159,7 +160,7 @@ func TestTheBuildsAfterARunShareItsBudgetOfWaiting(t *testing.T) {
 
 	ctx := busyBudget(context.Background())
 	_, _ = process.Await(ctx, process.Call{Prog: "sleep", Args: []string{"30"}, Limit: 3 * time.Second}) // the run spent it all
-	decl, err := readDeclaration(f.client)
+	decl, err := declaration.Load(f.client)
 	if err != nil {
 		t.Fatal(err)
 	}

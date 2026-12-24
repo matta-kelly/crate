@@ -4,8 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -36,15 +34,9 @@ func openWorkspace() (*workspace, error) {
 	if there, err := change.There(root); err != nil || !there || !utf8.ValidString(root) {
 		return nil, errors.Join(err, fmt.Errorf("crate knows a workspace by its folder's path, and %q does not read back as it is", root))
 	}
-	data, err := os.ReadFile(filepath.Join(root, "crate.toml"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	decl, err := declaration.Load(root)
+	if err != nil {
 		return nil, err
-	}
-	var decl declaration.Declaration
-	if err == nil {
-		if decl, err = declaration.Parse(data); err != nil {
-			return nil, err
-		}
 	}
 	declared := decl.Name
 	if declared == "" {
