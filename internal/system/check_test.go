@@ -146,7 +146,7 @@ func TestAFailedAskFailsUpAndLeavesNothing(t *testing.T) {
 }
 
 // A second Up of the same name after a kill leaves no member of the first, and keeps the volume the caller names: it
-// holds what setup made, and nothing the first run wrote (gate.go).
+// holds what setup made, and nothing the first run wrote (check.go).
 func TestASecondUpAfterAKillLeavesNoMemberOfTheFirst(t *testing.T) {
 	t.Parallel()
 	name := fmt.Sprintf("cratetest-%d-%d", os.Getpid(), serial.Add(1))
