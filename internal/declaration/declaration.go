@@ -64,7 +64,8 @@ func (t Tools) Folders() ([]string, error) {
 // dev.yaml and prod.yaml (with <name>.kube, its own unit settings, when it ships). build is the image that ships,
 // which a check and postsubmit run as production does; command is the dev server a person's workspace and an attempt
 // run in the dev image; publish is the repository the image ships to, with no tag, and an app with none never ships.
-// inputs are the shared paths it reads beyond its own (Inputs): a change to one of them builds and plays it again.
+// inputs are the shared paths it reads beyond its own (Inputs): a change to one of them builds and plays it again. reload says
+// that its command takes edits by itself: a workspace then leaves it alone when they change.
 type App struct {
 	Name    string   `toml:"name"`
 	Folder  string   `toml:"folder"`
@@ -72,6 +73,7 @@ type App struct {
 	Command string   `toml:"command"`
 	Publish string   `toml:"publish"`
 	Shared  []string `toml:"inputs"`
+	Reload  bool     `toml:"reload"`
 }
 
 // Containerfile is the app's build: build, or the folder's Containerfile when it names none.

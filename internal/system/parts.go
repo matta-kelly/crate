@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -42,9 +43,10 @@ type source struct {
 	folders  []string // of the tools volumes
 	apps     []shaped
 	tools    member.Spec
-	router   string // the env of an app that is the router's URL (routerEnv)
-	setup    string // the key of what setup is made from
-	mounted  string // what the disk knows the mounted folders by
+	router   string            // the env of an app that is the router's URL (routerEnv)
+	setup    string            // the key of what setup is made from
+	mounted  string            // what the disk knows the mounted folders by
+	files    map[string]string // what the folder holds of the apps' inputs (change.Files), of a workspace
 	asked    asked
 }
 
@@ -135,8 +137,41 @@ func (s *System) source(ctx context.Context, now asked) (src source, err error) 
 		return src, err
 	}
 	src.setup = specKey([]string{s.setupKey(src.decl, src.folders), edits})
+	if !isCheck(s.kind) { // a check is of a commit, and starts its apps anew
+		var inputs []string
+		for _, sh := range src.apps {
+			if s.runs(sh.app) && !sh.app.Reload {
+				inputs = append(inputs, sh.app.Inputs()...)
+			}
+		}
+		if src.files, err = change.Files(s.spec.Checkout, inputs); err != nil {
+			return src, err
+		}
+		if s.edited, err = change.Git(s.spec.Checkout, append([]string{"--literal-pathspecs", "status", "--porcelain", "--untracked-files=all", "--"}, src.decl.Dev.Inputs...)...); err != nil {
+			return src, err
+		}
+	}
 	src.mounted, err = s.mounted()
 	return src, err
+}
+
+// code is what the folder holds now of an app's inputs: an app may read its code once, at its start. "" for one that takes
+// edits by itself.
+func (src source) code(a declaration.App) string {
+	if a.Reload {
+		return ""
+	}
+	var of []string
+	for path, what := range src.files {
+		if slices.ContainsFunc(a.Inputs(), func(in string) bool {
+			in = filepath.Clean(in)
+			return in == "." || path == in || strings.HasPrefix(path, in+"/")
+		}) {
+			of = append(of, path+" "+what)
+		}
+	}
+	slices.Sort(of)
+	return specKey(of)
 }
 
 // when is when names were passed, which stands for their values in a key: a key is a label, and holds no value.
@@ -229,7 +264,7 @@ func (s *System) appParts(src source, a declaration.App, r Render) (parts []part
 	for _, v := range slices.Concat(emptyDirs(r.Document), r.Files) {
 		parts = append(parts, s.createPart(volumeKind, v, ""))
 	}
-	runs := s.podPart(pod{name: r.Pod, keyed: r.Document, aliases: a.Name + ",alias=" + r.Pod, also: src.setup + src.mounted, app: a.Name,
+	runs := s.podPart(pod{name: r.Pod, keyed: r.Document, aliases: a.Name + ",alias=" + r.Pod, also: src.setup + src.mounted + src.code(a), app: a.Name,
 		document: func() (string, error) {
 			for _, name := range src.asked.names() {
 				if _, there := os.LookupEnv(name); !there {

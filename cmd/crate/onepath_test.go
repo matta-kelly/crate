@@ -912,6 +912,79 @@ func TestCase8NothingIsRemovedOnASignThatMayLie(t *testing.T) {
 	}
 }
 
+// An app that reads its code once, at its start, runs what the folder holds now: a run after an edit starts it again. One
+// that takes edits by itself says so, and is left alone.
+func TestARunMeetsAnAppOfTheCodeAsItIsNow(t *testing.T) {
+	t.Parallel()
+	app := func(name string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: " + name + "\nspec:\n  containers:\n    - name: " + name + "\n      image: example.invalid/" + name + ":VERSION\n" +
+			"      livenessProbe: {exec: {command: [\"wget\", \"-qO-\", \"http://127.0.0.1:8000/\"]}}\n"
+	}
+	values := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: values\ndata:\n  key: value\n"
+	w := newOne(t, map[string]string{"web/app.yaml": app("web"), "web/dev.yaml": values, "api/app.yaml": app("api"), "api/dev.yaml": values,
+		"src/main": "one\n", "src/old": "", "other/main": "one\n"})
+	toml, _ := os.ReadFile(w.at("clone/crate.toml"))
+	for _, a := range []string{"web", "api"} {
+		toml = fmt.Appendf(toml, "[[apps]]\nname = %q\nfolder = %[1]q\ninputs = [\"src\"]\n"+
+			"command = \"mkdir /tmp/www; cat src/* >/tmp/www/index.html; trap 'exit 0' TERM; httpd -f -p 8000 -h /tmp/www & wait\"\n%s", a, map[string]string{"api": "reload = true\n"}[a])
+	}
+	w.put("clone", "crate.toml", string(toml))
+	w.commit("clone", "two apps")
+	dir := w.worktree("edit")
+	meets := func(after, want string) {
+		t.Helper()
+		if got := strings.Join(strings.Fields(w.ok(dir, "run", "sh", "-c", "wget -qO- http://web:8000/; echo -; wget -qO- http://api:8000/")), " "); got != want {
+			t.Errorf("after %s, run met %q, not %q", after, got, want)
+		}
+	}
+	meets("nothing", "one - one")
+	w.put("edit", "src/main", "two\n")
+	if said := w.ok(dir, "status", dir); !regexp.MustCompile(`edit +running +no `).MatchString(said) {
+		t.Errorf("an edit of the code, and status says\n%s", said)
+	}
+	meets("an edit", "two - one")
+	w.put("edit", "src/new", "new\n")
+	meets("a new file", "two new - one")
+	must(t, os.Remove(w.at("edit/src/new")))
+	meets("a file removed", "two - one")
+	must(t, os.Remove(w.at("edit/src/old")))
+	must(t, os.Symlink("nowhere", w.at("edit/src/zlink")))
+	w.ok(dir, "run", "true")
+	must(t, os.Remove(w.at("edit/src/zlink")))
+	w.ok(dir, "run", "true")
+
+	_, was := w.only()
+	w.put("edit", "other/main", "two\n")
+	w.put("edit", "node_modules/x", "")
+	meets("an edit of no app's", "two - one")
+	w.commit("edit", "the same files, committed")
+	meets("a commit of the same files", "two - one")
+	if _, has := w.only(); !slices.Equal(has, was) {
+		t.Errorf("an app was made again with nothing of it changed: %q of %q", has, was)
+	}
+}
+
+// A dev image is of the commit. What is edited of its inputs since is not in it, and crate says so.
+func TestAnEditOfTheDevImagesInputsIsSaid(t *testing.T) {
+	t.Parallel()
+	w := newOne(t, nil)
+	dir := w.worktree("image")
+	says := func(when, want string) {
+		t.Helper()
+		for _, verb := range [][]string{{"up"}, {"run", "true"}} {
+			if r := w.crate(dir, verb...); r.code != 0 || strings.Contains(r.err, "is not in the dev image") != (want != "") || !strings.Contains(r.err, want) {
+				t.Errorf("%s, crate %v says\n%s", when, verb, r.err)
+			}
+		}
+	}
+	says("nothing edited", "")
+	w.put("image", ".crate/Containerfile", "FROM busybox\nRUN true\n")
+	w.put("image", "code.txt", "code-2\n")
+	says("the Containerfile edited", "what you changed in .crate/Containerfile is not in the dev image")
+	w.in(dir, "git", "checkout", "-q", ".crate/Containerfile")
+	says("the edit taken back", "")
+}
+
 func TestCase9ARunMeetsWhatTheFolderHoldsNow(t *testing.T) {
 	t.Parallel()
 	app := `apiVersion: v1

@@ -63,6 +63,7 @@ type System struct {
 	spec   Spec
 	kind   string            // the spec's, or Attempt for a workspace that was made as one: it is one until its down, whoever asks
 	image  string            // the tools member's (Image, Same)
+	edited string            // what git says of the dev image's inputs that its commit does not hold (look), of a workspace
 	placed machine.Placement // the system's slice, from its last place; "" before it or on a machine that places nothing
 
 	// a check's, from its Hold to its End

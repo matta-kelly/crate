@@ -249,6 +249,7 @@ name = "publicpersona"                     # its Pod, its alias, its image and i
 folder = "deploy"                          # its definition: app.yaml, dev.yaml, and prod.yaml when it ships
 build = "Dockerfile"                       # the image a check runs and that ships; <folder>/Containerfile when absent
 command = "pnpm dev"                       # the dev server in a workspace; none: it does not run there
+reload = true                              # the dev server takes edits by itself; else crate starts it again after one
 publish = "ghcr.io/matta-kelly/publicpersona"   # where it ships, no tag; none: it never ships
 inputs = ["src", "package.json", "pnpm-lock.yaml"]   # the shared paths it reads
 
@@ -326,6 +327,11 @@ Each app is its own Pod, built, played and shipped on its own.
 - `publish`: a repository with no tag. crate tags each build
 - the inputs: always the folder, `build` and `crate.toml`, plus the shared paths `inputs` names
   - a change to one of them checks the app
+  - in a workspace, an edit of one of them, saved or a new file that git does not ignore, starts the dev server again at
+    the next `up` or `run`, since a server may read its code once, at its start. So what an app writes beside its code
+    belongs in `.gitignore`
+  - with `reload = true` the dev server takes edits by itself (`next dev`, `node --watch`, `uvicorn --reload`), and
+    crate leaves it alone when they change. That is the faster one
   - the app's image tag is the build number of the last main that changed one ([The ship](#the-ship))
   - a one-app repo with `inputs = ["."]` is checked and tagged by each main
 - the ports: each app's are its own. Their names are unique across the repo's apps, as each is a route's label
@@ -436,6 +442,8 @@ no push. `crate dev-image <hash|ref> [--rev <commit>]` names it:
 | --- | --- |
 | `hash` | Prints the hash of the inputs at the commit |
 | `ref` | Prints `<image>@<digest>` of `<image>:<hash>`, else of `<image>:main`. Never builds |
+
+It is of the commit. An edit of its inputs that is not committed is not in it, and each `up` and `run` says so.
 
 The smoke: a build is kept only when `[tools] setup` passes in it with no network, on a copy of the commit's tree. So
 the image holds what the lockfiles name, and a workspace's setup downloads nothing. A repo with no setup has no smoke.

@@ -116,6 +116,13 @@ func (s *System) level(ctx context.Context, now asked) (held *change.Held, err e
 	if err != nil {
 		return held, err
 	}
+	if s.edited != "" {
+		var names []string
+		for line := range strings.Lines(s.edited) {
+			names = append(names, strings.TrimSpace(line[2:]))
+		}
+		fmt.Fprintf(s.out(), "crate: what you changed in %s is not in the dev image, as crate makes that of the commit: commit it, and the next up or run has it\n", strings.Join(names, ", "))
+	}
 	if skipped {
 		fmt.Fprintln(s.out(), "crate: setup has not passed for what this folder holds now, so the command runs in an environment that does not match it")
 	}
