@@ -57,7 +57,10 @@ func roundVerb(args []string) error {
 // roundActs is the machine file's [round] act.
 func roundActs() (bool, error) {
 	cfg, err := machine.Read(machine.Path())
-	return cfg != nil && cfg.RoundActs, err
+	if err != nil {
+		return false, err
+	}
+	return cfg.RoundActs, nil
 }
 
 func onlySays() string {

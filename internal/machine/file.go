@@ -71,14 +71,14 @@ func Defaults() *Config {
 	return &Config{Count: Count{Check: 1, Postsubmit: 1, Attempt: 1}, Line: DefaultLine, RouterAddress: DefaultRouterAddress}
 }
 
-// Read reads the machine file at path. A path with no file gives nil and no error. A file that cannot be read,
+// Read reads the machine file at path. A path with no file gives Defaults and no error. A file that cannot be read,
 // parsed or accepted is an error that names the file and the key. The file holds crate's keys only: [count],
 // [slice] memory, the line crate draws under its own work, [router] address, the IP the workspace router listens on (a
 // mesh address, so the node's proxy reaches it), [router] domain, the name the node's proxy serves it at, and [round] act.
 func Read(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return Defaults(), nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("machine file: %w", err)
@@ -158,9 +158,6 @@ func MemoryLine() (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if cfg == nil {
-		cfg = Defaults()
-	}
 	total, err := memTotal()
 	if err != nil {
 		return 0, err
@@ -174,9 +171,6 @@ func RouterSettings() (address, domain string, err error) {
 	cfg, err := Read(Path())
 	if err != nil {
 		return "", "", err
-	}
-	if cfg == nil {
-		return DefaultRouterAddress, "", nil
 	}
 	return cfg.RouterAddress, cfg.RouterDomain, nil
 }
@@ -215,9 +209,6 @@ func Window(kind string) int {
 	cfg, err := Read(Path())
 	if err != nil {
 		return 1
-	}
-	if cfg == nil {
-		cfg = Defaults()
 	}
 	return map[string]int{Check: cfg.Count.Check, Postsubmit: cfg.Count.Postsubmit, Attempt: cfg.Count.Attempt}[kind]
 }

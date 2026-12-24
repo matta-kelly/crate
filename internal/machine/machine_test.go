@@ -101,11 +101,11 @@ func TestALineIsItsSizeOrItsShareOfTheMemory(t *testing.T) {
 	}
 }
 
-// A path with no file gives none and no error.
-func TestAMachineFileThatIsNotThereIsNone(t *testing.T) {
+// A path with no file gives the defaults and no error.
+func TestAMachineFileThatIsNotThereIsTheDefaults(t *testing.T) {
 	got, err := machine.Read(filepath.Join(t.TempDir(), "absent.toml"))
-	if err != nil || got != nil {
-		t.Errorf("a path with no file: expected none and no error, got %v, %v", got, err)
+	if err != nil || !reflect.DeepEqual(got, machine.Defaults()) {
+		t.Errorf("a path with no file: expected the defaults and no error, got %v, %v", got, err)
 	}
 }
 

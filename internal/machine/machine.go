@@ -133,9 +133,6 @@ func Default() Machine {
 	if err != nil {
 		return failing{err: err}
 	}
-	if cfg == nil {
-		cfg = Defaults()
-	}
 	return &ceiling{cfg: cfg, slice: sliceName()}
 }
 
