@@ -59,7 +59,8 @@ type worldOpts struct {
 	NoDevImage bool              // leave the dev image off the machine, so Image pulls and builds
 	Apps       string            // the [[apps]] tables, or "" for none
 	AppFiles   map[string]string // files the apps need, by path in the checkout
-	Built      []string          // the apps a check builds and plays (Spec.Apps)
+	Built      []string          // the apps a check plays (Spec.Apps)
+	Kept       map[string]string // those of them that it plays from an image that is there (Spec.Kept)
 	Busybox    bool              // the dev image is busybox, which has httpd and wget
 	Router     system.Router     // a person's workspace's router
 	Record     *record.Run       // the run that records the steps
@@ -165,6 +166,7 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 			Router:   cmp.Or[system.Router](o.Router, noRouter{}),
 			Record:   o.Record,
 			Apps:     o.Built,
+			Kept:     o.Kept,
 			Command:  command,
 		})
 	}

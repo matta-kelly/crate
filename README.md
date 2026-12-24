@@ -148,10 +148,13 @@ A check and an attempt have no routes and no router.
 | Kind | What runs for each app |
 | --- | --- |
 | a person's workspace, an attempt | The app's `command`, its dev server, in the dev image with the checkout. An app with no `command` does not run |
-| a check, a postsubmit | Each app whose inputs the change touched: its `build`, the image that ships, run as its definition says production runs it |
+| a check, a postsubmit | Each app, as a workspace has it: the image that ships, run as its definition says production runs it |
 
+- a check builds each app whose inputs the change touched. Any other runs from the image that a check before it
+  [kept](#the-ship) for the same inputs, or is built too when that is not there
 - postsubmit's "touched" is since the last green main, or every app when no main is green
-- a check does not build or play an app the change did not touch
+- the builds go one after the other, and then the apps start side by side, in a workspace too. One that fails stops no
+  other, and each that failed is said
 - a check does not build or play an app of the workspace alone: one with no `build`, no `publish` and no
   `Containerfile` in its folder
 - each app is its [definition](#the-definition), played by `podman kube play` as one Pod
@@ -732,11 +735,12 @@ An `[[apps]]` with `publish`: crate publishes the image its check built and ran,
 node runs what crate tested. Nothing on GitHub builds it again. It is the mechanism of the
 [declared images](#declared-images), with the check's own build in place of a build of its own.
 
-- the keep: a check that passes keeps the image of each app it built that ships, by the hash of the app's inputs:
+- the keep: a check that passes keeps the image of each app it built, by the hash of the app's inputs:
   `localhost/crate-<repo>-app-<app>:<inputs hash>`
-  - it is kept past its slot's removal, so it is there when main is green (after postsubmit, for a repo that has one)
+  - it is kept past its slot's removal, so it is there when main is green (after postsubmit, for a repo that has one),
+    and for the checks of changes that do not touch the app
   - the image's `org.opencontainers.image.revision` is the commit the check ran
-  - an app with no `publish` keeps nothing
+  - an app with no `publish` has its image kept for the checks alone
 - the publish: `crate ship <bare>`, started by each green main beside the copy to GitHub, in its own process, so an
   upload never holds the queue. A land says it started. Its output is in `<bare>/crate/ship/run.log`
 - the tag: the build number of the last main that changed the app's inputs, which is the count of main's first-parent
@@ -769,12 +773,11 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
     green main takes the place of one not yet published
   - `<bare>/crate/ship/published` holds each `<publish>:<tag>` pushed, one a line. A file of one commit alone (the form
     before `[[apps]]`) is read as the repo's one app at that commit's build number, so no tag is pushed again
-- the kept images that go: after each publish, every kept image goes but those the green main has yet to publish and
-  those of a commit after it (by the image's revision), which wait their turn
-  - so what was published goes, and so does what never will be: a build a newer one superseded, a run that passed and
-    never landed
-  - an app with no kept image for the green main's inputs (one that landed before it shipped) has nothing to publish.
-    The next change to its inputs has
+- the kept images that go, after each publish and by each `crate apply`: every one but that of the green main's inputs,
+  and those of a commit after it (by the image's revision), which wait their turn
+  - so a build a newer one superseded goes, and that of a run that passed and never landed
+  - an app whose tag is not published and that has no kept image (one that landed before it shipped) publishes once a check
+    has made its image, for any change
 
 ## Declared images
 

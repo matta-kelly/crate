@@ -148,8 +148,8 @@ note=$("$engine" run --rm "$reg/o/shipped:$tag" cat /note 2>&1)
 if [ "$note" = "$(cat shipped/note)" ]; then ok "the published image is the commit's app"
 else not_ok "the published image is the commit's app" "$note"; fi
 "$engine" image rm "$reg/o/shipped:$tag" >/dev/null 2>&1
-if [ "$(published)" = "$reg/o/shipped:$tag " ] && [ -z "$(kept_revs)" ]; then ok "the publish is noted as its ref, and the kept image is gone"
-else not_ok "the publish is noted as its ref, and the kept image is gone" "published: $(published) kept: $(kept_revs)"; fi
+if [ "$(published)" = "$reg/o/shipped:$tag " ] && [ "$(kept_revs)" = "$main " ]; then ok "the publish is noted as its ref, and the image stays for the checks to come"
+else not_ok "the publish is noted as its ref, and the image stays for the checks to come" "published: $(published) kept: $(kept_revs)"; fi
 if [ "$(cat "$tmp/.events/published" 2>/dev/null)" = "repo shipped $tag $main" ]; then ok "the event names the repo, the app, its tag and its commit"
 else not_ok "the event names the repo, the app, its tag and its commit" "$(cat "$tmp/.events/published" 2>&1)"; fi
 if grep -q "login seen:" <<<"$out" && ! grep "login seen:" <<<"$out" | grep -q push-auth; then ok "the check sees no push login"
@@ -186,7 +186,7 @@ login
 printf 'GIT_HOME=%s\nGITHUB_BASE=%s\nREPOS=repo\n' "$tmp" "$tmp/gh" | "$root/bin/crate" apply - >/dev/null 2>&1
 settle
 if grep -qx "$reg/o/shipped:$(tag_of "$second")" "$tmp/repo.git/crate/ship/published" && in_registry o/shipped "$(tag_of "$second")" &&
-  ! in_registry o/shipped "$(tag_of "$first")" && [ -z "$(kept_revs)" ]; then
+  ! in_registry o/shipped "$(tag_of "$first")" && [ "$(kept_revs)" = "$second " ]; then
   ok "crate apply publishes the green main, not the one it superseded"
 else not_ok "crate apply publishes the green main, not the one it superseded" "published: $(published) kept: $(kept_revs)
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
@@ -229,13 +229,18 @@ if grep -q "app says first" <<<"$out" && grep -q "other says first" <<<"$out" &&
 else not_ok "a change to crate.toml, an input of each app, checks and publishes both" "$out
 published: $(published)
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
+before=$(jq -rs '[.[] | select(.layer == "check" and .step == "build")] | length' "$tmp/repo.git/crate/log.jsonl")
 out=$(change other)
 settle
 main=$(main_of "$tmp/repo.git")
 tag=$(tag_of "$main")
-if grep -Eq "other says $(cat other/note) *\$" <<<"$out" && grep -Eq "app says *\$" <<<"$out"; then
-  ok "the check builds and plays only the app the change touched"
-else not_ok "the check builds and plays only the app the change touched" "$out"; fi
+built=$(jq -rs '[.[] | select(.layer == "check" and .step == "build") | .app] | .[-1:] | join(" ")' "$tmp/repo.git/crate/log.jsonl")
+builds=$(jq -rs '[.[] | select(.layer == "check" and .step == "build")] | length' "$tmp/repo.git/crate/log.jsonl")
+if grep -Eq "other says $(cat other/note) *\$" <<<"$out" && grep -Eq "app says $(cat shipped/note) *\$" <<<"$out" &&
+  [ "$built" = other ] && [ "$builds" = "$((before + 1))" ]; then
+  ok "the check plays both apps, and builds only the one the change touched"
+else not_ok "the check plays both apps, and builds only the one the change touched" "built: $built, builds: $before then $builds
+$out"; fi
 # the registry is the suite's, so the published file says what this repo pushed
 if in_registry o/other "$tag" &&
   [ "$(published)" = "$(printf '%s\n' "$reg/o/other:$both" "$reg/o/other:$tag" "$reg/o/shipped:$both" | sort | tr '\n' ' ')" ] &&
@@ -252,14 +257,18 @@ if got=$(fetch o/other-quadlets "${pin##* }" "$tmp/node" 2>&1) && grep -qx "User
 else not_ok "a node fetches the app's own .kube as it is, beside its YAML stamped with its tag" "pin: $pin
 $got"; fi
 
-# an app with no publish never ships, and keeps nothing
+# an app with no publish never ships. Its image stays for the next check, and crate apply takes the older one away
 setup
 sed -i '/^publish = /d' crate.toml
 git commit -qam "chore: no ship"
 change >/dev/null
+change >/dev/null
 settle
-if [ -z "$(kept_revs)" ] && [ ! -s "$tmp/repo.git/crate/ship/published" ]; then ok "an app with no publish keeps nothing, and ships nothing"
-else not_ok "an app with no publish keeps nothing, and ships nothing" "kept: $(kept_revs)"; fi
+two=$(kept_revs | wc -w)
+printf 'GIT_HOME=%s\nGITHUB_BASE=%s\nREPOS=repo\n' "$tmp" "$tmp/gh" | "$root/bin/crate" apply - >/dev/null 2>&1
+if [ "$two" -ge 2 ] && [ "$(kept_revs)" = "$(main_of "$tmp/repo.git") " ] && [ ! -s "$tmp/repo.git/crate/ship/published" ]; then
+  ok "an app with no publish ships nothing, and crate apply leaves the image of its main alone"
+else not_ok "an app with no publish ships nothing, and crate apply leaves the image of its main alone" "$two kept, then: $(kept_revs)"; fi
 
 echo "1..$n"
 exit "$failed"

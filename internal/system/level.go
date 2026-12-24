@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
@@ -22,7 +23,7 @@ import (
 //	refuse   ends it when what podman has is not this folder's to change
 //	clear    takes away what a killed or failed podman left half made, and then it looks again
 //	compare  says whether each part is as the folder asks for (differs)
-//	act      makes, starts or replaces each part that is not, in order
+//	act      makes, starts or replaces each part that is not, in order, and the apps side by side
 //
 // When all is level already, it is look, refuse and compare alone, beside the commands that run in it.
 
@@ -287,12 +288,56 @@ func (s *System) differs(v view, p part) bool {
 	return !t.Whole
 }
 
-// act makes each part that differs what the folder asks for, in the plan's order, and records its steps. It says whether to
-// look again: a check's setup that cannot fill its bases runs in another way.
+// act makes each part that differs what the folder asks for: what all share, then the apps side by side, as none waits for
+// another, then what comes after them. It says whether to look again: a check's setup that cannot fill its bases runs in
+// another way.
 func (s *System) act(ctx context.Context, held *change.Held, v view) (again bool, err error) {
+	shared, apps, last := v.byApp()
+	if again, err = s.makeParts(ctx, held, v, shared); err != nil || again {
+		return again, err
+	}
+	failed := make([]error, len(apps)) // one that fails stops no other: a podman that is stopped leaves half a pod
+	var all sync.WaitGroup
+	for i, app := range apps {
+		all.Go(func() { _, failed[i] = s.makeParts(ctx, held, v, app) })
+	}
+	all.Wait()
+	if err = errors.Join(failed...); err == nil {
+		_, err = s.makeParts(ctx, held, v, last)
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, t := range v.gone {
+		if err := held.While(wholeNote, "whole", func() error { return drop(ctx, t, s.out()) }); err != nil {
+			return false, err
+		}
+	}
+	return false, errors.Join(dropNoted(ctx, held, secretsNote, v.secrets, s.out()), held.SetNote(secretsNote, strings.Join(v.secrets, " ")))
+}
+
+// byApp is the parts of each app by itself, those before them, and those after.
+func (v view) byApp() (shared []part, apps [][]part, last []part) {
+	for _, p := range v.parts {
+		switch {
+		case p.app == "" && apps == nil:
+			shared = append(shared, p)
+		case p.app == "":
+			last = append(last, p)
+		case apps == nil || apps[len(apps)-1][0].app != p.app:
+			apps = append(apps, []part{p})
+		default:
+			apps[len(apps)-1] = append(apps[len(apps)-1], p)
+		}
+	}
+	return shared, apps, last
+}
+
+// makeParts makes each of the parts that differs, one after the other, and records its steps.
+func (s *System) makeParts(ctx context.Context, held *change.Held, v view, parts []part) (again bool, err error) {
 	steps := s.steps()
 	defer func() { steps.end(err) }()
-	for _, p := range v.parts {
+	for _, p := range parts {
 		todo := s.differs(v, p)
 		if steps.at(p, todo); !todo {
 			continue
@@ -309,13 +354,7 @@ func (s *System) act(ctx context.Context, held *change.Held, v view) (again bool
 			return false, err
 		}
 	}
-	steps.end(nil)
-	for _, t := range v.gone {
-		if err := held.While(wholeNote, "whole", func() error { return drop(ctx, t, s.out()) }); err != nil {
-			return false, err
-		}
-	}
-	return false, errors.Join(dropNoted(ctx, held, secretsNote, v.secrets, s.out()), held.SetNote(secretsNote, strings.Join(v.secrets, " ")))
+	return false, nil
 }
 
 // steps are those of a run's record, one after the other: each has the parts that follow one another in it. A person is told

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/declaration"
+	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/process"
@@ -77,9 +78,41 @@ func TestAKeptImageTheStoreHasNotSaidAnythingOfIsNeverRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	f.repo.dropKept(&out)
+	f.repo.DropKept(&out)
 	if data, _ := os.ReadFile(removed); len(data) != 0 {
 		t.Errorf("expected the kept image to stay, but these were removed:\n%s", data)
+	}
+}
+
+// The image of the green main's inputs stays, published or not, as each check plays the app from it. One of other inputs goes,
+// and with no green main nothing is known to be old.
+func TestTheKeptImageOfTheGreenMainStays(t *testing.T) {
+	f, removed := busyShipFixture(t)
+	hash, err := devimage.InputsHash(f.repo.Bare, "main", declaration.App{Name: "web", Folder: "web", Publish: "x"}.Inputs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, old := f.repo.keptApp("web", hash), f.repo.keptApp("web", "0123456789abcdef")
+	stub := "#!/bin/sh\ncase \"$1 $2\" in\n\"images --filter\") echo " + now + "; echo " + old + " ;;\n" +
+		"\"image rm\") echo \"$3\" >>" + removed + " ;;\n\"image inspect\") echo " + f.repo.main() + " ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(removed), "podman"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(f.repo.state("ship"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.appendState("ship", "published", "localhost:5000/o/web:1"); err != nil { // so there is nothing to publish
+		t.Fatal(err)
+	}
+	f.repo.DropKept(io.Discard)
+	if data, _ := os.ReadFile(removed); string(data) != old+"\n" {
+		t.Errorf("expected only %s to go, got\n%s", old, data)
+	}
+	f.git(f.repo.Bare, "update-ref", "-d", "refs/heads/main")
+	_ = os.Remove(removed)
+	f.repo.DropKept(io.Discard)
+	if data, _ := os.ReadFile(removed); len(data) != 0 {
+		t.Errorf("with no green main, these went:\n%s", data)
 	}
 }
 

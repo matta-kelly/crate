@@ -1,6 +1,7 @@
 package system
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -80,6 +81,7 @@ func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
 		}
 	}
 	var routes []router.Route
+	var apps []part // after all the builds, which are one after the other
 	for _, sh := range src.apps {
 		if !s.runs(sh.app) {
 			continue
@@ -88,15 +90,16 @@ func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
 		if err != nil {
 			return p, fault.Change(err)
 		}
-		if isCheck(s.kind) {
+		if isCheck(s.kind) && s.spec.Kept[sh.app.Name] == "" {
 			p.parts = append(p.parts, s.buildPart(sh)) // a build records a step of its own
 		}
-		p.parts = append(p.parts, in(record.App, sh.app.Name, s.appParts(src, sh.app, render)...)...)
+		apps = append(apps, in(record.App, sh.app.Name, s.appParts(src, sh.app, render)...)...)
 		p.secrets = append(p.secrets, render.Secrets...)
 		for _, port := range render.Ports {
 			routes = append(routes, router.Route{Name: port.Name, Target: render.Pod, Port: port.Port})
 		}
 	}
+	p.parts = append(p.parts, apps...)
 	if s.kind == Work {
 		p.parts = append(p.parts, s.routesPart(routes))
 	}
@@ -245,11 +248,11 @@ func (s *System) setupPart(src source) part {
 	return part{kind: stepKind, name: setupName, key: src.setup, make: func(ctx context.Context) error { return s.setup(ctx, src.decl.Tools.Setup) }}
 }
 
-// appRender is an app's definition as this kind runs it: a check its built image, any other its dev server, with each name
+// appRender is an app's definition as this kind runs it: a check its image, any other its dev server, with each name
 // that was passed at its value.
 func (s *System) appRender(src source, a declaration.App, value func(name string) string) (Render, error) {
 	if isCheck(s.kind) {
-		return s.shape(a, "localhost/"+s.appPod(a.Name), nil)
+		return s.shape(a, cmp.Or(s.spec.Kept[a.Name], "localhost/"+s.appPod(a.Name)), nil)
 	}
 	return s.shape(a, "", s.dev(a, src.folders, src.router, src.asked.names(), value))
 }

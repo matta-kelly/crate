@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/declaration"
@@ -53,8 +54,10 @@ type Spec struct {
 	Image       string            // the tools member's image when the caller has one; "" for the repo's dev image
 	Record      *record.Run       // the run that records Hold's, Image's and Up's steps; nil for none
 	Annotations map[string]string // each built app's image annotations (ship.Annotations); nil for none
-	// Apps names the apps a check and postsubmit build and play; a workspace and an attempt run each app's dev server
+	// Apps names the apps a check and postsubmit play, each from the image that Kept names of it, else from one they build. A
+	// workspace and an attempt run each app's dev server
 	Apps []string
+	Kept map[string]string
 }
 
 // System is a system of one name on one machine.
@@ -72,11 +75,16 @@ type System struct {
 	clean   bool         // the check before this one took all it left with it
 
 	budget *process.Budget // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its End
-	masked []func()        // lets go of each Secret held as the run's (secrets.Hold)
+
+	mu     sync.Mutex // of masked, as the apps are made side by side
+	masked []func()   // lets go of each Secret held as the run's (secrets.Hold)
 }
 
 // New makes a system on m. It starts nothing.
 func New(m machine.Machine, spec Spec) *System {
+	if spec.Out != nil {
+		spec.Out = &oneAtATime{to: spec.Out}
+	}
 	s := &System{m: m, spec: spec, kind: spec.Kind}
 	if change.Note(spec.Checkout, kindNote) == Attempt {
 		s.kind = Attempt
@@ -261,6 +269,18 @@ func (s *System) out() io.Writer {
 		return io.Discard
 	}
 	return s.spec.Out
+}
+
+// oneAtATime is a writer of what goes on side by side.
+type oneAtATime struct {
+	mu sync.Mutex
+	to io.Writer
+}
+
+func (w *oneAtATime) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.to.Write(p)
 }
 
 // within says dir is root or below it.

@@ -147,7 +147,7 @@ func (r *Repo) Ship(out io.Writer) error {
 		}
 		defer func() {
 			if !more {
-				r.dropKept(out)
+				r.DropKept(out)
 			}
 		}()
 		main, todo, err := r.shipWork(ctx)
@@ -283,34 +283,44 @@ func (r *Repo) runFiles(commit, folder string, only, may []string) ([]ship.File,
 	return files, nil
 }
 
-// dropKept removes each kept image a publish no longer needs. It keeps the green main's builds not yet published, and
-// those of a commit after the green main, which wait for their own turn (a newer main in postsubmit, a run that
-// passed behind the head); the commit is the one the image names as its revision. So what was published goes, and so
-// does what never will be: a build a newer one superseded, a run that never landed.
+// DropKept removes each kept image that no check and no publish needs. It keeps that of the green main's inputs, from which
+// the checks play an app that no change touches, and those of a commit after the green main, which wait for their own turn
+// (a newer main in postsubmit, a run that passed behind the head); the commit is the one the image names as its revision. So
+// a build a newer one superseded goes, and that of a run that never landed. A repo with no app has none, and is not asked.
 //
 // It is clean-up, so it asks the store once (process.Once). A store that is busy has not said what an image is, and an
 // image it has not said anything of stays: never removed on a "not known yet", for the next run to ask again.
-func (r *Repo) dropKept(out io.Writer) {
+func (r *Repo) DropKept(out io.Writer) {
 	ctx := process.Once(context.Background())
+	main, now := r.greenMain(), []string{}
+	if main == "" {
+		return
+	}
+	for _, a := range r.declarationAt(main).Apps {
+		hash, err := devimage.InputsHash(r.Bare, main, a.Inputs())
+		if err != nil {
+			fmt.Fprintf(out, "crate: the kept images: %v\n", err)
+			return
+		}
+		now = append(now, r.keptApp(a.Name, hash))
+	}
+	if len(now) == 0 {
+		return
+	}
 	refs, err := lookup(ctx, "images", "--filter", "reference="+r.keptApps()+"*", "--format", "{{.Repository}}:{{.Tag}}")
 	if err != nil {
 		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
 		return
 	}
-	main, todo, err := r.shipWork(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "crate: the kept images: %v\n", err)
-		return
-	}
 	for _, ref := range strings.Fields(refs) {
-		if slices.ContainsFunc(todo, func(w shipped) bool { return ref == r.keptApp(w.app.Name, w.hash) }) {
-			continue // not yet published: the next start pushes it
+		if slices.Contains(now, ref) {
+			continue
 		}
 		commit, err := lookup(ctx, "image", "inspect", "--format", `{{index .Annotations "`+ship.RevisionKey+`"}}`, ref)
 		if errors.Is(err, process.ErrNotKnown) {
 			continue // the store has not said what it is: it stays, and the next run asks again
 		}
-		if err == nil && main != "" && commitID.MatchString(commit) && commit != main {
+		if err == nil && commitID.MatchString(commit) && commit != main {
 			if _, err := r.git("merge-base", "--is-ancestor", main, commit); err == nil {
 				continue // after the green main: its turn comes
 			}

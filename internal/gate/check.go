@@ -112,17 +112,25 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 	return err
 }
 
-// changedApps is the apps whose inputs the commits from base to the checkout dir's HEAD touch, which a check builds
-// and plays; with no base, every app. An app of a workspace alone, with no build, no publish and no Containerfile in
-// its folder, has nothing to build: a check never plays it.
-func changedApps(dir, base string, decl declaration.Declaration) ([]string, error) {
-	var names []string
+// builtApps is the apps a check plays: all that have an image, as a workspace runs all. One of a workspace alone, with no
+// build, no publish and no Containerfile in its folder, has none.
+func builtApps(dir string, decl declaration.Declaration) (apps []declaration.App) {
 	for _, a := range decl.Apps {
 		if a.Build == "" && a.Publish == "" {
 			if _, err := os.Stat(filepath.Join(dir, a.Containerfile())); errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 		}
+		apps = append(apps, a)
+	}
+	return apps
+}
+
+// changedApps is those of them whose inputs the commits from base to the checkout dir's HEAD touch, which a check builds;
+// with no base, every one.
+func changedApps(dir, base string, decl declaration.Declaration) ([]string, error) {
+	var names []string
+	for _, a := range builtApps(dir, decl) {
 		changed := base == ""
 		if !changed {
 			var err error
@@ -159,8 +167,9 @@ func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refus
 	return ctx.Err()
 }
 
-// trial is one run of a repo's scripts/check.sh with args, in a system of kind and name, made from the checkout dir with the
-// apps it names built. Up and the check together stop at limit. Each step goes on rec.
+// trial is one run of a repo's scripts/check.sh with args, in a system of kind and name, made from the checkout dir, with the
+// apps it names built and the others from the images their inputs made before. Up and the check together stop at limit. Each
+// step goes on rec.
 type trial struct {
 	kind, name, dir string
 	decl            declaration.Declaration
@@ -188,7 +197,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 	if t.dir, err = filepath.EvalSymlinks(t.dir); err != nil { // a workspace is its folder's real path
 		return t.say(err)
 	}
-	spec, err := r.specOf(t)
+	spec, err := r.specOf(ctx, t)
 	if err != nil {
 		return t.say(err)
 	}
@@ -231,7 +240,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 	if err := t.check(ctx, s, failed); err != nil || t.kind != system.Check {
 		return err
 	}
-	if err := r.keepApps(ctx, s, t); err != nil {
+	if err := r.keepApps(ctx, s, t, spec); err != nil {
 		return t.say(err)
 	}
 	// A passed check packs each npm version its land would make, in the tools member that checked it (npm.go).
@@ -247,7 +256,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 }
 
 // specOf is the system of a trial: on the repo's image, with the bare repo to read, and the annotations of what it builds.
-func (r *Repo) specOf(t trial) (system.Spec, error) {
+func (r *Repo) specOf(ctx context.Context, t trial) (system.Spec, error) {
 	image, err := imageOf(t.decl)
 	if err != nil || image != "" {
 		// A ref is the image as it is; the repo's own dev image is the system's step, in its slice (System.Image).
@@ -256,8 +265,28 @@ func (r *Repo) specOf(t trial) (system.Spec, error) {
 	if err != nil {
 		return system.Spec{}, fault.Change(err)
 	}
+	var apps []string
+	kept := map[string]string{} // of each app that no change touched, the image that a check before this one kept
+	for _, a := range builtApps(t.dir, t.decl) {
+		apps = append(apps, a.Name)
+		if slices.Contains(t.apps, a.Name) {
+			continue
+		}
+		hash, err := devimage.InputsHash(t.dir, "HEAD", a.Inputs())
+		if err != nil {
+			return system.Spec{}, err
+		}
+		image := r.keptApp(a.Name, hash)
+		held, err := devimage.InStore(ctx, image)
+		if err != nil {
+			return system.Spec{}, err
+		}
+		if held {
+			kept[a.Name] = image
+		}
+	}
 	var annotations map[string]string
-	if len(t.apps) > 0 {
+	if len(kept) < len(apps) {
 		// the same commit the keep names, and the same time the run files carry
 		commit, err := work(t.dir, "rev-parse", "HEAD")
 		if err != nil {
@@ -270,7 +299,7 @@ func (r *Repo) specOf(t trial) (system.Spec, error) {
 		annotations = ship.Annotations(source, commit, created)
 	}
 	return system.Spec{Kind: t.kind, Name: t.name, Checkout: t.dir, Image: image, Mounts: []system.Mount{{Path: r.Bare}}, Env: t.env,
-		Out: t.out, Record: t.rec, Annotations: annotations, Apps: t.apps}, nil
+		Out: t.out, Record: t.rec, Annotations: annotations, Apps: apps, Kept: kept}, nil
 }
 
 // check runs scripts/check.sh in the system's tools member, as a step whose reason, when it fails, is what the check printed.
@@ -316,11 +345,11 @@ func (t trial) check(ctx context.Context, s *system.System, failed func(error) e
 	return nil
 }
 
-// keepApps keeps the image of each app that a passed check built and that ships, by the hash of the app's inputs, until a
-// green main holds them and it is published (ship.go).
-func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial) error {
+// keepApps keeps the image of each app that a passed check built, by the hash of the app's inputs: the checks to come play
+// the app from it, and the ship publishes it once a green main holds it (ship.go).
+func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial, spec system.Spec) error {
 	for _, a := range t.decl.Apps {
-		if a.Publish == "" || !slices.Contains(t.apps, a.Name) {
+		if !slices.Contains(spec.Apps, a.Name) || spec.Kept[a.Name] != "" {
 			continue
 		}
 		hash, err := devimage.InputsHash(t.dir, "HEAD", a.Inputs())
@@ -328,7 +357,7 @@ func (r *Repo) keepApps(ctx context.Context, s *system.System, t trial) error {
 			err = s.KeepApp(ctx, a.Name, r.keptApp(a.Name, hash))
 		}
 		if err != nil {
-			return fmt.Errorf("the check passed, but the image of %s is not kept to ship: %w", a.Name, err)
+			return fmt.Errorf("the check passed, but the image of %s is not kept: %w", a.Name, err)
 		}
 	}
 	return nil

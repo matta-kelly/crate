@@ -36,7 +36,7 @@ type shaped struct {
 // appPod is an app's Pod on this system, <system>-<app>: also its built image's name and its alias beside <app>.
 func (s *System) appPod(app string) string { return s.spec.Name + "-" + app }
 
-// runs says this kind runs the app: a check and postsubmit the apps the caller names (Spec.Apps), each built; a
+// runs says this kind runs the app: a check and postsubmit the apps the caller names (Spec.Apps), each from its image; a
 // person's workspace and an attempt each app's dev server.
 func (s *System) runs(a declaration.App) bool {
 	if isCheck(s.kind) {
@@ -75,7 +75,9 @@ func (s *System) shape(a declaration.App, image string, dev *Dev) (Render, error
 		var r Render
 		if r, err = render(definition, values, s.spec.Name, a.Name, image, dev); err == nil {
 			// the Secrets crate mounts into this system's pods are secrets of its run: masked in its output until it is down
+			s.mu.Lock()
 			s.masked = append(s.masked, secrets.Hold(r.Values...))
+			s.mu.Unlock()
 			return r, nil
 		}
 	}
@@ -172,7 +174,7 @@ func (s *System) KeepApp(ctx context.Context, app, ref string) error {
 	return nil
 }
 
-// ready runs the app's health command once a second until it passes, within limit.AppReady. crate runs it, not
+// ready runs the app's health command again and again until it passes, within limit.AppReady. crate runs it, not
 // podman's timer, so it holds on every machine. An app that stops, or is not healthy in time, fails Up with its
 // last lines of output.
 func (s *System) ready(ctx context.Context, name string) error {
@@ -190,7 +192,7 @@ func (s *System) ready(ctx context.Context, name string) error {
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(time.Second)
+		time.Sleep(100 * time.Millisecond)
 	}
 	return fault.Change(fmt.Errorf("app: %s: %s. Its last output:\n%s", name, why, lastOutput(name)))
 }

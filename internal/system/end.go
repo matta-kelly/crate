@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/matta-kelly/crate/internal/change"
@@ -180,12 +181,15 @@ func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router,
 			}
 		}
 	}
-	for _, t := range mine {
+	left := make([]error, len(mine))
+	var each sync.WaitGroup
+	for i, t := range mine {
 		if t.Kind != volumeKind && t.Kind != networkKind {
-			err = errors.Join(err, drop(ctx, t, out))
+			each.Go(func() { left[i] = drop(ctx, t, out) })
 		}
 	}
-	if err != nil {
+	each.Wait()
+	if err = errors.Join(err, errors.Join(left...)); err != nil {
 		return err
 	}
 	if own { // the slice stops first: in it, the netavark of a podman that was killed may still write the file

@@ -2,6 +2,7 @@ package change_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -339,5 +340,38 @@ func TestANewFileIsAnEdit(t *testing.T) {
 		if edited := last(edit); time.Since(edited) > time.Hour {
 			t.Errorf("%q does not count as an edit, %v", edit, edited)
 		}
+	}
+}
+
+// Work that goes on side by side under one note is done when all of it is: not when the first is, and not when one failed.
+func TestANoteIsWrittenOnceAllItsWorkPassed(t *testing.T) {
+	r := newRepo(t)
+	held, err := change.Hold(context.Background(), r.at("w"), "name", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	for _, fails := range []error{nil, errors.New("half made")} {
+		slow, ended := make(chan bool), make(chan error)
+		go func() {
+			ended <- held.While("whole", "yes", func() error { slow <- true; <-slow; return nil })
+		}()
+		<-slow
+		if err := held.While("whole", "yes", func() error { return fails }); !errors.Is(err, fails) {
+			t.Error(err)
+		}
+		if got := change.Note(r.at("w"), "whole"); got != "" {
+			t.Errorf("while other work goes on, the note says %q", got)
+		}
+		slow <- true
+		if err := <-ended; err != nil {
+			t.Error(err)
+		}
+		if got, want := change.Note(r.at("w"), "whole"), map[bool]string{true: "yes"}[fails == nil]; got != want {
+			t.Errorf("after all the work, one of it with %v, expected %q, got %q", fails, want, got)
+		}
+	}
+	if err := held.While("whole", "yes", func() error { return nil }); err != nil || change.Note(r.at("w"), "whole") != "yes" {
+		t.Errorf("work after one that failed: %v", err)
 	}
 }

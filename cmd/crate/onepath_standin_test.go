@@ -38,7 +38,8 @@ put() { # kind name labels
 }
 labels() { for a; do case $a in --label=*) a=${a#*=}; echo "\"${a%%=*}\":\"${a#*=}\"" ;; esac; done | paste -sd,; }
 take() { # kind reference
-	local f; f=$(grep -l -e "\"ID\":\"$2\"" -e "\"Name\":\"$2\"" "$S/$1"/* 2>/dev/null) && rm "$f" && echo "$2"
+	local f; f=$(grep -l -e "\"ID\":\"$2\"" -e "\"Name\":\"$2\"" "$S/$1"/* 2>/dev/null) # another may take one beside it, and then grep fails
+	[ -n "$f" ] && rm "$f" && echo "$2"
 }
 case "$1 $2" in
 "pod ps") rows pod "$@" ;;
@@ -892,6 +893,43 @@ func TestEachStepIsSaidAsItBegins(t *testing.T) {
 		if r := w.crate(dir, "run", "true"); r.code != 0 || r.err != "" {
 			t.Errorf("a run with all done says\n%s", r.err)
 		}
+	}
+}
+
+// The apps start side by side: each play here waits until the other's has begun. What one of them fails at is said beside
+// what the other does, and the workspace is not whole until both are.
+func TestTheAppsStartSideBySide(t *testing.T) {
+	t.Parallel()
+	pod := func(name string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: " + name + "\nspec:\n  containers:\n    - name: main\n      image: example.invalid/" + name + ":VERSION\n"
+	}
+	w := newStandIn(t, map[string]string{"one/app.yaml": pod("one"), "one/dev.yaml": "", "two/app.yaml": pod("two"), "two/dev.yaml": ""})
+	apps := ""
+	for _, name := range []string{"one", "two"} {
+		apps += "[[apps]]\nname = \"" + name + "\"\nfolder = \"" + name + "\"\ncommand = \"true\"\n"
+	}
+	w.put("clone", "crate.toml", w.toml("clone", 0)+apps)
+	w.ok(w.root, "run", "--no-setup", "true") // the service plays alone
+	const meet = `touch $S/play-$$; for i in $(seq 300); do [ $(ls $S/play-* | wc -l) -lt 2 ] || break; sleep 0.02; done; [ $(ls $S/play-* | wc -l) = 2 ] || exit 1`
+	w.fail("kube play", meet+`; if grep -q 'name: .*-two$' <<<"$(tee $S/doc-$$)"; then echo "two fell over"; exit 1; fi; exec <$S/doc-$$`)
+	if r := w.crate(w.root, "up"); r.code == 0 || !strings.Contains(r.err, "two fell over") {
+		t.Errorf("an app that fails beside one that starts: exit %d\n%s", r.code, r.err)
+	}
+	if !strings.Contains(strings.Join(w.kept(), ""), w.name+"-clone-one") {
+		t.Errorf("the other app did not start: %q", w.kept())
+	}
+	if w.text(note(w.root)+"/whole") != "" {
+		t.Error("the workspace says that it is whole, and an app of it is half made")
+	}
+	left, _ := filepath.Glob(w.things() + "/play-*")
+	for _, f := range left {
+		must(t, os.Remove(f))
+	}
+	w.fail("kube play", `case "$*" in *postgres*) ;; *) `+meet+` ;; esac`)
+	w.ok(w.root, "up")
+	w.fail("", "")
+	if said := w.ok(w.root, "status", w.root); !regexp.MustCompile(`running +yes`).MatchString(said) {
+		t.Errorf("after an up that passed, status says\n%s", said)
 	}
 }
 

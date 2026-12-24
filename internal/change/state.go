@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,6 +42,8 @@ type Held struct {
 	Name   string
 	file   *os.File
 	alone  bool
+	mu     sync.Mutex
+	works  map[string]*work // what goes on under a note now (While)
 }
 
 // Hold takes the lock of the name for the change, alone or beside others that are not, and waits for it until ctx ends.
@@ -124,16 +127,40 @@ func (h *Held) SetNote(name, text string) error {
 }
 
 // While does some work with its note away, and writes the note only once the work has passed: a step that did not finish,
-// by an error or a kill, is not done.
+// by an error or a kill, is not done. Work that goes on side by side under one note is done once all of it is.
 func (h *Held) While(name, text string, do func() error) error {
+	h.mu.Lock()
+	if h.works == nil {
+		h.works = map[string]*work{}
+	}
+	mine := h.works[name]
+	if mine == nil {
+		mine = &work{}
+		h.works[name] = mine
+	}
+	mine.now++
 	err := h.SetNote(name, "")
+	h.mu.Unlock()
 	if err == nil {
 		err = do()
 	}
-	if err == nil {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	mine.failed = mine.failed || err != nil
+	if mine.now--; mine.now > 0 {
+		return err
+	}
+	delete(h.works, name)
+	if !mine.failed {
 		err = h.SetNote(name, text)
 	}
 	return err
+}
+
+// work is what goes on under one note now: how much, and whether any of it failed.
+type work struct {
+	now    int
+	failed bool
 }
 
 // NameNote is the name of all the change runs, kept from its first up to its end, so an edit of crate.toml's name leaves

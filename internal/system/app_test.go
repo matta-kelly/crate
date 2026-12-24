@@ -161,26 +161,36 @@ func TestAWorkspaceRunsEachAppAsItsOwnPod(t *testing.T) {
 	w.down()
 }
 
-// A check builds and plays only the apps it names: the others' Pods are never made.
-func TestACheckBuildsAndPlaysOnlyTheAppsItNames(t *testing.T) {
+// A check builds the apps it names, and plays one whose image is there already from that: no build of it, and it stays.
+func TestACheckBuildsAnAppOrPlaysTheImageThatIsThere(t *testing.T) {
 	t.Parallel()
 	tables, files := twoApps()
-	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: tables, AppFiles: files, Built: []string{"api"}})
+	kept := "localhost/crate-kept-" + strings.ToLower(t.Name()) + ":abc"
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: tables, AppFiles: files, Built: []string{"site", "api"},
+		Kept: map[string]string{"site": kept}})
+	w.podmanOK("tag", busyboxImage, kept)
+	t.Cleanup(func() { _, _ = w.podman("image", "rm", kept) })
 	w.up()
 
-	if got := strings.TrimSpace(w.mustRun("sh", "-c", `wget -qO- "$CRATE_APP_URL_API/"; echo "site:$CRATE_APP_URL_SITE"`)); got != "api-word\nsite:" {
-		t.Errorf("the built api, and no site: expected api-word and no URL of the site, got %q", got)
+	if got := strings.TrimSpace(w.mustRun("sh", "-c", `wget -qO- "$CRATE_APP_URL_API/"; wget -qO- "$CRATE_APP_URL_SITE/"`)); got != "api-word\nsite-word" {
+		t.Errorf("expected both apps, got %q", got)
 	}
 	if got := w.podmanOK("inspect", "-f", "{{.Config.Image}}", w.name+"-api-web"); got != "localhost/"+w.name+"-api:latest" {
 		t.Errorf("the api's image: expected the check's build, got %s", got)
 	}
-	if _, err := w.podman("pod", "exists", w.name+"-site"); err == nil {
-		t.Errorf("an app the check does not name: expected no Pod of it, found %s-site", w.name)
+	if got := w.podmanOK("inspect", "-f", "{{.Config.Image}}", w.name+"-site-web"); got != kept {
+		t.Errorf("the site's image: expected the one that is there, got %s", got)
+	}
+	if _, err := w.podman("image", "exists", w.name+"-site"); err == nil {
+		t.Error("it built the site, whose image is there")
 	}
 
 	w.over()
 	if _, err := w.podman("image", "exists", w.name+"-api"); err == nil {
 		t.Errorf("after down: expected the image %s-api gone, it is there", w.name)
+	}
+	if _, err := w.podman("image", "exists", kept); err != nil {
+		t.Errorf("after down: expected %s to stay, it is gone", kept)
 	}
 }
 

@@ -241,6 +241,7 @@ func applyVerb(args []string) error {
 				} else if n > 0 {
 					fmt.Printf("crate: %s: %d run outputs older than %d days removed\n", repo, n, int(gate.OutputKeep.Hours()/24))
 				}
+				r.DropKept(os.Stdout)
 				state, side, err := r.StartWorker()
 				if err = errors.Join(err, side); err != nil {
 					fmt.Fprintf(os.Stderr, "crate: %s: %v\n", repo, err)
