@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"os"
 
 	"github.com/matta-kelly/crate/internal/record"
@@ -15,7 +14,7 @@ func init() { register("up", up) }
 const upUsage = "crate [-C <path>] up [--attempt] [-e <NAME>]..."
 
 // up makes the checkout's workspace, or with --attempt an attempt's. Each -e NAME passes the host's NAME to the dev
-// server by its name alone, as run -e does, so a secret's value is never in argv or crate.toml. The dev server is
+// server by its name alone, so a secret's value is never in argv or crate.toml. The dev server is
 // made again to take it. A NAME the host has not set is refused, named.
 func up(args []string) error {
 	flags := flag.NewFlagSet("up", flag.ContinueOnError)
@@ -28,13 +27,8 @@ func up(args []string) error {
 	if flags.NArg() > 0 {
 		return usagef("%s", upUsage)
 	}
-	for _, name := range pass {
-		if !envName.MatchString(name) {
-			return usagef("%s", upUsage)
-		}
-		if _, ok := os.LookupEnv(name); !ok {
-			return fmt.Errorf("up -e %s: %s is not set here, so there is nothing to pass", name, name)
-		}
+	if err := passable("up", upUsage, pass); err != nil {
+		return err
 	}
 	w, err := openWorkspace()
 	if err != nil {

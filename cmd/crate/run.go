@@ -16,6 +16,19 @@ const runUsage = "crate [-C <path>] run [--no-setup] [-e <NAME>]... [--] <argv..
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// passable says that each of the names that a verb's -e gives is a name, and is set here.
+func passable(verb, usage string, names []string) error {
+	for _, name := range names {
+		if !envName.MatchString(name) {
+			return usagef("%s", usage)
+		}
+		if _, ok := os.LookupEnv(name); !ok {
+			return fmt.Errorf("%s -e %s: %s is not set here, so there is nothing to pass", verb, name, name)
+		}
+	}
+	return nil
+}
+
 // runVerb runs argv in the tools member, once the workspace is what its folder asks for now, and after [tools] fetch. Nothing
 // changes the workspace while it runs. Each -e NAME passes the host's NAME by its name alone, so a secret's value is
 // never in argv, where ps shows it. A NAME the host has not set is refused, named. --no-setup is the way in when setup
@@ -28,13 +41,8 @@ func runVerb(args []string) error {
 	if err := parseFlags(flags, runUsage, args); err != nil {
 		return err
 	}
-	for _, name := range env {
-		if !envName.MatchString(name) {
-			return usagef("%s", runUsage)
-		}
-		if _, ok := os.LookupEnv(name); !ok {
-			return fmt.Errorf("run -e %s: %s is not set here, so there is nothing to pass", name, name)
-		}
+	if err := passable("run", runUsage, env); err != nil {
+		return err
 	}
 	args = flags.Args()
 	if len(args) == 0 {
