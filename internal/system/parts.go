@@ -265,7 +265,7 @@ func (s *System) podPart(p pod) part {
 		if err != nil {
 			return err
 		}
-		return s.playDocument(ctx, text, args, s.placed)
+		return s.playDocument(ctx, text, args)
 	}}
 }
 

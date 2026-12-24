@@ -364,7 +364,7 @@ func (s *System) makeThing(ctx context.Context, held *change.Held, v view, p par
 	return held.While(wholeNote, "whole", func() error {
 		switch {
 		case same && p.kind == podKind:
-			return s.startPod(ctx, t.Ref, s.placed)
+			return s.startPod(ctx, t.Ref)
 		case same:
 			_, err := s.call(ctx, "start", t.Ref)
 			return err

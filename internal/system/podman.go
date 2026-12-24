@@ -30,9 +30,9 @@ func (s *System) place() (machine.Placement, error) {
 func (s *System) call(ctx context.Context, args ...string) (string, error) {
 	if writes(args) {
 		prog, argv, env := s.placed.Command("podman", args...)
-		return s.run(ctx, prog, env, argv...)
+		return s.run(ctx, nil, prog, env, argv...)
 	}
-	return s.run(ctx, "podman", nil, args...)
+	return s.run(ctx, nil, "podman", nil, args...)
 }
 
 // writes says a podman call writes the store or starts what does: a pull, a build, a container's run or create, and
@@ -50,13 +50,9 @@ func writes(args []string) bool {
 	return false
 }
 
-// run runs one program by the runner (internal/process), its output to the caller and its error naming the step.
-func (s *System) run(ctx context.Context, prog string, env []string, args ...string) (string, error) {
-	return s.runIn(ctx, nil, prog, env, args...)
-}
-
-// runIn is run with a stdin.
-func (s *System) runIn(ctx context.Context, stdin io.Reader, prog string, env []string, args ...string) (string, error) {
+// run runs one program by the runner (internal/process), with a stdin or none, its output to the caller and its error naming
+// the step.
+func (s *System) run(ctx context.Context, stdin io.Reader, prog string, env []string, args ...string) (string, error) {
 	text, err := process.Combined(ctx, process.Call{Name: prog + " " + strings.Join(args, " "), Prog: prog, Args: args, Env: env, Stdin: stdin})
 	if text != "" {
 		fmt.Fprintln(s.out(), text)
@@ -151,12 +147,12 @@ func runArgs(spec member.Spec) []string {
 	return append(args, spec.Command...)
 }
 
-// playDocument plays a document with args, in placement. podman reads it from its stdin: it may hold a secret, and a file
-// of it would stay when crate is killed.
-func (s *System) playDocument(ctx context.Context, text string, args []string, placement machine.Placement) error {
+// playDocument plays a document with args, in the system's slice. podman reads it from its stdin: it may hold a secret, and a
+// file of it would stay when crate is killed.
+func (s *System) playDocument(ctx context.Context, text string, args []string) error {
 	args = slices.Concat([]string{"kube", "play"}, args, []string{"-"})
-	if placement == "" {
-		_, err := s.runIn(ctx, strings.NewReader(text), "podman", nil, args...)
+	if s.placed == "" {
+		_, err := s.run(ctx, strings.NewReader(text), "podman", nil, args...)
 		return err
 	}
 	// The pods' containers stay in the scope, in the slice: podman makes no cgroup of its own for them.
@@ -172,29 +168,29 @@ func (s *System) playDocument(ctx context.Context, text string, args []string, p
 	if err := conf.Close(); err != nil {
 		return err
 	}
-	// podman puts no cgroup of its own on them, so no limit of podman's reaches them: the scope's own does, for the pod's
-	// containers together (the memory of crate.slice's line, and the tasks of a tools member)
-	memory, err := machine.MemoryLine()
-	if err != nil {
-		return err
-	}
-	prog, argv, env := placement.CommandBound(memory, member.Pids, "podman", args...)
-	_, err = s.runIn(ctx, strings.NewReader(text), prog, append(env, "CONTAINERS_CONF_OVERRIDE="+conf.Name()), argv...)
-	return err
+	return s.runBound(ctx, strings.NewReader(text), []string{"CONTAINERS_CONF_OVERRIDE=" + conf.Name()}, args...)
 }
 
-// startPod starts a pod that is there, in the same placement playOne makes one in. A running pod stays as it is.
-func (s *System) startPod(ctx context.Context, name string, placement machine.Placement) error {
-	if placement == "" {
+// startPod starts a pod that is there, in the same slice and limits that playDocument makes one in. A running pod stays as it
+// is.
+func (s *System) startPod(ctx context.Context, name string) error {
+	if s.placed == "" {
 		_, err := s.call(ctx, "pod", "start", name)
 		return err
 	}
+	return s.runBound(ctx, nil, nil, "pod", "start", name)
+}
+
+// runBound runs a podman that starts a pod in a scope of the slice. podman puts no cgroup of its own on the pod's
+// containers, so no limit of podman's reaches them: the scope's own does, for them together (the memory of crate.slice's
+// line, and the tasks of a tools member).
+func (s *System) runBound(ctx context.Context, stdin io.Reader, env []string, args ...string) error {
 	memory, err := machine.MemoryLine()
 	if err != nil {
 		return err
 	}
-	prog, argv, env := placement.CommandBound(memory, member.Pids, "podman", "pod", "start", name)
-	_, err = s.run(ctx, prog, env, argv...)
+	prog, argv, own := s.placed.CommandBound(memory, member.Pids, "podman", args...)
+	_, err = s.run(ctx, stdin, prog, append(own, env...), argv...)
 	return err
 }
 
