@@ -94,7 +94,7 @@ func newWorld(t *testing.T, path, image string, files map[string]string) *one {
 	for path, text := range all {
 		w.put("clone", path, text)
 	}
-	w.put(".", "machine.toml", counts+"[round]\nact = true\n")
+	w.put(".", "machine.toml", counts)
 	w.in(dir, "git", "init", "-q", "--bare", "server.git")
 	w.in(w.root, "git", "init", "-q", "-b", "main")
 	w.in(w.root, "git", "config", "user.name", "t")
@@ -269,7 +269,7 @@ func (w *one) word(dir string) string {
 // round is the timer's round for the change, and gives what it said.
 func (w *one) round(folder string) string {
 	w.t.Helper()
-	return w.ok(w.dir, "round", folder)
+	return w.ok(w.dir, "round", "-act", folder)
 }
 
 // all is what podman keeps of this world, by its folder: "<kind> <name> <id>", and "runs <kind>" for what runs.
@@ -431,7 +431,7 @@ func TestCase3ARunMeetsNoRoundAndNoOtherRunsChange(t *testing.T) {
 				return
 			default:
 				w.idle(dir, day)
-				_ = w.command(w.dir, "round", dir).Run()
+				_ = w.command(w.dir, "round", "-act", dir).Run()
 				n++
 			}
 		}
@@ -630,7 +630,7 @@ func killAndCheck(t *testing.T, w, near *one, names string, kills int) {
 			near.ok(by, "down")
 		case "pod stop":
 			w.idle(dir, day)
-			args = append(args, dir)
+			args = append(args, "-act", dir)
 		}
 		delay := k.most * time.Millisecond * time.Duration(tries*7%16) / 16
 		if w.kill(names, k.call, delay, dir, args...) {

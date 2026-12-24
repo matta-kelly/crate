@@ -46,7 +46,7 @@ In a checkout:
 | `services` | Plays the services again |
 | `down [<path>]` | Removes all of the workspace, its data too. The folder stays |
 | `status [-all] [<path>]` | One table: each workspace, what it is now, and what the clean-up does with it next |
-| `round [-at <time>] [<path>]` | The clean-up ([below](#the-clean-up)) |
+| `round [-act] [-at <time>] [<path>]` | The clean-up ([below](#the-clean-up)) |
 | `land [--no-wait]` | Lands HEAD through the merge queue ([The merge queue](#the-merge-queue)) |
 | `dev-image <hash\|ref> [--rev <commit>]` | Names the dev image ([The dev image](#the-dev-image)) |
 
@@ -118,7 +118,8 @@ A workspace belongs to its folder's real, absolute path, and each thing it makes
 whose folder is gone for a week, by a look each day, and each [dev image](#the-ledger) that nobody used for a week. When the folder above it is not there either (a disk that is not
 mounted), or cannot be read, it does nothing. `crate round -at <time>` only says what it would do then.
 
-It acts only when the machine file has `[round] act = true`. Without that it says what it would do, and does nothing.
+It acts only with `-act`. Without that it says what it would do, and does nothing. `crate status` says when no round acted
+in the last two hours.
 `units/` holds its timer and its service, `crate-round@<account>`, for the account that has the workspaces. They run it each
 hour. crate installs neither: the node's own configuration does, and switches the timer on.
 
@@ -427,7 +428,6 @@ crate does not know is an error. No file means the defaults.
 | `[slice] memory` | `"25%"` | crate's memory line: a share (`"25%"`) or a size (`"8G"`) |
 | `[router] address` | `127.0.0.1` | The IP the workspace router listens on, such as the node's mesh address, so the node's proxy reaches it |
 | `[router] domain` | none | The name the node's proxy serves the router at, over HTTPS, under one wildcard name `*.<domain>` |
-| `[round] act` | `false` | Whether `crate round` does what it says. With `false` it only says it |
 
 With a domain, each workspace answers at `<workspace>.<domain>`, and each route at `<route>--<workspace>.<domain>`.
 Each is one label, so the wildcard covers them.

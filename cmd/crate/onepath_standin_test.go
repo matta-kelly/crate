@@ -459,7 +459,7 @@ func TestAChangeGoesAfterAWeekOfRoundsThatFindNoFolder(t *testing.T) {
 	w.aged(id, week)
 	// a list that fails once the containers are gone: what is left is not known, so the change is not forgotten
 	w.fail("volume ls", `[ -n "$(ls $S/pod)" ] || exit 125`)
-	if r := w.crate(w.dir, "round", id); r.code == 0 || w.crateFile(note(id), "name") == "" {
+	if r := w.crate(w.dir, "round", "-act", id); r.code == 0 || w.crateFile(note(id), "name") == "" {
 		t.Errorf("a removal that could not look again: exit %d, and its notes %q", r.code, w.crateFile(note(id), "name"))
 	}
 	w.fail("", "")
@@ -895,8 +895,8 @@ func TestEachStepIsSaidAsItBegins(t *testing.T) {
 	}
 }
 
-// Without [round] act, the timer says what it would do, and changes nothing, its own notes neither.
-func TestARoundOnlySaysUntilTheMachineFileLetsItAct(t *testing.T) {
+// Without -act, a round says what it would do, and changes nothing, its own notes neither. status says whether rounds act here.
+func TestARoundOnlySaysUntilItIsToldToAct(t *testing.T) {
 	t.Parallel()
 	w := newStandIn(t, nil)
 	old, gone := w.worktree("old"), w.worktree("gone")
@@ -907,23 +907,29 @@ func TestARoundOnlySaysUntilTheMachineFileLetsItAct(t *testing.T) {
 	w.aged(gone, week)
 	w.quiet()
 	was, absent := w.kept(), w.text(note(gone)+"/absent")
-	for _, file := range []string{"", counts + "[round]\nact = false\n", counts} {
-		if must(t, os.Remove(w.at("machine.toml"))); file != "" {
-			w.put(".", "machine.toml", file)
-		}
-		said := w.ok(w.dir, "round")
+	for _, args := range [][]string{{"round"}, {"round", "-act", "-at", time.Now().Add(time.Hour).Format(time.RFC3339)}} {
+		said := w.ok(w.dir, args...)
 		if !strings.Contains(said, "only lists") || !strings.Contains(said, ": stop.") || !strings.Contains(said, ": remove.") {
-			t.Errorf("with %q it says\n%s", file, said)
+			t.Errorf("crate %v says\n%s", args, said)
 		}
 		w.untouched("a round that only says", was)
 		if w.text(note(gone)+"/absent") != absent {
 			t.Error("it wrote a note")
 		}
-		w.put(".", "machine.toml", file)
 	}
-	w.put(".", "machine.toml", counts+"[round]\nact = 1\n")
-	w.refused("machine.toml", w.dir, "round")
-	w.untouched("a machine file that cannot be read", was)
+	const none = "nothing stops or goes by itself"
+	w.ok(w.dir, "round", "-act", w.root) // of one folder
+	if said := w.ok(w.dir, "status"); !strings.Contains(said, none) {
+		t.Errorf("with no round that acts, status says\n%s", said)
+	}
+	if said := w.ok(w.dir, "round", "-act"); strings.Contains(said, "only lists") || strings.Contains(strings.Join(w.kept(), ""), "gone") {
+		t.Errorf("a round that acts says\n%s, and leaves %q", said, w.kept())
+	}
+	if said := w.ok(w.dir, "status"); strings.Contains(said, none) {
+		t.Errorf("beside a round that acts, status says\n%s", said)
+	}
+	w.put(".", "machine.toml", counts+"[round]\nact = true\n")
+	w.refused("does not know the key round", w.root, "up")
 	must(t, os.Remove(w.at("machine.toml")))
 }
 
@@ -1023,12 +1029,11 @@ func TestASecretIsInNoFile(t *testing.T) {
 func TestARoundEndsOnlyWhatAKilledCheckLeft(t *testing.T) {
 	t.Parallel()
 	w := newStandIn(t, nil)
-	w.put(".", "machine.toml", counts+"[round]\nact = true\n")
 	dir := w.worktree("check")
 	w.ok(dir, "up")
-	run := w.command(dir, "run", "sh", "-c", "touch started; while [ ! -e done ]; do sleep 0.02; done")
+	run := w.command(dir, "run", "sh", "-c", "mkdir -p build; touch build/started; while [ ! -e build/done ]; do sleep 0.02; done")
 	must(t, run.Start())
-	for w.crateFile("check", "started") == "" {
+	for w.crateFile("check", "build/started") == "" {
 		time.Sleep(20 * time.Millisecond)
 	}
 	base := w.name + "-check-node-modules"
@@ -1039,27 +1044,27 @@ func TestARoundEndsOnlyWhatAKilledCheckLeft(t *testing.T) {
 	was := w.kept()
 	says := func(verb, want string) {
 		t.Helper()
-		if said := w.ok(w.dir, verb); !regexp.MustCompile(want).MatchString(said) {
+		if said := w.ok(w.dir, strings.Fields(verb)...); !regexp.MustCompile(want).MatchString(said) {
 			t.Errorf("%s: expected %q in\n%s", verb, want, said)
 		}
 	}
 	says("status", `check +in use +- +\d+h ago +- +/\S+/check`)
-	says("round", `left for the next round`)
+	says("round -act", `left for the next round`)
 	w.untouched("a round beside a check", was)
 
-	w.put("check", "done", "")
+	w.put("check", "build/done", "")
 	must(t, run.Wait())
 	says("status", `check +running +- +\d+\w ago +is removed now +/\S+/check`)
-	says("round", `: remove\. it is what a check that was killed left`)
+	says("round -act", `: remove\. it is what a check that was killed left`)
 	says("status", `check +stopped +- +\d+\w ago +- +/\S+/check`)
-	says("round", `: nothing\.`)
+	says("round -act", `: nothing\.`)
 	if left := w.kept(); len(left) != 1 || !strings.Contains(left[0], base) {
 		t.Errorf("expected its base alone, got %q", left)
 	}
 	if must(t, os.RemoveAll(dir)); true { // the repo left this machine
 		w.aged(dir, week)
 	}
-	says("round", `: remove\.`)
+	says("round -act", `: remove\.`)
 	if left := w.kept(); len(left) > 0 {
 		t.Errorf("a week after its folder went: %q", left)
 	}

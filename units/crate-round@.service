@@ -1,6 +1,6 @@
 # crate's clean-up for one account's workspaces, as that account: the instance is the account's name (%i). It stops a
-# workspace that nobody used for a day, and removes one whose folder is gone for a week. It does so only when crate's
-# machine file (/etc/crate/machine.toml) has [round] act = true. Without that it only says so, in this unit's journal.
+# workspace that nobody used for a day, and removes one whose folder is gone for a week, and a dev image that nobody used
+# for a week. Without -act below it only says so, in this unit's journal.
 [Unit]
 Description=crate round: the clean-up of the %i account's workspaces
 
@@ -9,5 +9,5 @@ Type=oneshot
 User=%i
 # XDG_RUNTIME_DIR is the account's own systemd, where its rootless podman keeps its runtime. The shell reads the
 # account's uid: in a system unit %U is the manager's own (0), never User='s. crate-apply.service does the same.
-ExecStart=/bin/sh -c 'XDG_RUNTIME_DIR=/run/user/$$(id -u) exec /usr/local/lib/crate/current/bin/crate round'
+ExecStart=/bin/sh -c 'XDG_RUNTIME_DIR=/run/user/$$(id -u) exec /usr/local/lib/crate/current/bin/crate round -act'
 TimeoutStartSec=15min

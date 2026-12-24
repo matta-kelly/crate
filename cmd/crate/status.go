@@ -33,10 +33,6 @@ func statusVerb(args []string) error {
 	if flags.NArg() > 1 {
 		return usagef("%s", statusUsage)
 	}
-	act, err := roundActs()
-	if err != nil {
-		return err
-	}
 	things, err := system.Inventory(context.Background())
 	if err != nil {
 		return err
@@ -61,8 +57,8 @@ func statusVerb(args []string) error {
 		}
 		table.Flush()
 		fmt.Print(strings.Join(notes, ""))
-		if !act {
-			fmt.Println(onlySays())
+		if time.Since(change.LastRound()) > 2*time.Hour {
+			fmt.Println("nothing stops or goes by itself here now: no crate round -act ran in the last two hours")
 		}
 	}
 	if only := flags.Arg(0); only == "" {

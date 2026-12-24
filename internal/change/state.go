@@ -191,3 +191,19 @@ func AllSent() (all []Sent) {
 	}
 	return all
 }
+
+// Rounded notes that a round looked at each change, and did what it says.
+func Rounded() error {
+	if err := os.MkdirAll(at(""), 0o755); err != nil {
+		return err
+	}
+	return state.Write(at("round"), nil)
+}
+
+// LastRound is when one did last.
+func LastRound() (last time.Time) {
+	if info, err := os.Stat(at("round")); err == nil {
+		last = info.ModTime()
+	}
+	return last
+}

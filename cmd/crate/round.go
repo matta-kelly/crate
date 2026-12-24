@@ -19,13 +19,14 @@ import (
 
 func init() { register("round", roundVerb) }
 
-const roundUsage = "crate round [-at <RFC3339>] [<folder>]"
+const roundUsage = "crate round [-act] [-at <RFC3339>] [<folder>]"
 
-// roundVerb says of each change, or of the one of a folder, what it is and what the timer does with it, and does it when the
-// machine file has [round] act. For another time than now (-at) it only says.
+// roundVerb says of each change, or of the one of a folder, what it is and what the timer does with it, and with -act does it.
+// For another time than now (-at) it only says. The timer's unit gives -act, and no setting does: an older crate refuses a
+// key of the machine file that it does not know, and then none of its verbs runs.
 func roundVerb(args []string) error {
 	flags := flag.NewFlagSet("round", flag.ContinueOnError)
-	at := flags.String("at", "", "")
+	act, at := flags.Bool("act", false, ""), flags.String("at", "", "")
 	if err := parseFlags(flags, roundUsage, args); err != nil {
 		return err
 	}
@@ -36,39 +37,25 @@ func roundVerb(args []string) error {
 	if err != nil || flags.NArg() > 1 {
 		return usagef("%s", roundUsage)
 	}
-	act, err := roundActs()
-	if err != nil {
-		return err
-	}
+	acts := *act && *at == ""
 	things, err := system.Inventory(context.Background())
 	if err != nil {
 		return err
 	}
 	folders, err := changes(things, flags.Arg(0))
 	for _, folder := range folders {
-		err = errors.Join(err, tend(context.Background(), folder, things, now, act && *at == ""))
+		err = errors.Join(err, tend(context.Background(), folder, things, now, acts))
 	}
 	if flags.Arg(0) == "" {
-		err = errors.Join(err, devimage.Round(context.Background(), now, act && *at == "", os.Stdout))
+		err = errors.Join(err, devimage.Round(context.Background(), now, acts, os.Stdout))
 	}
 	fmt.Printf("%d changes, and %d things of no folder, which crate never touches\n", len(folders), len(unowned(things)))
-	if !act {
-		fmt.Println(onlySays())
+	if !acts {
+		fmt.Println("crate round only lists, and stops and removes nothing: with -act, and for now, it does what it says")
+	} else if flags.Arg(0) == "" {
+		err = errors.Join(err, change.Rounded())
 	}
 	return err
-}
-
-// roundActs is the machine file's [round] act.
-func roundActs() (bool, error) {
-	cfg, err := machine.Read(machine.Path())
-	if err != nil {
-		return false, err
-	}
-	return cfg.RoundActs, nil
-}
-
-func onlySays() string {
-	return "crate round only lists, and stops and removes nothing: [round] act is not true in " + machine.Path()
 }
 
 // changes are the folders that own something, or the one asked for when it does, in order.
