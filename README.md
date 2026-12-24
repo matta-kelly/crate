@@ -739,15 +739,16 @@ An `[[apps]]` with `publish`: crate publishes the image its check built and ran,
 node runs what crate tested. Nothing on GitHub builds it again. It is the mechanism of the
 [declared images](#declared-images), with the check's own build in place of a build of its own.
 
-- the keep: a check that passes keeps the image of each app that its run's changes touch, by the hash of the app's inputs:
+- the keep: a check that passes keeps the image of each app that it built, by the hash of the app's inputs:
   `localhost/crate-<repo>-app-<app>:<inputs hash>`
   - it is kept past its slot's removal, so it is there when main is green (after postsubmit, for a repo that has one),
     and for the checks of changes that do not touch the app
   - the image's `org.opencontainers.image.revision` is the commit the check ran. It is published, or run in a later
     check, only when that commit is on main (or in what is checked with it): a run that never landed may hold what was
     refused
-  - an app that was built only because it had no image is not kept. So one that landed before it shipped has nothing to
-    publish until a change to its inputs
+  - an app that no change of the run touched, and that was built because it had no image, has its image kept as
+    `<inputs hash>-checks`: the checks after it run it, and it is never published. So an app that landed before it
+    shipped has nothing to publish until a change to its inputs
   - an app with no `publish` has its image kept for the checks alone
 - the publish: `crate ship <bare>`, started by each green main beside the copy to GitHub, in its own process, so an
   upload never holds the queue. A land says it started. Its output is in `<bare>/crate/ship/run.log`
@@ -805,7 +806,8 @@ test = "tests/image.sh"                            # run in each build, no netwo
   - the same commit builds the same image anywhere
   - crate runs only `podman build`: no command of the repo's runs on the machine
 - the check: a run whose changes touch an image's inputs builds it, after `scripts/check.sh` passes. It keeps it on
-  this machine as `localhost/crate-<repo>-image-<name>:<hash of its inputs>`. A build that fails refuses the change
+  this machine as `localhost/crate-<repo>-image-<name>:<hash of its inputs>`, once its test passed. A build that fails
+  refuses the change. As with an app, what is kept is used only when the commit it was built from is on main
 - the test: `test`, a shell command, runs in each build, with no network, at `/tmp/test`, the commit's tree. The image
   proves what it holds from inside, and nothing of the repo's runs on the machine. A test that fails refuses the
   change
@@ -1141,6 +1143,34 @@ How the tests behave:
 - each test world has a dev image of its own (`localhost/crate-test/<world>`)
 - a container of a test ends when it is told to (`trap 'exit 0' TERM`). podman waits 10 seconds for one that does not
 - `internal/system` runs 8 tests at once, whatever the machine's CPUs
+
+### What crate assumes of podman
+
+Read this before you raise podman's version (5.4.2 now). The fast tests run a stand-in for podman that repeats what we
+assume, so only a test on the real engine sees a change. Run `just check` with the new podman, then read the rows with no
+test.
+
+| What crate rests on | The test that fails when it is not so |
+| --- | --- |
+| A Pod that is stopped and started keeps its id, its containers and their environment | `TestAnEditRestartsTheApp` |
+| An init container runs at each start only by the annotation `io.podman.annotations.init.container.type: always` | `TestAnEditRestartsTheApp` |
+| `kube play` takes a volume that is there with its data, and `--replace` and `pod rm` leave it | `TestCase7AStoppedPostgresKeepsItsRows` |
+| `pod stop -t 10` lets Postgres end well | `TestCase7AStoppedPostgresKeepsItsRows` |
+| A secret gives its value back (`secret inspect --showsecret`), and `create --replace` changes it | `TestAnEditRestartsTheApp` |
+| An overlay mount (`:O`) of a check's base keeps what the check writes out of the volume | `TestACheckRunsSetupOncePerKey` |
+| `image rm <name>` takes that name alone when the image has another | `test/ship.test.sh` ("goes by its own name alone"), `test/artifacts.test.sh` ("takes no other away") |
+| `images --filter reference=` lists every name of a matching image, so crate reads each name itself | `test/ship.test.sh` ("goes by its own name alone") |
+| A build that podman made before is given again with its old annotations, and one of a single `FROM` line is always a new image with the annotations it is given | `test/ship.test.sh` ("whose build podman had already") |
+| The build cache takes a layer again only when the copied files are the same | `test/ship.test.sh` and `test/images.test.sh` ("a refused change") |
+| `pod ps --format json` has `Status` `Running` or `Degraded`, and each container's `RestartCount`; a container that ended has pid 0 | `TestAServiceThatEndsIsNotWaitedFor` |
+| `ps --external` gives what a killed podman left half made the state `storage` | `TestCase5AHalfMadeContainerIsNoHindrance` |
+| podman's DNS server has a file for each network in `<run root>/networks/aardvark-dns`, and its process in `aardvark.pid` there | `TestCase5AfterAKillTheNextUpFinishes` |
+| `--cgroup-parent` puts a container under crate's slice, with its limits | `TestAPlacementPutsMembersAndServicesUnderTheSlice` |
+| An `--internal` network has no way out | `TestAnAttemptReachesItsServicesAndNothingOutside` |
+| podman's DNS server reads its files again at a SIGHUP, and ends when there are none | `TestCase5AfterAKillTheNextUpFinishes`, by what a name answers after each kill (now and then: it needs a kill at the right moment) |
+| `image exists` and `network exists` exit 1 for no, and another code for a failure | none: another code for no is an error that stops the verb, and removes nothing |
+| A list names all there is or fails, also while podman stops a Pod | none: crate removes only what a list names, and by its own label. What a list left out is made again, over the same volumes |
+| `resources.limits` of `kube play` takes its keys as device names, so crate refuses those but `cpu` and `memory` | none: a podman that reads fewer keys only makes the refusal needless |
 
 The code's rules:
 
