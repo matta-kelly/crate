@@ -155,7 +155,7 @@ func TestARemakeThatFailsLeavesNoRouterAndTheNextAddMakesIt(t *testing.T) {
 	r := newRig(t)
 	startTarget(t, r.name+"-target", r.network, r.workspace+"-app", map[int]string{3000: "workspace A"})
 
-	// the copy's router: made by hand with a CPU limit, which crate remakes
+	// made with a CPU limit, which crate makes again
 	startRouterByHand(t, r, "1")
 
 	const message = "stand-in: podman run failed"

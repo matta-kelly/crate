@@ -311,7 +311,7 @@ func TestURLsOfAWorkspaceWithNoRoutesIsEmpty(t *testing.T) {
 }
 
 // The router is one pinned Caddy container, made once on demand, placed through the machine in its slice, with
-// the copy's mounts, its admin and a route file per workspace.
+// its mounts, its admin and a route file per workspace.
 func TestTheRouterIsOneCaddyContainerPlacedInTheSlice(t *testing.T) {
 	r := newRig(t)
 	slice := testSlice(t)

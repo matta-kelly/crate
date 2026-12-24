@@ -331,8 +331,8 @@ func hasNetwork(networks, network string) bool {
 	return false
 }
 
-// startRouterByHand makes a router of the state folder and mounts, as the copy's workspace.sh does, with a CPU
-// limit when cpu is not empty. It is setup for the failures a make or a start can meet.
+// startRouterByHand makes a router of the state folder and mounts, as crate makes one, with a CPU limit when
+// cpu is not empty. It is setup for the failures a make or a start can meet.
 func startRouterByHand(t *testing.T, r *rig, cpu string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(r.state, "routes"), 0o755); err != nil {
@@ -382,27 +382,6 @@ func cgroupOf(t *testing.T, name string) string {
 		t.Fatalf("read the cgroup of pid %s: %v", pid, err)
 	}
 	return string(data)
-}
-
-func writeDevcontainer(t *testing.T, root, repo string, port int) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Join(root, ".devcontainer"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	body := fmt.Sprintf("{\n  \"name\": %q,\n  \"forwardPorts\": [%d],\n  \"image\": \"unused\"\n}\n", repo, port)
-	if err := os.WriteFile(filepath.Join(root, ".devcontainer", "devcontainer.json"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// runWorkspace runs the copy's workspace.sh with this test's router environment.
-func runWorkspace(t *testing.T, args ...string) {
-	t.Helper()
-	cmd := exec.Command("bash", append([]string{"testdata/workspace.sh"}, args...)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("workspace.sh %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
 }
 
 func addRoutes(t *testing.T, workspace, network string, routes []router.Route) {

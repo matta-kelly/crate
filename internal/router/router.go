@@ -21,13 +21,13 @@ import (
 	"github.com/matta-kelly/crate/internal/state"
 )
 
-// image is the router's pinned Caddy, the copy's image.
+// image is the router's pinned Caddy.
 const image = "docker.io/library/caddy:2.10"
 
 // remakeFailed is the router's mark that a remake left no router, so the next make says so once.
 const remakeFailed = "remake-failed"
 
-// caddyfile is the router's Caddyfile, the copy's: every route file imported into one site, and the 404 after.
+// caddyfile is the router's Caddyfile: every route file imported into one site, and the 404 after.
 const caddyfile = `{
 	admin localhost:2019
 	auto_https off
@@ -68,7 +68,7 @@ func NewAt(m machine.Machine, name string, port int, state string) *Router {
 	return &Router{m: m, own: &config{name: name, address: machine.DefaultRouterAddress, port: port, state: state}}
 }
 
-// config is what the router reads of the environment, the same the copy's workspace.sh reads.
+// config is what the router reads of the environment.
 type config struct {
 	name    string
 	address string // the host address it listens on: the machine file's [router] address
@@ -224,7 +224,7 @@ func url(host string, port int) string {
 	return "http://" + host + ":" + strconv.Itoa(port)
 }
 
-// prepare makes the state folder the copy expects: its three folders and its Caddyfile.
+// prepare makes the state folder: its three folders and its Caddyfile.
 func prepare(c config) error {
 	for _, dir := range []string{"routes", "data", "config"} {
 		if err := os.MkdirAll(filepath.Join(c.state, dir), 0o755); err != nil {
@@ -240,7 +240,7 @@ func prepare(c config) error {
 	return os.WriteFile(path, []byte(caddyfile), 0o644)
 }
 
-// ensure leaves the router made, started and on network. A router made otherwise, with a CPU limit (the copy's)
+// ensure leaves the router made, started and on network. A router made otherwise, with a CPU limit (an old one)
 // or on another host port, is made again as this one, once, on every network the old one had joined.
 func (r *Router) ensure(c config, network string) error {
 	if _, err := r.podman("network", "exists", c.name); err != nil {
@@ -303,7 +303,7 @@ func (r *Router) sayRemade(c config) {
 	fmt.Fprintln(os.Stderr, "crate: the router was gone after a failed remake: made it again")
 }
 
-// make runs the router's container, placed through the machine and on every network, with the copy's port and
+// make runs the router's container, placed through the machine and on every network, with its port and
 // mounts.
 func (r *Router) make(c config, networks []string) error {
 	placement, err := r.m.Place(machine.Work, machine.Router)
