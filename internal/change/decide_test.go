@@ -26,6 +26,8 @@ func TestTheTimerStopsOnAGuessAndRemovesOnlyAfterAWeekWithNoFolder(t *testing.T)
 		{"quiet for a day", change.Facts{There: true, Last: ago(day), Running: true}, change.Stop, never},
 		{"quiet for weeks, and stopped", change.Facts{There: true, Last: ago(9 * week)}, change.Nothing, never},
 		{"the last use not read", change.Facts{There: true, Running: true}, change.Nothing, never},
+		{"what a killed check left", change.Facts{There: true, Dead: true, Last: ago(0), Running: true}, change.Remove, never},
+		{"the disk not read, after a killed check", change.Facts{Dead: true}, change.Nothing, never},
 		{"no folder, first seen", change.Facts{Gone: true, Running: true}, change.Stop, now},
 		{"no folder, just short of a week", change.Facts{Gone: true, Absent: ago(week - 1), Looked: ago(hour)}, change.Nothing, ago(week - 1)},
 		{"no folder, and started again", change.Facts{Gone: true, Absent: ago(hour), Looked: ago(hour), Running: true}, change.Stop, ago(hour)},

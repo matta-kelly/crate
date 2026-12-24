@@ -17,6 +17,7 @@ type Facts struct {
 	Folder         string    // the change
 	There, Gone    bool      // the disk answered, and its folder is at its path, or is not
 	Running        bool      // something of it runs
+	Dead           bool      // it is a check of the queue's that did not end, and nobody is in it
 	Last           time.Time // its last use, or the last edit of its files
 	Absent, Looked time.Time // the first and the last look, in a row, that found no folder
 }
@@ -39,6 +40,8 @@ func Decide(f Facts, now time.Time) Action {
 	switch {
 	case f.Folder == "" || !f.There && !f.Gone:
 		return Action{Do: Nothing, Why: "whether its folder is there is not known: a disk may not be. If it is gone for good, crate down " + f.Folder + " ends it", Absent: f.Absent, Looked: f.Looked}
+	case f.Dead:
+		return Action{Do: Remove, Why: "it is what a check that was killed left", Proof: Ended{folder: f.Folder}}
 	case !f.Gone && f.Running && !f.Last.IsZero() && now.Sub(f.Last) >= quiet:
 		return Action{Do: Stop, Why: "nobody uses or edits it"}
 	case !f.Gone:

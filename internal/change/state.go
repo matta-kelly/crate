@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -64,7 +65,7 @@ func Hold(ctx context.Context, folder, name string, alone bool) (*Held, error) {
 	return &Held{Folder: folder, Name: name, file: f, alone: alone}, nil
 }
 
-// Users are the commands that hold a name's lock now, by the kernel's own list.
+// Users are the other commands that hold a name's lock now, by the kernel's own list.
 func Users(name string) (users []string) {
 	file, err := os.Stat(lockFile(name))
 	locks, _ := os.ReadFile("/proc/locks")
@@ -74,7 +75,7 @@ func Users(name string) (users []string) {
 	inode := fmt.Sprintf(":%d", file.Sys().(*syscall.Stat_t).Ino)
 	for line := range strings.Lines(string(locks)) {
 		lock := strings.Fields(line) // its number, FLOCK (-> for one who waits), ADVISORY, how, the pid and the file
-		if len(lock) < 6 || lock[1] != "FLOCK" || !strings.HasSuffix(lock[5], inode) {
+		if len(lock) < 6 || lock[1] != "FLOCK" || !strings.HasSuffix(lock[5], inode) || lock[4] == strconv.Itoa(os.Getpid()) {
 			continue
 		}
 		open, _ := filepath.Glob("/proc/" + lock[4] + "/fd/*")
@@ -94,9 +95,12 @@ func Users(name string) (users []string) {
 // step, so nobody comes between.
 func (h *Held) Share() error {
 	h.alone = false
-	_ = os.Chtimes(h.file.Name(), time.Now(), time.Now())
+	h.Used()
 	return syscall.Flock(int(h.file.Fd()), syscall.LOCK_SH)
 }
+
+// Used notes a use of the name.
+func (h *Held) Used() { _ = os.Chtimes(h.file.Name(), time.Now(), time.Now()) }
 
 // Release lets go of the lock.
 func (h *Held) Release() { h.file.Close() }
