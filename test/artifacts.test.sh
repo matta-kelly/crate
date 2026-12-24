@@ -52,8 +52,17 @@ git -C "$tmp/repo.git" tag v0.1.0 main
 
 # a feat: the check builds the artifact as 0.1.1, and the release publishes it. The first version, v0.1.0, tagged
 # by hand with no build, is built from its tag by the worker's start and published too
-echo two >release/note && git add -A && git commit -qm "feat: two" && out=$(land)
+# Its build is one that a person has made too, whose image stays
+echo two >release/note && git add -A && git commit -qm "feat: two"
+mkdir "$tmp/same" && (umask 022 && git archive HEAD | tar -x -C "$tmp/same")
+"$engine" build -q --no-hostname --build-arg VERSION=0.1.1 -f release/Containerfile -t localhost/persons:own "$tmp/same" >/dev/null
+images=$("$engine" images -q | sort -u | wc -l)
+out=$(land)
 settle
+if grep -q "Using cache" <<<"$out" && "$engine" image exists localhost/persons:own && [ "$("$engine" images -q | sort -u | wc -l)" -le "$images" ]; then
+  ok "an artifact's build leaves no image, and takes no other away"
+else not_ok "an artifact's build leaves no image, and takes no other away" "$images then: $("$engine" images)
+$out"; fi
 log=$(cat "$tmp/repo.git/crate/artifacts/run.log" 2>&1)
 if grep -q "crate: landed" <<<"$out" && grep -q "building $reg/o/thing 0.1.1" <<<"$out" && [ "$(tags)" = "0.1.0 0.1.1" ] &&
   grep -q "^thing 0.1.1 $reg/o/thing sha256:[0-9a-f]\{64\}$" <<<"$log"; then

@@ -3,6 +3,7 @@ package devimage
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -97,27 +98,19 @@ func Stamp(ctx context.Context, kept, stamped string, flags []string, out io.Wri
 	return nil
 }
 
-// RemoveImage takes tag out of this machine's store.
+// RemoveImage takes tag out of this machine's store, by that name alone: the image may have another, which somebody else uses.
 func RemoveImage(tag string) {
-	_, _ = lookup(context.Background(), call{name: "podman image rm", prog: "podman", args: []string{"image", "rm", "-f", tag}}, io.Discard)
+	_, _ = lookup(context.Background(), call{name: "podman image rm", prog: "podman", args: []string{"image", "rm", tag}}, io.Discard)
 }
 
 // ExportAt builds rev's tree from containerfile, a path in it, with VERSION=version as its build argument, and writes
 // the files of its last stage to dest, a folder that must not exist (podman build --output). The build's image is not
 // kept. The end of ctx stops it; a build that fails is the change's (fault.Own).
 func ExportAt(ctx context.Context, root, rev, containerfile, version, dest string, out io.Writer) error {
-	iid, err := os.CreateTemp("", "crate-artifact-iid-")
-	if err != nil {
-		return err
-	}
-	iid.Close()
-	defer os.Remove(iid.Name())
-	err = buildTree(ctx, root, rev, []string{"-f", containerfile, "--build-arg", "VERSION=" + version,
-		"--output", "type=local,dest=" + dest, "--iidfile", iid.Name()}, "", out)
-	if id, _ := os.ReadFile(iid.Name()); len(id) > 0 {
-		RemoveImage(strings.TrimSpace(string(id)))
-	}
-	return err
+	name := "localhost/crate-artifact:" + strings.ToLower(rand.Text()) // podman may have the same image already, of somebody else
+	defer RemoveImage(name)
+	return buildTree(ctx, root, rev, []string{"-f", containerfile, "--build-arg", "VERSION=" + version,
+		"--output", "type=local,dest=" + dest, "-t", name}, "", out)
 }
 
 // buildTree runs podman build with args on rev's tree, as git holds it, in placement.
