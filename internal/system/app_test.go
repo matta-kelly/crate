@@ -295,7 +295,7 @@ func TestAWorkspacesDevServerTakesANamePassedByName(t *testing.T) {
 	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "second" {
 		t.Errorf("the dev server after a second up -e: expected second, got %q", got)
 	}
-	// one who does not pass it changes nothing, and is refused what cannot be made without it
+	// one who does not pass it changes nothing, and what is made again has it still
 	os.Unsetenv("SECRET")
 	w.pass = nil
 	w.up()
@@ -303,8 +303,9 @@ func TestAWorkspacesDevServerTakesANamePassedByName(t *testing.T) {
 		t.Errorf("the dev server after an up with no -e: expected second, got %q", got)
 	}
 	w.write("deploy/dev.yaml", files["deploy/dev.yaml"]+"  MORE: more\n")
-	if err := w.level(false); err == nil || !strings.Contains(err.Error(), "up -e gave it SECRET") {
-		t.Errorf("an app to make again without its SECRET: expected a refusal that names it, got %v", err)
+	w.up()
+	if got := strings.TrimSpace(w.mustRun("wget", "-qO-", "http://web:8080/")); got != "second" {
+		t.Errorf("the dev server that was made again: expected second, got %q", got)
 	}
 	w.down()
 }

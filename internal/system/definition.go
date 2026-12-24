@@ -155,6 +155,8 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 			return Render{}, err
 		}
 		devVolumes(spec, dev)
+		// podman runs the init containers at the first start alone, unless told, and an edit starts the app again
+		setField(ensureMap(ensureMap(root, "metadata"), "annotations"), "io.podman.annotations.init.container.type", &yaml.Node{Kind: yaml.ScalarNode, Value: "always"})
 		for _, c := range all {
 			devContainer(c, dev)
 		}

@@ -54,8 +54,9 @@ func (s *System) Down(ctx context.Context, left bool) error {
 var ErrLeft = errors.New("not all that ran for it")
 
 // Land ends the change whose folder landed, sent as the one commit and on main as the other: its folder and its branch, then
-// all it runs and its data. Else it is kept, and the error says why: so too when what has its name is of no folder, as what
-// crate made before it gave labels is, since nothing ends that once the folder is gone. ErrLeft is of a folder that went, and
+// all it runs and its data. Else it is kept, and the error says why: so too when anything whose name begins with its name is
+// of no folder, as each part is that crate made before it gave labels: nothing ends that once the folder is gone. ErrLeft is
+// of a folder that went, and
 // nil is that all of it was looked for and is gone. What is read before the lock only saves a wait for it.
 func (s *System) Land(ctx context.Context, sent, as string) error {
 	if _, err := change.Landed(s.spec.Checkout, sent, as); err != nil {
@@ -69,7 +70,10 @@ func (s *System) Land(ctx context.Context, sent, as string) error {
 	ctx, cancel := context.WithTimeout(ctx, limit.Up())
 	defer cancel()
 	things, err := Inventory(ctx)
-	if theirs := slices.DeleteFunc(others(things, s.spec.Checkout, s.spec.Name), func(t Thing) bool { return t.Folder() != "" }); err == nil && len(theirs) > 0 {
+	theirs := slices.DeleteFunc(slices.Clone(things), func(t Thing) bool {
+		return t.Folder() != "" || t.Name != s.spec.Name && !strings.HasPrefix(t.Name, s.spec.Name+"-")
+	})
+	if err == nil && len(theirs) > 0 {
 		err = conflict(s.spec.Name, theirs)
 	}
 	if err == nil {
@@ -150,6 +154,9 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 		if !slices.Contains(strings.Fields(kept), t.Name) {
 			err = errors.Join(err, drop(ctx, t, out))
 		}
+	}
+	if change.Note(held.Folder, passedNote) != "" {
+		err = errors.Join(err, podman(ctx, out, "secret", "rm", "--ignore", passedSecret(held.Name)))
 	}
 	if err == nil {
 		err = held.Forget()

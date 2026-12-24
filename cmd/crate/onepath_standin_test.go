@@ -56,6 +56,8 @@ case "$1 $2" in
 	for v in $(grep -oE 'name: [a-z0-9-]+, emptyDir' <<<"$doc" | sed 's/name: //; s/,.*//'); do [ -e $S/volume/$v ] || put volume $v; done
 	put pod $pod "$(sed -nE 's/^ +(crate\.[a-z]+): "?([^"]*)"?$/"\1":"\2"/p' <<<"$doc" | paste -sd,)"
 	;;
+"secret create") cat >$S/secret-$4 ;;
+"secret inspect") cat $S/secret-${!#} ;;
 "info --format") case $3 in *Remote*) echo false ;; *) echo $S/../run ;; esac ;;
 "exec --workdir")
 	cd "$3" && shift 3
@@ -565,6 +567,12 @@ func TestALandSaysOnlyWhatIsSo(t *testing.T) {
 	}{
 		"all of it goes": {func(w *one, dir string) {}, false, []string{"land removed, with its workspace and branch land;"}},
 		"a workspace from before crate gave labels": {func(w *one, dir string) { w.relabel("*", `"crate.`, `"old.`) }, true, []string{"land kept: conflict: ", "with no folder's label"}},
+		"what a crate before labels left of one": {func(w *one, dir string) {
+			w.relabel("*", `"crate.`, `"old.`)
+			for _, gone := range []string{"container/" + w.name + "-land-tools", "network/" + w.name + "-land"} {
+				must(w.t, os.Remove(filepath.Join(w.things(), gone)))
+			}
+		}, true, []string{"land kept: conflict: ", "the pod ", "the volume "}},
 		"a network that is there after its removal": {func(w *one, dir string) { w.fail("network rm", "exit 0") }, false, []string{"land is gone, and not all that ran for it", "the network ", "crate down "}},
 		"a branch that is elsewhere": {func(w *one, dir string) {
 			w.in(dir, "git", "checkout", "-q", "--detach")
@@ -931,6 +939,29 @@ func TestTheAppsStartSideBySide(t *testing.T) {
 	if said := w.ok(w.root, "status", w.root); !regexp.MustCompile(`running +yes`).MatchString(said) {
 		t.Errorf("after an up that passed, status says\n%s", said)
 	}
+}
+
+// What an app started with is what is noted of it: an edit that came and went while it started is not in the folder, and may be
+// in the app.
+func TestAnEditTakenBackWhileTheAppStartsIsSeen(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, map[string]string{"web/main": "one\n", "web/dev.yaml": "",
+		"web/app.yaml": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: web\nspec:\n  containers:\n    - name: main\n      image: example.invalid/web:VERSION\n"})
+	w.put("clone", "crate.toml", w.toml("clone", 0)+"[[apps]]\nname = \"web\"\nfolder = \"web\"\ncommand = \"true\"\n")
+	w.ok(w.root, "run", "--no-setup", "true")
+	code := w.at("clone/web/main")
+	w.fail("kube play", "echo two >"+code+"; sleep 0.05; echo one >"+code)
+	w.ok(w.root, "up")
+	w.fail("", "")
+	level := func(want string) {
+		t.Helper()
+		if said := w.ok(w.root, "status", w.root); !regexp.MustCompile("running +" + want + " ").MatchString(said) {
+			t.Errorf("expected level %s, status says\n%s", want, said)
+		}
+	}
+	level("no")
+	w.ok(w.root, "run", "true")
+	level("yes")
 }
 
 // Without -act, a round says what it would do, and changes nothing, its own notes neither. status says whether rounds act here.

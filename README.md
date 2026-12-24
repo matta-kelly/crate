@@ -55,12 +55,15 @@ In a checkout:
   - it never removes data. One that fails leaves what it made, for the next `up` to finish
   - `--attempt`: the workspace runs in a worktree of its own, with no route. It stays an attempt until its `down`
   - `-e NAME`: passes this shell's `NAME` to each dev server by name, as `run -e` does. The dev servers are made
-    again to take it. crate keeps the name and never the value, so when a dev server must be made again later, `up` and
-    `run` ask for each `-e` again
+    again to take it. The value lives as long as the workspace, as a podman secret (`<workspace>.passed`) until `down`,
+    so a dev server that is made again later has it still. With that secret gone, `up` and `run` ask for each `-e` again
+    before they change anything
   - each `up` is a run on the person's [record](#the-record)
 - `run`
-  - nothing changes the workspace while a command runs in it. An `up`, a `run` or a `down` that must change it waits
-    until the command ends
+  - nothing is made or taken away while a command runs in the workspace. An `up`, a `run` or a `down` that must do that
+    waits until the command ends
+  - an app whose code was edited is only started again, and so is a service or an app that ended. That waits for no
+    command, so one that runs beside it finds the app away for a moment
   - a setup that fails holds every command back. `--no-setup` is the way in to mend it: crate says that the environment
     does not match, leaves setup and the apps as they are, and runs the command
   - an app that is not healthy is said once, and does not hold the command back
@@ -306,6 +309,7 @@ app's `env`, `health`, `ports`, `needs`, `quadlets` or `deploy`. `ship` names on
 - `WORKSPACE` becomes the workspace's name, and each pod joins the network as `<service>`
 - no `resources` limits
 - a volume is `<name>-<key>`
+- a service that has ended is said at once with its last output, and nothing waits for it
 - setup, the apps and the command come once each service listens on its ports, so none of them has to ask twice
   - they are the `containerPort`s of a container, or, when it names none, what its image exposes (postgres: 5432)
   - crate waits a minute at most. Then it says which port nothing listens on, once, and goes on
@@ -379,7 +383,7 @@ podman plays by hand (`podman kube play`) and under systemd (a `.kube` Quadlet).
   - the app's container, the first, runs the app's `command`. It takes `up -e` (its value is written to the play's
     file, never to argv) and `CRATE_ROUTER`
   - an init container runs its own command from the checkout, so a relative command (`db/migrate.sh`) runs the
-    change's file
+    change's file. It runs at each start of the app, so after each edit of the app's code too
 - the health: the app's container's livenessProbe ([How the apps run](#how-the-apps-run))
 - the ports: the app's container's named ports. They make the routes and `CRATE_APP_URL_<APP>`, and are the port a
   built app must have

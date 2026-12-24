@@ -171,9 +171,14 @@ func (s *System) playDocument(ctx context.Context, text string, args []string) e
 	return s.runBound(ctx, strings.NewReader(text), []string{"CONTAINERS_CONF_OVERRIDE=" + conf.Name()}, args...)
 }
 
-// startPod starts a pod that is there, in the same slice and limits that playDocument makes one in. A running pod stays as it
-// is.
-func (s *System) startPod(ctx context.Context, name string) error {
+// startPod starts a pod that is there, in the same slice and limits that playDocument makes one in. What runs of it ends
+// first when it is to begin again, and else stays as it is.
+func (s *System) startPod(ctx context.Context, name string, again bool) error {
+	if again { // a dev server has nothing to end well
+		if _, err := s.call(ctx, "pod", "stop", "-t", "0", name); err != nil {
+			return err
+		}
+	}
 	if s.placed == "" {
 		_, err := s.call(ctx, "pod", "start", name)
 		return err

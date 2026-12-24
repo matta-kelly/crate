@@ -25,10 +25,14 @@ import (
 type part struct {
 	kind, name string
 	key        string // changes with all it is made from
+	code       string // of an app: what the folder holds now of its code. It is only started again for another
 	undoes     string // the step that is to do again once this thing is made or started
 	make       func(context.Context) error
 	step, app  string // the step of the record it belongs to, "" for none, and the app that step is of (in)
 }
+
+// waits says that a step only waits for a pod to be ready.
+func (p part) waits() bool { return p.kind == stepKind && strings.HasPrefix(p.name, "ready ") }
 
 // plan is all that a workspace is made of, in the order it is made.
 type plan struct {
@@ -267,16 +271,12 @@ func (s *System) appParts(src source, a declaration.App, r Render) (parts []part
 	for _, v := range slices.Concat(emptyDirs(r.Document), r.Files) {
 		parts = append(parts, s.createPart(volumeKind, v, ""))
 	}
-	runs := s.podPart(pod{name: r.Pod, keyed: r.Document, aliases: a.Name + ",alias=" + r.Pod, also: src.setup + src.mounted + src.code(a), app: a.Name,
+	runs := s.podPart(pod{name: r.Pod, keyed: r.Document, aliases: a.Name + ",alias=" + r.Pod, also: src.setup + src.mounted, app: a.Name,
 		document: func() (string, error) {
-			for _, name := range src.asked.names() {
-				if _, there := os.LookupEnv(name); !there {
-					return "", fmt.Errorf("app %s is to be made again, and up -e gave it %s, whose value crate keeps nowhere: run crate up with each -e again", a.Name, name)
-				}
-			}
-			r, err := s.appRender(src, a, os.Getenv)
+			r, err := s.appRender(src, a, func(name string) string { return s.passed[name] })
 			return r.Document, err
 		}})
+	runs.code = src.code(a)
 	parts = append(parts, runs)
 	if r.Health {
 		parts = append(parts, part{kind: stepKind, name: "ready " + r.Pod, key: runs.key, make: func(ctx context.Context) error { return s.ready(ctx, r.Container) }})

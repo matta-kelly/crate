@@ -33,10 +33,18 @@ func (s *System) listens(ctx context.Context, service Service) error {
 		fmt.Fprintf(s.out(), "crate: nothing waits for the service %s to start: it declares no port, and its image exposes none\n", service.Alias)
 		return nil
 	}
+	ended := 0
 	for deadline := time.Now().Add(limit.Listen()); ; time.Sleep(50 * time.Millisecond) {
 		pid, err := lookup(ctx, "container", "inspect", "--format", "{{.State.Pid}}", first) // it may have been started again
 		if err != nil {
 			return err
+		}
+		if pid == "0" {
+			ended++
+		}
+		if ended == 3 { // podman may be starting it again at the first
+			fmt.Fprintf(s.out(), "crate: the service %s has ended, and nothing waits for it. Its last output:\n%s\n", service.Alias, lastOutput(first))
+			return nil
 		}
 		for open := listening(pid); open != nil && ctx.Err() == nil && time.Now().Before(deadline); open = listening(pid) {
 			ports = slices.DeleteFunc(ports, func(port int) bool { return slices.Contains(open, port) })

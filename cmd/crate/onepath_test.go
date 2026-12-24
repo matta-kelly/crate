@@ -964,6 +964,105 @@ func TestARunMeetsAnAppOfTheCodeAsItIsNow(t *testing.T) {
 	}
 }
 
+// An edit of the code restarts the app that is there, so it needs nobody to leave, and no value that up -e gave: that lives as
+// long as the workspace. What must make the app again takes the value from there, or says that it cannot before it takes
+// anything away.
+func TestAnEditRestartsTheApp(t *testing.T) {
+	t.Parallel()
+	w := newOne(t, map[string]string{"src/main": "one\n", "web/dev.yaml": "", "web/app.yaml": `apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+spec:
+  initContainers:
+    - name: first
+      image: example.invalid/web:VERSION
+      command: ["sh", "-c", "echo first >>node_modules/inits"]
+  containers:
+    - name: web
+      image: example.invalid/web:VERSION
+      livenessProbe: {exec: {command: ["wget", "-qO-", "http://127.0.0.1:8000/"]}}
+`})
+	toml, _ := os.ReadFile(w.at("clone/crate.toml"))
+	w.put("clone", "crate.toml", string(toml)+"[[apps]]\nname = \"web\"\nfolder = \"web\"\ninputs = [\"src\"]\n"+
+		"command = \"mkdir -p /tmp/www; (cat src/main; echo $GIVEN; wc -l <node_modules/inits) >/tmp/www/index.html; trap 'exit 0' TERM; httpd -f -p 8000 -h /tmp/www & wait\"\n")
+	w.commit("clone", "an app")
+	dir := w.worktree("edit")
+	w.env = []string{"GIVEN=a\"b  c"}
+	w.ok(dir, "up", "-e", "GIVEN")
+	w.env = nil // another shell
+	pod := func() string {
+		_, has := w.only()
+		return strings.Join(slices.DeleteFunc(has, func(s string) bool { return !strings.HasPrefix(s, "pod "+w.name+"-edit-web") }), "")
+	}
+	meets := func(after, want string) {
+		t.Helper()
+		r := w.crate(dir, "run", "wget", "-qO-", "http://web:8000/")
+		if got := strings.Join(strings.Fields(r.out), " "); r.code != 0 || got != want || r.took > 15*time.Second {
+			t.Errorf("after %s, in %v, a run met %q, not %q\n%s", after, r.took, got, want, r.err)
+		}
+	}
+	meets("nothing", `one a"b c 1`)
+	was := pod()
+
+	long := w.command(dir, "run", "sh", "-c", "touch node_modules/in; while [ ! -e node_modules/out ]; do sleep 0.1; done")
+	must(t, long.Start())
+	w.ok(dir, "run", "sh", "-c", "while [ ! -e node_modules/in ]; do sleep 0.1; done")
+	w.put("edit", "src/main", "two\n")
+	meets("an edit beside another run", `two a"b c 2`)
+	must(t, os.WriteFile(w.at("edit/src/secret"), nil, 0))
+	meets("a file that nobody can read", `two a"b c 3`)
+	if r := w.crate(dir, "up"); r.code != 0 || r.took > 15*time.Second {
+		t.Errorf("an up beside a run, in %v\n%s", r.took, r.err)
+	}
+	if now := pod(); now != was {
+		t.Errorf("an edit made the app again: %q, not %q", now, was)
+	}
+	w.ok(dir, "run", "touch", "node_modules/out")
+	must(t, long.Wait())
+
+	w.put("edit", "package-lock.json", "lock-2\n")
+	meets("an edit of the lockfile", `two a"b c 4`)
+	if was = pod(); was == "" {
+		t.Error("no app")
+	}
+	w.in(w.dir, "podman", "secret", "rm", w.name+"-edit.passed")
+	w.put("edit", "package-lock.json", "lock-3\n")
+	w.refused("run crate up with each -e again", dir, "run", "true")
+	if now := pod(); now != was {
+		t.Errorf("a run that cannot make the app again took it away: %q, not %q", now, was)
+	}
+	w.ok(dir, "run", "--no-setup", "true")
+	w.env = []string{"GIVEN=again"}
+	w.ok(dir, "up", "-e", "GIVEN")
+	meets("a new value", `two again 5`)
+	w.ok(dir, "down")
+	if left := w.in(w.dir, "podman", "secret", "ls", "--format", "{{.Name}}"); strings.Contains(left, w.name) {
+		t.Errorf("a down leaves %q", left)
+	}
+}
+
+// A service that has ended is said at once, and holds no command back. One that podman starts again and again may be listed as
+// running at a look, and is then not said.
+func TestAServiceThatEndsIsNotWaitedFor(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []string{"Never", "Always"} {
+		t.Run(policy, func(t *testing.T) {
+			t.Parallel()
+			w := newOne(t, map[string]string{"pod.yaml": strings.NewReplacer("httpd -f", "echo no disk; exit 3; httpd -f", "      env:", "      ports: [{containerPort: 5432}]\n      env:",
+				"  containers:", "  restartPolicy: "+policy+"\n  containers:").Replace(born)})
+			dir := w.worktree("ends")
+			for range 3 {
+				r := w.crate(dir, "run", "true")
+				said := strings.Contains(r.err, "the service postgres has ended") && strings.Contains(r.err, "no disk")
+				if r.code != 0 || r.took > 15*time.Second || !said && policy == "Never" {
+					t.Errorf("a run beside a service that ended: exit %d after %v\n%s", r.code, r.took, r.err)
+				}
+			}
+		})
+	}
+}
+
 // A dev image is of the commit. What is edited of its inputs since is not in it, and crate says so.
 func TestAnEditOfTheDevImagesInputsIsSaid(t *testing.T) {
 	t.Parallel()

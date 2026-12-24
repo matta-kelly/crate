@@ -1,11 +1,14 @@
 package system
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -22,10 +25,11 @@ import (
 //	look     reads what the folder asks for, part by part (plan), and what podman has
 //	refuse   ends it when what podman has is not this folder's to change
 //	clear    takes away what a killed or failed podman left half made, and then it looks again
-//	compare  says whether each part is as the folder asks for (differs)
-//	act      makes, starts or replaces each part that is not, in order, and the apps side by side
+//	compare  says which parts are not as the folder asks for (differs)
+//	act      makes, starts or replaces each of those, in order, and the apps side by side
 //
-// When all is level already, it is look, refuse and compare alone, beside the commands that run in it.
+// It is all done beside the commands that run in the workspace when nothing is to be made or taken away: when all is level,
+// or a pod is only to be started again (compare), as an app is for an edit of its code. Else it is alone in the workspace.
 
 // The notes of a change that say what its up asked for: its kind, when names were last passed (up -e) and which, never a
 // value, and when its services were last asked for again. The last two name the podman secrets and the built images it may
@@ -107,7 +111,10 @@ func (s *System) level(ctx context.Context, now asked) (held *change.Held, err e
 	defer cancel()
 	level, skipped := false, false
 	if !alone {
-		if level, skipped, err = s.isLevel(up, nil); err == nil && !level {
+		if level, skipped, err = s.isLevel(up, nil, nil); err == nil && !level {
+			err = held.Turn(func() (err error) { level, skipped, err = s.isLevel(up, nil, held); return err })
+		}
+		if err == nil && !level {
 			held.Release()
 			held, err = s.lock(ctx, true)
 		}
@@ -138,13 +145,14 @@ func (s *System) Same(ctx context.Context, things []Thing) (same bool, err error
 		return false, err
 	}
 	s.image = image + ":" + hash // as Image puts it on the machine
-	same, _, err = s.isLevel(ctx, things)
+	same, _, err = s.isLevel(ctx, things, nil)
 	return same, err
 }
 
-// isLevel says whether all is as the folder asks for, and changes nothing. It asks podman for what has the name alone, when
-// the caller has no things: nothing else can have the names of its things.
-func (s *System) isLevel(ctx context.Context, things []Thing) (level, skipped bool, err error) {
+// isLevel says whether all is as the folder asks for. It changes nothing, but in the turn of one who holds the name it makes
+// it so when that needs no more than starts. It asks podman for what has the name alone, when the caller has no things:
+// nothing else can have the names of its things.
+func (s *System) isLevel(ctx context.Context, things []Thing, turn *change.Held) (level, skipped bool, err error) {
 	if things == nil {
 		if things, err = inventory(ctx, "--filter", "label="+nameLabel+"="+s.spec.Name); err != nil {
 			return false, false, err
@@ -157,7 +165,12 @@ func (s *System) isLevel(ctx context.Context, things []Thing) (level, skipped bo
 	if err != nil || !v.whole {
 		return false, false, err
 	}
-	if level = s.compare(v); level {
+	level, starts := s.compare(v)
+	if !level && starts && turn != nil {
+		_, err := s.act(ctx, turn, v)
+		return err == nil, v.skipped, err
+	}
+	if level {
 		steps := s.steps()
 		for _, p := range v.parts {
 			steps.at(p, false)
@@ -177,6 +190,9 @@ func (s *System) makeLevel(ctx context.Context, held *change.Held, now asked) (s
 		v, err := s.look(ctx, things, now)
 		if err == nil {
 			err = s.refuse(v)
+		}
+		if err == nil {
+			err = s.keepPassed(ctx, held, v, now)
 		}
 		if err == nil {
 			err = s.begin(held, v)
@@ -253,6 +269,44 @@ func (s *System) begin(held *change.Held, v view) error {
 		held.SetNote(kindNote, s.kind), held.SetNote(imagesNote, images))
 }
 
+// passedSecret is podman's, of the workspace until its down: the values that up -e gave last, by their names. An app that is
+// made again takes them from there.
+func passedSecret(workspace string) string { return workspace + ".passed" }
+
+// keepPassed keeps the values that this up was given, or reads those of an up before it. When it cannot, no app can be made,
+// and it says so while all still runs.
+func (s *System) keepPassed(ctx context.Context, held *change.Held, v view, now asked) error {
+	names := v.asked.names()
+	if s.passed != nil || len(names) == 0 || !slices.ContainsFunc(v.parts, func(p part) bool { return p.app != "" }) {
+		return nil
+	}
+	if now.passed == "" {
+		text, err := lookup(ctx, "secret", "inspect", "--showsecret", "--format", "{{.SecretData}}", passedSecret(s.spec.Name))
+		if err == nil {
+			err = json.Unmarshal([]byte(text), &s.passed)
+		}
+		for _, name := range names {
+			if _, there := s.passed[name]; !there && err == nil {
+				err = errors.New("no " + name + " in " + passedSecret(s.spec.Name))
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("an app is to be made again, and the value that up -e gave of %s is not there, so nothing was changed: run crate up with each -e again (%w)", strings.Join(names, ", "), err)
+		}
+		return nil
+	}
+	s.passed = map[string]string{}
+	for _, name := range names {
+		s.passed[name] = os.Getenv(name)
+	}
+	text, _ := json.Marshal(s.passed)
+	err := held.SetNote(passedNote, v.asked.passed) // so that the down knows of it
+	if err == nil {
+		_, err = s.run(ctx, bytes.NewReader(text), "podman", nil, "secret", "create", "--replace", passedSecret(s.spec.Name), "-")
+	}
+	return err
+}
+
 // clear drops all that runs of a workspace that a killed or failed podman left half made. A check is always cleared, of all
 // but its bases (clearCheck). It says whether it did, and so whether to look again.
 func (s *System) clear(ctx context.Context, held *change.Held, v view) (cleared bool, err error) {
@@ -265,10 +319,19 @@ func (s *System) clear(ctx context.Context, held *change.Held, v view) (cleared 
 	return true, held.While(wholeNote, "whole", func() error { return dropAll(ctx, held, v.things, s.spec.Router, s.out()) })
 }
 
-// compare says whether all is as the folder asks for.
-func (s *System) compare(v view) (level bool) {
-	return len(v.gone) == 0 && change.Note(s.spec.Checkout, secretsNote) == strings.Join(v.secrets, " ") &&
-		!slices.ContainsFunc(v.parts, func(p part) bool { return s.differs(v, p) })
+// compare says whether all is as the folder asks for, and if not, whether it takes no more than to start pods that are there.
+func (s *System) compare(v view) (level, starts bool) {
+	if len(v.gone) > 0 || change.Note(s.spec.Checkout, secretsNote) != strings.Join(v.secrets, " ") {
+		return false, false
+	}
+	level, starts = true, true
+	for _, p := range v.parts {
+		if s.differs(v, p) {
+			t, _ := v.of(p)
+			level, starts = false, starts && (p.waits() || p.kind == podKind && t.Labels[keyLabel] == p.key)
+		}
+	}
+	return level, starts
 }
 
 // differs says whether a part is not there, was made from something else, or does not run. A step is there when its note holds
@@ -280,7 +343,7 @@ func (s *System) differs(v view, p part) bool {
 	}
 	t, there := v.of(p)
 	switch {
-	case !there || t.Labels[keyLabel] != p.key:
+	case !there || t.Labels[keyLabel] != p.key || p.code != change.Note(s.spec.Checkout, codeNote(p)):
 		return true
 	case p.app != "" && p.kind == podKind && s.spec.Command: // an app that stopped by itself holds no command back
 		return !t.Running
@@ -405,7 +468,11 @@ func (s *System) takeStep(ctx context.Context, held *change.Held, p part) error 
 	return err
 }
 
-// makeThing makes a thing, or starts it when it is there as it should be and only does not run. The step that it undoes is to
+// codeNote is the note of the code that an app started with last.
+func codeNote(p part) string { return "code " + p.name }
+
+// makeThing makes a thing, or starts it when it is there as it should be, and only does not run or began with other code. The
+// step that it undoes is to
 // do again.
 func (s *System) makeThing(ctx context.Context, held *change.Held, v view, p part) error {
 	t, there := v.of(p)
@@ -415,10 +482,15 @@ func (s *System) makeThing(ctx context.Context, held *change.Held, v view, p par
 			return err
 		}
 	}
+	if p.code != "" { // as it was read before the start
+		if err := held.SetNote(codeNote(p), p.code); err != nil {
+			return err
+		}
+	}
 	return held.While(wholeNote, "whole", func() error {
 		switch {
 		case same && p.kind == podKind:
-			return s.startPod(ctx, t.Ref)
+			return s.startPod(ctx, t.Ref, p.app != "")
 		case same:
 			_, err := s.call(ctx, "start", t.Ref)
 			return err

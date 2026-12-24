@@ -74,7 +74,8 @@ type System struct {
 	release func()       // lets go of its place on the machine
 	clean   bool         // the check before this one took all it left with it
 
-	budget *process.Budget // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its End
+	passed map[string]string // the values that up -e gave (keepPassed)
+	budget *process.Budget   // the budget of waiting for a busy store of the run that made this system (Image, Up), kept for its End
 
 	mu     sync.Mutex // of masked, as the apps are made side by side
 	masked []func()   // lets go of each Secret held as the run's (secrets.Hold)
