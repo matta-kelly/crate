@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/change"
+	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/router"
 	"github.com/matta-kelly/crate/internal/system"
@@ -46,6 +47,9 @@ func roundVerb(args []string) error {
 	folders, err := changes(things, flags.Arg(0))
 	for _, folder := range folders {
 		err = errors.Join(err, tend(context.Background(), folder, things, now, act && *at == ""))
+	}
+	if flags.Arg(0) == "" {
+		err = errors.Join(err, devimage.Round(context.Background(), now, act && *at == "", os.Stdout))
 	}
 	fmt.Printf("%d changes, and %d things of no folder, which crate never touches\n", len(folders), len(unowned(things)))
 	if !act {

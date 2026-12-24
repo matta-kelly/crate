@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/matta-kelly/crate/internal/devimage"
 	"github.com/matta-kelly/crate/internal/gate"
 	"github.com/matta-kelly/crate/internal/github"
 	"github.com/matta-kelly/crate/internal/machine"
@@ -216,6 +217,10 @@ func applyVerb(args []string) error {
 		} else {
 			fmt.Printf("crate: the machine is well again: its probe passed (it paused on: %s)\n", h.Paused)
 		}
+	}
+	// the account of the queue has no round of its own, and each dev image its checks made
+	if err := devimage.Round(context.Background(), time.Now(), true, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "crate: the old dev images: %v\n", err)
 	}
 	for _, repo := range strings.Fields(values["REPOS"]) {
 		bare := filepath.Join(gitHome, repo+".git")

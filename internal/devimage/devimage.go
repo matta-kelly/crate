@@ -102,9 +102,14 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 	if err != nil {
 		return "", "", err
 	}
-	// the stored, the tag and the clean-up all ask the store: one budget of waiting for a busy store, whatever their number
+	// the stored and the tag both ask the store: one budget of waiting for a busy store, whatever their number
 	p.ctx = process.EnsureBudget(ctx, limit.Busy())
 	tag := p.image + ":" + hash
+	release, err := take(p.ctx, tag, p.stderr) // so that two who need it make it once, and no round removes it now
+	if err != nil {
+		return tag, "", err
+	}
+	defer release()
 	present, err := InStore(p.ctx, tag)
 	if err != nil {
 		return tag, "", err
@@ -125,31 +130,11 @@ func Local(ctx context.Context, o Options, placement machine.Placement) (string,
 	if err = note(tag); err != nil {
 		return tag, "", err
 	}
-	p.dropOlder(hash)
 	return tag, source, nil
 }
 
 // hashTag is the shape of a dev image's tag: its inputs' hash.
 var hashTag = regexp.MustCompile(`^[0-9a-f]{16}$`)
-
-// dropOlder removes from this machine's store the repo's dev images of every other hash, once a new one is here, so
-// the store keeps one per repo. It takes them from the ledger, never from a listing of the store (ledger.go). An image
-// a container still uses, a workspace's made from an older commit, stays: podman refuses to remove it, and that
-// refusal is no error. What the store no longer holds leaves the ledger. It is clean-up, so it asks the store once
-// (process.Once): a store that is busy leaves the image for the next run, and holds nobody.
-func (p *plan) dropOlder(hash string) {
-	once := process.Once(p.ctx)
-	for _, other := range noted(p.image) {
-		if other == hash {
-			continue
-		}
-		ref := p.image + ":" + other
-		_, _ = lookup(once, call{name: "podman image rm", dir: p.root, prog: "podman", args: []string{"image", "rm", ref}}, io.Discard)
-		if held, err := InStore(once, ref); err == nil && !held {
-			_ = forget(ref)
-		}
-	}
-}
 
 // digest is the manifest digest of <image>:<tag>, read with the registry's own login.
 func (p *plan) digest(tag string, deniedIsMissing bool) (digest string, found bool, err error) {

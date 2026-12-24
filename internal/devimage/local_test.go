@@ -5,6 +5,8 @@ package devimage_test
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -172,25 +174,80 @@ func TestAStepPastItsLimitIsStoppedAndNamed(t *testing.T) {
 	}
 }
 
-// Once a new image is here, the repo's older ones go, by the ledger and never from a listing of the store. One that a
-// container uses stays, as do another tag and another repo's image; and when nothing is new, nothing goes.
-func TestLocalDropsTheOlderImagesByTheLedger(t *testing.T) {
+// A new image takes no other with it: another workspace may be about to run in one, of whatever age.
+func TestLocalDropsNoImage(t *testing.T) {
 	root, _ := given(t)
-	older, used := image+":aaaaaaaaaaaaaaaa", image+":bbbbbbbbbbbbbbbb"
-	others := []string{used, image + ":main", "ghcr.io/matta-kelly/basis-dev:cccccccccccccccc"}
+	older := image + ":aaaaaaaaaaaaaaaa"
 	ledger := filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images")
 	must(t, os.MkdirAll(filepath.Dir(ledger), 0o755))
-	must(t, os.WriteFile(ledger, []byte(older+"\n"+used+"\n"), 0o644))
-	holds(t, append(others, older)...)
-	t.Setenv("IN_USE", used)
+	must(t, os.WriteFile(ledger, []byte(older+"\n"), 0o644))
+	holds(t, older)
 	got := local(t, root, "")
-	if want := strings.Join(append(others, got.tag), "\n") + "\n"; got.err != nil || store(t) != want {
-		t.Errorf("expected the store to hold\n%sgot %v\n%s", want, got.err, store(t))
+	if want := older + "\n" + got.tag + "\n"; got.err != nil || store(t) != want || read(t, ledger) != want {
+		t.Errorf("expected the store and the ledger to hold\n%sgot %v\n%s and\n%s", want, got.err, store(t), read(t, ledger))
 	}
-	if want := used + "\n" + got.tag + "\n"; read(t, ledger) != want {
-		t.Errorf("expected the ledger to hold\n%sgot\n%s", want, read(t, ledger))
+}
+
+// Two workspaces of one commit that need its image at once make it once: the one takes what the other made.
+func TestTwoThatNeedOneImageMakeItOnce(t *testing.T) {
+	root, calls := given(t)
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, _, err := devimage.Local(context.Background(), devimage.Options{Root: root, Stderr: io.Discard}, "")
+			errs <- err
+		}()
 	}
-	if again := local(t, root, ""); strings.Contains(again.calls, "image rm") {
-		t.Errorf("nothing new: expected nothing dropped, got\n%s", again.calls)
+	must(t, errors.Join(<-errs, <-errs))
+	if n := strings.Count(read(t, calls), "podman build"); n != 1 {
+		t.Errorf("expected one build, got %d\n%s", n, read(t, calls))
+	}
+}
+
+// An image that nobody used for a week goes, by the ledger and never from a listing of the store: but the one its repo used
+// last, and one that a container uses, and what the store does not answer for is asked again by the next round.
+func TestImagesGoByTheirLastUse(t *testing.T) {
+	root, calls := given(t)
+	mine := local(t, root, "").tag
+	other := "ghcr.io/matta-kelly/basis-dev"
+	old, used, busy, young, last := image+":aaaaaaaaaaaaaaaa", image+":bbbbbbbbbbbbbbbb", image+":eeeeeeeeeeeeeeee", other+":cccccccccccccccc", other+":dddddddddddddddd"
+	ledger := filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images")
+	all := []string{mine, old, used, busy, young, last, image + ":main"}
+	must(t, os.WriteFile(ledger, []byte(strings.Join(all[:6], "\n")+"\n"), 0o644))
+	holds(t, all...)
+	t.Setenv("IN_USE", used)
+	must(t, os.WriteFile(filepath.Join(os.Getenv("T"), "lockrm"), nil, 0o644))
+	t.Setenv("LOCKRM", busy)
+	t.Setenv("CRATE_LIMIT_SCALE", "30")
+	after := func(d time.Duration, act bool) string {
+		t.Helper()
+		var said bytes.Buffer
+		must(t, devimage.Round(context.Background(), time.Now().Add(d), act, &said))
+		return said.String()
+	}
+	// no use of them is known, so their week begins with the first round
+	if said := after(0, true); said != "" || store(t) != strings.Join(all, "\n")+"\n" {
+		t.Errorf("the first round: %s\n%s", said, store(t))
+	}
+	if said := after(6*24*time.Hour, true); said != "" {
+		t.Errorf("after six days: %s", said)
+	}
+	must(t, devimage.Used(mine))
+	must(t, devimage.Used(young))
+	must(t, devimage.Used(last)) // it was used after young
+	const week = 7*24*time.Hour + time.Minute
+	said := after(week, false)
+	if !strings.Contains(said, old+": nobody used it for a week: remove") || strings.Contains(said, mine) || strings.Contains(said, last) || strings.Contains(read(t, calls), "image rm "+old) {
+		t.Errorf("a round that only says, after a week: %s", said)
+	}
+	after(week, true)
+	if want := strings.Join([]string{mine, used, busy, last, image + ":main"}, "\n") + "\n"; store(t) != want {
+		t.Errorf("after a week, expected\n%s got\n%s", want, store(t))
+	}
+	if want := strings.Join([]string{mine, used, busy, last}, "\n") + "\n"; read(t, ledger) != want {
+		t.Errorf("expected the ledger\n%s got\n%s", want, read(t, ledger))
+	}
+	if strings.Contains(read(t, calls), "podman images") {
+		t.Error("it listed the store")
 	}
 }

@@ -130,33 +130,3 @@ func TestTheEndOfTheChecksContextStopsALocalThatWaitsForTheStore(t *testing.T) {
 		t.Errorf("expected the end of the context to stop it within seconds, got %v after %v", err, time.Since(start))
 	}
 }
-
-// The clean-up of the older images asks the store once: a store that is busy for their removal leaves them for the next
-// run, holds the Local no longer than one ask, and the ledger keeps them.
-func TestTheCleanUpOfOlderImagesAsksOnceAndLeavesWhatTheStoreHasNotAnswered(t *testing.T) {
-	root, calls := given(t)
-	o := devimage.Options{Root: root, Stderr: &bytes.Buffer{}}
-	image, _, err := devimage.Of(o)
-	must(t, err)
-	old := image + ":0123456789abcdef"
-	ledger := filepath.Join(os.Getenv("XDG_STATE_HOME"), "crate", "dev-images")
-	must(t, os.MkdirAll(filepath.Dir(ledger), 0o755))
-	must(t, os.WriteFile(ledger, []byte(old+"\n"), 0o644))
-	holds(t, old)
-	must(t, os.WriteFile(filepath.Join(os.Getenv("T"), "lockrm"), nil, 0o644))
-	t.Setenv("LOCKRM", old)             // only the removal of the older image waits for the store
-	t.Setenv("CRATE_LIMIT_SCALE", "30") // an ask is 1 s
-	start := time.Now()
-	if _, _, err := devimage.Local(context.Background(), o, ""); err != nil {
-		t.Fatalf("expected the Local to go on, got %v", err)
-	}
-	if took := time.Since(start); took > 6*time.Second {
-		t.Errorf("expected one ask of the removal, got %v", took)
-	}
-	if n := strings.Count(read(t, calls), "podman image rm "+old+"\n"); n != 1 {
-		t.Errorf("expected the removal asked once, got %d\n%s", n, read(t, calls))
-	}
-	if !strings.Contains(read(t, ledger), old) {
-		t.Errorf("expected the ledger to keep %s, got %q", old, read(t, ledger))
-	}
-}

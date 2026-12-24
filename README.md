@@ -115,7 +115,7 @@ A workspace belongs to its folder's real, absolute path, and each thing it makes
 ### The clean-up
 
 `crate round` is the clean-up. It stops a workspace that nobody used or edited for a day, and its data stays. It removes one
-whose folder is gone for a week, by a look each day. When the folder above it is not there either (a disk that is not
+whose folder is gone for a week, by a look each day, and each [dev image](#the-ledger) that nobody used for a week. When the folder above it is not there either (a disk that is not
 mounted), or cannot be read, it does nothing. `crate round -at <time>` only says what it would do then.
 
 It acts only when the machine file has `[round] act = true`. Without that it says what it would do, and does nothing.
@@ -482,7 +482,10 @@ The ledger is crate's own list of the dev images it made or pulled on a machine.
 - a missing file is an empty ledger. A corrupt one is made again empty, with a `held` error line on the person's
   record. It never needs a fix by hand, and no verdict depends on it: a check looks its image up by name, and pulls or
   builds it by hash
-- the cache pushes what the ledger holds and the store has. A new image removes the repo's other hashes by the ledger
+- the cache pushes what the ledger holds and the store has
+- an image that nobody used for a week goes, by `crate round` and by `crate apply`. The one its repo used last stays, and
+  so does one that a container uses. A new image removes no other: another workspace may be about to run in it
+- two that need one image at once make it once, and the second waits
 - an image of a version before the ledger is not in it. The nightly prune takes it
 
 ### A busy store
