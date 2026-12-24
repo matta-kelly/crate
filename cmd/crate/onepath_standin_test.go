@@ -295,6 +295,45 @@ func TestARemovalLeavesWhatIsAnothersByName(t *testing.T) {
 	}
 }
 
+// podman's DNS server is told when a network's file goes. A podman that was killed can leave it in an outside network that has
+// ended, and with no file left it ends too, so the next podman starts one where the names are asked for.
+func TestARemovalTellsTheDNSServer(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	dir := w.worktree("dns")
+	w.ok(dir, "up")
+	folder := filepath.Join(w.things(), "../run/networks/aardvark-dns")
+	must(t, os.MkdirAll(folder, 0o755))
+	must(t, os.WriteFile(filepath.Join(folder, w.name+"-dns"), nil, 0o644))
+	sleep, _ := exec.LookPath("sleep")
+	w.in(w.dir, "cp", sleep, w.at("aardvark-dns"))
+	var ends []chan error
+	for _, prog := range []string{w.at("aardvark-dns"), sleep} { // the second has taken the number of one that ended
+		server := exec.Command(prog, "20")
+		must(t, server.Start())
+		ended := make(chan error, 1)
+		go func() { ended <- server.Wait() }()
+		defer func() { _ = server.Process.Kill() }()
+		must(t, os.WriteFile(filepath.Join(folder, "aardvark.pid"), []byte(fmt.Sprint(server.Process.Pid)), 0o644))
+		w.ok(dir, "down")
+		ends = append(ends, ended)
+		w.ok(dir, "up")
+	}
+	select {
+	case err := <-ends[0]:
+		if err == nil || err.Error() != "signal: hangup" {
+			t.Errorf("the DNS server ended by %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the DNS server was told nothing")
+	}
+	select {
+	case err := <-ends[1]:
+		t.Errorf("another program was told: %v", err)
+	default:
+	}
+}
+
 // A copy of a folder is a change of its own: it never ends the first, and the first never ends it.
 func TestACopyIsAnotherChange(t *testing.T) {
 	t.Parallel()

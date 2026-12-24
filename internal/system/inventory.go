@@ -11,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/matta-kelly/crate/internal/change"
 	"github.com/matta-kelly/crate/internal/limit"
@@ -228,13 +230,21 @@ func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router,
 		return there // a network that is there keeps its file
 	}
 	root, err := lookup(ctx, "info", "--format", "{{.Store.RunRoot}}")
-	if err == nil {
-		err = os.Remove(filepath.Join(strings.TrimSpace(root), "networks", "aardvark-dns", held.Name))
+	if err != nil {
+		return err
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	dns := filepath.Join(strings.TrimSpace(root), "networks", "aardvark-dns")
+	if err := os.Remove(filepath.Join(dns, held.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	return err
+	// podman's DNS server reads its files again when told, and ends when there are none. A podman that was killed can leave
+	// it in an outside network that has ended, where nobody asks it: untold, it would be the server of each network from then on
+	text, _ := os.ReadFile(filepath.Join(dns, "aardvark.pid"))
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+	if name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); pid > 0 && string(name) == "aardvark-dns\n" {
+		_ = syscall.Kill(pid, syscall.SIGHUP) // one that ended by itself since needs no word
+	}
+	return nil
 }
 
 // dropSecrets removes the podman secrets that the change's plays made, by its note, but those in keep. They have no label.
