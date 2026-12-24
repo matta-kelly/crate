@@ -1136,8 +1136,11 @@ to GitHub's `main` once `just check` passes.
 How the tests behave:
 
 - each package and each shell suite that needs podman has an engine of its own for the run (`internal/enginetest`,
-  `test/lib.sh`, `test/engine.sh`): a store, networks and locks in one folder of `/tmp`, which reads this machine's images and holds nothing else of it. So
-  a run meets no workspace and no other run, and removes only what is its own
+  `test/lib.sh`, `test/engine.sh`): a store, networks and locks in one folder of `/tmp`. So a run meets no workspace and no
+  other run, and removes only what is its own
+- the images they start from are those that `test/images` names by digest, in a store that only tests read
+  (`~/.cache/crate/test-images/<hash of the list>`). The first engine that misses one pulls it. An engine can pull no
+  other, and reads nothing of this machine's own images: a test that needs one more fails with its name
 - the engine ends with the run, however that ends: a process of its own waits for the run's end of a pipe to close, so a
   KILL and the go test timeout are cleaned up after too. A shell suite that gets a KILL leaves its engine
 - each test world has a dev image of its own (`localhost/crate-test/<world>`)

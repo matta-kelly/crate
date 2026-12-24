@@ -1,13 +1,27 @@
 #!/usr/bin/env bash
-# A podman engine of a test run's own: a store, networks and locks in one folder, with this machine's images to read. So
-# a run meets no workspace of this machine and no other run, waits for neither, and what it leaves goes with the folder.
+# A podman engine of a test run's own: a store, networks and locks in one folder. So a run meets no workspace of this machine
+# and no other run, waits for neither, and what it leaves goes with the folder. The images it starts from are those that
+# test/images names, by their digests, in a store that only tests read; it can pull no other, so what a test says depends on
+# the commit alone, and not on what this machine holds.
 #   engine.sh new           makes one and prints its folder, whose bin/ goes first on PATH
 #   engine.sh end <folder> [slice]  waits for the end of its input, then ends that engine and that slice, and no other. A
 #                           run that holds the other end of a pipe is so cleaned up after however it ends, a KILL among them
 set -eu
 case ${1:-} in
 new)
-  images=$(podman info --format '{{.Store.GraphRoot}}')
+  # one store for each list, so a commit with another list has another. No engine writes it, and no prune of the user's
+  # images knows it
+  list=$(dirname "$(readlink -f "$0")")/images
+  images=${XDG_CACHE_HOME:-$HOME/.cache}/crate/test-images/$(sha256sum <"$list" | cut -c1-16)
+  mkdir -p "$images"
+  (
+    flock 9
+    store=(env CONTAINERS_CONF=/dev/null podman --root "$images/store" --runroot "$images/run" --tmpdir "$images/tmp" --storage-driver overlay)
+    mapfile -t names < <(sed '/^#/d; s/ /\n/' "$list")
+    "${store[@]}" image inspect "${names[@]}" >/dev/null 2>&1 || while read -r name digest; do
+      "${store[@]}" pull -q "$digest" && "${store[@]}" tag "$digest" "$name" || exit 1
+    done < <(sed '/^#/d' "$list")
+  ) 9>"$images/lock" >/dev/null
   dir=$(mktemp -d "${TMPDIR:-/tmp}/crate-engine-XXXXXX")
   trap '[ $? = 0 ] || "$0" end "$dir" </dev/null' EXIT
   mkdir "$dir/bin"
@@ -22,6 +36,9 @@ new)
   # podman names its locks in memory by the user, so an engine beside the user's own keeps them in files
   # a container has no keyring of its own here: the kernel lets a user have 200 of them, for the real workspaces too
   printf '[engine]\nlock_type = "file"\n[containers]\nkeyring = false\n' >"$dir/containers.conf"
+  for host in docker.io ghcr.io quay.io; do
+    printf '[[registry]]\nprefix = "%s"\nlocation = "%s"\nblocked = true\n' "$host" "$host"
+  done >"$dir/registries.conf"
   for tool in podman buildah; do
     real=$(command -v "$tool") || continue
     tmpdir="--tmpdir $dir/tmp"
@@ -29,8 +46,8 @@ new)
     cat >"$dir/bin/$tool" <<SH
 #!/bin/sh
 [ -z "\${CONTAINER_HOST:-}" ] || exec $real "\$@" # a remote engine is not this one
-XDG_RUNTIME_DIR=$own CONTAINERS_CONF=$dir/containers.conf exec $real --root $dir/store --runroot $dir/run $tmpdir \
---storage-driver overlay --storage-opt additionalimagestore=$images "\$@"
+XDG_RUNTIME_DIR=$own CONTAINERS_CONF=$dir/containers.conf CONTAINERS_REGISTRIES_CONF=$dir/registries.conf exec $real --root $dir/store --runroot $dir/run $tmpdir \
+--storage-driver overlay --storage-opt additionalimagestore=$images/store "\$@"
 SH
     chmod +x "$dir/bin/$tool"
   done

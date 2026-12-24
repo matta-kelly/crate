@@ -16,7 +16,7 @@ build:
 # go vet and go test, shellcheck, then the gate's tests, side by side, on real git and podman, against the built install
 check: build
     go vet ./...
-    go test ./...
+    go test -count=1 ./... # they ask a real podman, which go's cache knows nothing of
     podman run --rm -v "$PWD:/src:ro" -w /src {{shellcheck}} hooks/pre-receive hooks/post-receive test/*.sh
     printf '%s\n' test/*.test.sh | CRATE_ROOT="$PWD/dist/crate" xargs -P 6 -I{} sh -c '{} >dist/$(basename {}).out 2>&1; code=$?; echo "== {}: exit $code"; cat dist/$(basename {}).out; exit $code'
 

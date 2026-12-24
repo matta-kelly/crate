@@ -622,7 +622,7 @@ func TestTheCheckRunsGoVetAndGoTestAndEachShellSuite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("just --dry-run check: %v\n%s", err, out)
 	}
-	for _, want := range []string{"go vet", "go test ./...", "test/*.test.sh"} {
+	for _, want := range []string{"go vet", "go test -count=1 ./...", "test/*.test.sh"} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("the check recipe: expected %q, got\n%s", want, out)
 		}
