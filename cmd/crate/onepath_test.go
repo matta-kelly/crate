@@ -253,7 +253,7 @@ func (w *one) refused(why, dir string, args ...string) {
 	}
 }
 
-// ask waits a few seconds, as up does not wait for a service to listen, and says what it answers.
+// ask waits a few seconds, as up does not wait for a service that has no port to name, and says what it answers.
 const ask = "for i in $(seq 50); do wget -T 2 -qO- http://postgres:5432/born && exit; sleep 0.1; done; exit 1"
 
 // word is what the workspace's service answers, by its name: the same word for as long as its data is the same.

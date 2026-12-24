@@ -170,13 +170,15 @@ func (s *System) createPart(kind, name, undoes string, args ...string) part {
 	}}
 }
 
-// serviceParts are a service's volumes and its Pod, which is made again when the services are asked for again.
+// serviceParts are a service's volumes, its Pod, which is made again when the services are asked for again, and the wait until
+// it listens (listen.go).
 func (s *System) serviceParts(service Service, undoes, again string) (parts []part) {
 	for _, v := range emptyDirs(service.Document) {
 		parts = append(parts, s.createPart(volumeKind, v, undoes))
 	}
-	return append(parts, s.podPart(pod{name: service.Name, keyed: service.Document, aliases: service.Alias, also: again,
-		document: func() (string, error) { return service.Document, nil }}))
+	runs := s.podPart(pod{name: service.Name, keyed: service.Document, aliases: service.Alias, also: again,
+		document: func() (string, error) { return service.Document, nil }})
+	return append(parts, runs, part{kind: stepKind, name: "ready " + service.Name, key: runs.key, make: func(ctx context.Context) error { return s.listens(ctx, service) }})
 }
 
 // volumeParts are the tools volumes.

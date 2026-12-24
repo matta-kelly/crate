@@ -35,6 +35,7 @@ func all() []struct {
 		{"Grace", limit.Grace, 10 * time.Second},
 		{"Hold", limit.Hold, time.Hour},
 		{"Up", limit.Up, 15 * time.Minute},
+		{"Listen", limit.Listen, time.Minute},
 		{"Image", limit.Image, 55 * time.Minute},
 	}
 }

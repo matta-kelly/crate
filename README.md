@@ -298,6 +298,10 @@ app's `env`, `health`, `ports`, `needs`, `quadlets` or `deploy`. `ship` names on
 - `WORKSPACE` becomes the workspace's name, and each pod joins the network as `<service>`
 - no `resources` limits
 - a volume is `<name>-<key>`
+- setup, the apps and the command come once each service listens on its ports, so none of them has to ask twice
+  - they are the `containerPort`s of a container, or, when it names none, what its image exposes (postgres: 5432)
+  - crate waits a minute at most. Then it says which port nothing listens on, once, and goes on
+  - it does not wait for a service with neither, and says so
 
 ### fetch
 
