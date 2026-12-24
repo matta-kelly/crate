@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/state"
 )
@@ -24,7 +23,10 @@ import (
 // else locked while it asks, and a lookup that passes its time is not an error: it is "not known yet"
 // (process.ErrNotKnown), and its caller asks again (process.Await) or leaves the work for its next start (process.Once).
 
-func ledgerPath() string { return filepath.Join(machine.StateHome(), "crate", "dev-images") }
+func ledgerPath() string {
+	home, _ := state.Home()
+	return filepath.Join(home, "crate", "dev-images")
+}
 
 // changeLedger changes the ledger's lines under its lock and writes them whole, by a rename. It writes nothing when
 // change gives the lines it was given.

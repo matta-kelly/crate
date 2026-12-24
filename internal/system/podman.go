@@ -132,34 +132,6 @@ func lookup(ctx context.Context, args ...string) (string, error) {
 		Limit: limit.Podman()})
 }
 
-// exists is a podman lookup that exits 1 for no, and any other failure is an error.
-func (s *System) exists(ctx context.Context, args ...string) (bool, error) {
-	_, err := lookup(ctx, args...)
-	if err == nil {
-		return true, nil
-	}
-	if process.ExitCode(err) == 1 {
-		return false, nil
-	}
-	return false, err
-}
-
-func (s *System) networkExists(ctx context.Context) (bool, error) {
-	return s.exists(ctx, "network", "exists", s.spec.Name)
-}
-
-func (s *System) containerExists(ctx context.Context, name string) (bool, error) {
-	return s.exists(ctx, "container", "exists", name)
-}
-
-func (s *System) podExists(ctx context.Context, name string) (bool, error) {
-	return s.exists(ctx, "pod", "exists", name)
-}
-
-func (s *System) volumeExists(ctx context.Context, name string) (bool, error) {
-	return s.exists(ctx, "volume", "exists", name)
-}
-
 func (s *System) running(ctx context.Context, name string) (bool, error) {
 	out, err := lookup(ctx, "inspect", name, "--format", "{{.State.Running}}")
 	if err != nil {
@@ -225,11 +197,6 @@ func (s *System) runArgs(spec member.Spec) []string {
 	}
 	args = append(args, spec.Image)
 	return append(args, spec.Command...)
-}
-
-// playOne writes one service's document and plays it alone on the system's network.
-func (s *System) playOne(ctx context.Context, service Service, placement machine.Placement) error {
-	return s.playDocument(ctx, service.Document, []string{"--network", s.spec.Name + ":alias=" + service.Alias}, placement)
 }
 
 // playDocument plays a document with args, in placement. podman reads it from its stdin: it may hold a secret, and a file

@@ -12,16 +12,15 @@ import (
 func TestARecorderGivesItsSliceAndListsTheCallsInOrder(t *testing.T) {
 	r := &machinetest.Recorder{Slice: "crate-attempt-1.slice"}
 	var m machine.Machine = r
-	slot, err := m.Hold("attempt", "que-pasa-main")
-	if err != nil || slot == nil {
-		t.Fatalf("Hold: expected a slot, got %v, %v", slot, err)
+	release, _, err := m.Hold(t.Context(), "attempt", "que-pasa-main", "/w", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 	placement, err := m.Place("attempt", "que-pasa-main")
 	if err != nil || placement != "crate-attempt-1.slice" {
 		t.Errorf("Place: expected the slice a test names, got %q, %v", placement, err)
 	}
-	slot.Bind()
-	slot.Release()
+	release()
 	if _, err := m.Place("work", "build"); err != nil {
 		t.Fatalf("Place work: %v", err)
 	}
@@ -32,7 +31,6 @@ func TestARecorderGivesItsSliceAndListsTheCallsInOrder(t *testing.T) {
 	want := []machinetest.Call{
 		{Op: "Hold", Kind: "attempt", System: "que-pasa-main"},
 		{Op: "Place", Kind: "attempt", System: "que-pasa-main"},
-		{Op: "Bind", Kind: "attempt", System: "que-pasa-main"},
 		{Op: "Release", Kind: "attempt", System: "que-pasa-main"},
 		{Op: "Place", Kind: "work", System: "build"},
 	}
@@ -43,9 +41,6 @@ func TestARecorderGivesItsSliceAndListsTheCallsInOrder(t *testing.T) {
 
 func TestARecorderRefusesAKindOutsideTheFour(t *testing.T) {
 	r := &machinetest.Recorder{Slice: "x.slice"}
-	if _, err := r.Hold("bogus", "s"); err == nil {
-		t.Error("Hold: expected an error for a kind outside the four, got none")
-	}
 	if _, err := r.Place("bogus", "s"); err == nil {
 		t.Error("Place: expected an error for a kind outside the four, got none")
 	}

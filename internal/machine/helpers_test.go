@@ -6,6 +6,7 @@ package machine_test
 // and networks.
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/machine"
 )
 
@@ -226,38 +228,6 @@ func (f *fixture) show(unit string, props ...string) map[string]string {
 	return got
 }
 
-// slotDir is where the machine keeps the slots of a kind.
-func (f *fixture) slotDir(kind string) string {
-	return filepath.Join(f.state, "crate", "slots", kind)
-}
-
-func (f *fixture) slotFiles(kind string) []string {
-	f.t.Helper()
-	entries, err := os.ReadDir(f.slotDir(kind))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		f.t.Fatalf("reading %s: %v", f.slotDir(kind), err)
-	}
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
-			files = append(files, filepath.Join(f.slotDir(kind), e.Name()))
-		}
-	}
-	return files
-}
-
-func (f *fixture) oneSlot(kind string) string {
-	f.t.Helper()
-	files := f.slotFiles(kind)
-	if len(files) != 1 {
-		f.t.Fatalf("the %s slots: expected one file, got %v", kind, files)
-	}
-	return files[0]
-}
-
 // pathWith puts stand-in programs first on PATH for a helper process.
 func (f *fixture) pathWith(scripts map[string]string) []string {
 	f.t.Helper()
@@ -377,200 +347,38 @@ func (h *helperProc) waitExit(t *testing.T, timeout time.Duration) {
 	}
 }
 
-// outTime is the moment a holder wrote its answer: `ok <nanos>`.
-func outTime(t *testing.T, out string) time.Time {
+func writeText(t *testing.T, path, text string) {
 	t.Helper()
-	field, ok := strings.CutPrefix(out, "ok ")
-	if !ok {
-		t.Fatalf("the holder's answer: expected `ok <nanos>`, got %q", out)
-	}
-	n, err := strconv.ParseInt(field, 10, 64)
-	if err != nil {
-		t.Fatalf("the holder's answer %q: %v", out, err)
-	}
-	return time.Unix(0, n)
-}
-
-// outMillis is how long a holder took at its own work: `ok <millis>`.
-func outMillis(t *testing.T, out string) int64 {
-	t.Helper()
-	field, ok := strings.CutPrefix(out, "ok ")
-	if !ok {
-		t.Fatalf("the holder's answer: expected `ok <millis>`, got %q", out)
-	}
-	n, err := strconv.ParseInt(field, 10, 64)
-	if err != nil {
-		t.Fatalf("the holder's answer %q: %v", out, err)
-	}
-	return n
-}
-
-// noneOut is a holder that placed once and held three times: `ok <millis> place="<placement>"`.
-func noneOut(t *testing.T, out string) (int64, machine.Placement) {
-	t.Helper()
-	fields := strings.Fields(out)
-	if len(fields) != 3 || fields[0] != "ok" {
-		t.Fatalf("the holder's answer: expected `ok <millis> place=<placement>`, got %q", out)
-	}
-	n, err := strconv.ParseInt(fields[1], 10, 64)
-	if err != nil {
-		t.Fatalf("the holder's answer %q: %v", out, err)
-	}
-	placement, ok := strings.CutPrefix(fields[2], `place="`)
-	if !ok || !strings.HasSuffix(placement, `"`) {
-		t.Fatalf("the holder's answer %q: expected a place=<placement>", out)
-	}
-	return n, machine.Placement(strings.TrimSuffix(placement, `"`))
-}
-
-// requireHeld says a holder's answer is a hold, and fails the test when it is an error.
-func requireHeld(t *testing.T, out, what string) {
-	t.Helper()
-	if !strings.HasPrefix(out, "ok ") {
-		t.Fatalf("%s: expected it to hold, got %q", what, out)
-	}
-}
-
-func writeFile(t *testing.T, path string) {
-	t.Helper()
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// TestHelperProcess is the body of a holder the tests start. It does nothing when the test runner calls it.
+// TestHelperProcess is the body of a process the tests start. It does nothing when the test runner calls it.
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv(helperMarker) == "" {
 		return
 	}
-	mode := os.Getenv("HELPER_MODE")
-	kind := os.Getenv("HELPER_KIND")
-	system := os.Getenv("HELPER_SYSTEM")
-	out := os.Getenv("HELPER_OUT")
-	write := func(text string) { _ = os.WriteFile(out, []byte(text), 0o644) }
-	wait := func(path string) {
-		timeout := 60 * time.Second
-		if v := os.Getenv("HELPER_TIMEOUT"); v != "" {
-			if d, err := time.ParseDuration(v); err == nil {
-				timeout = d
-			}
-		}
-		deadline := time.Now().Add(timeout)
-		for time.Now().Before(deadline) {
-			if path == "" {
-				time.Sleep(timeout)
-				return
-			}
-			if _, err := os.Stat(path); err == nil {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	fail := func(err error) { write("err " + err.Error()); os.Exit(0) }
-	network := os.Getenv("HELPER_NETWORK")
-	m := machine.Default()
+	mode, kind, system := os.Getenv("HELPER_MODE"), os.Getenv("HELPER_KIND"), os.Getenv("HELPER_SYSTEM")
+	m, answer, err := machine.Default(), "", error(nil)
 	switch mode {
 	case "place":
-		p, err := m.Place(kind, system)
-		if err != nil {
-			fail(err)
-		} else {
-			write("ok " + string(p))
-		}
+		var p machine.Placement
+		p, err = m.Place(kind, system)
+		answer = string(p)
 	case "unplace":
-		if err := m.Unplace(kind, system); err != nil {
-			fail(err)
-		} else {
-			write("ok ")
-		}
+		err = m.Unplace(kind, system)
 	case "hold":
-		s, err := m.Hold(kind, system)
-		if err != nil {
-			fail(err)
-			break
-		}
-		write(fmt.Sprintf("ok %d", time.Now().UnixNano()))
-		wait(os.Getenv("HELPER_RELEASE"))
-		s.Release()
-	case "hold-bind":
-		s, err := m.Hold(kind, system)
-		if err != nil {
-			fail(err)
-			break
-		}
-		if out, err := exec.Command("podman", "network", "create", network).CombinedOutput(); err != nil {
-			fail(fmt.Errorf("network create: %v\n%s", err, out))
-			break
-		}
-		s.Bind()
-		write(fmt.Sprintf("ok %d", time.Now().UnixNano()))
-		wait(os.Getenv("HELPER_RELEASE"))
-		s.Release()
-	case "hold-bind-exit":
-		s, err := m.Hold(kind, system)
-		if err != nil {
-			fail(err)
-			break
-		}
-		if out, err := exec.Command("podman", "network", "create", network).CombinedOutput(); err != nil {
-			fail(fmt.Errorf("network create: %v\n%s", err, out))
-			break
-		}
-		s.Bind()
-		write(fmt.Sprintf("ok %d", time.Now().UnixNano()))
-	case "one":
-		started := time.Now()
-		first, err := m.Hold(kind, system)
-		if err != nil {
-			fail(err)
-			break
-		}
-		for _, k := range []string{machine.Work, machine.Check, machine.Work} {
-			if _, err := m.Place(k, system); err != nil {
-				fail(err)
-				break
-			}
-		}
-		second, err := m.Hold(kind, system)
-		if err != nil {
-			fail(err)
-			break
-		}
-		write(fmt.Sprintf("ok %d", time.Since(started).Milliseconds()))
-		wait(os.Getenv("HELPER_RELEASE"))
-		first.Release()
-		second.Release()
-	case "work-holds":
-		started := time.Now()
-		var slots []machine.Slot
-		for _, sys := range strings.Split(os.Getenv("HELPER_SYSTEMS"), ",") {
-			s, err := m.Hold(machine.Work, sys)
-			if err != nil {
-				fail(err)
-				break
-			}
-			slots = append(slots, s)
-		}
-		write(fmt.Sprintf("ok %d", time.Since(started).Milliseconds()))
-		wait(os.Getenv("HELPER_RELEASE"))
-		for _, s := range slots {
-			s.Release()
-		}
-	case "none":
-		started := time.Now()
-		p, err := m.Place(kind, system)
-		if err != nil {
-			fail(err)
-			break
-		}
-		for _, sys := range strings.Split(os.Getenv("HELPER_SYSTEMS"), ",") {
-			if _, err := m.Hold(machine.Check, sys); err != nil {
-				fail(err)
-				break
-			}
-		}
-		write(fmt.Sprintf("ok %d place=%q", time.Since(started).Milliseconds(), string(p)))
+		ctx, cancel := context.WithTimeout(context.Background(), limit.Hold())
+		defer cancel()
+		_, _, err = m.Hold(ctx, kind, system, "/w/"+system, func(string) bool { return false })
+	}
+	if answer = "ok " + answer; err != nil {
+		answer = "err " + err.Error()
+	}
+	_ = os.WriteFile(os.Getenv("HELPER_OUT"), []byte(answer), 0o644)
+	if mode == "hold" && err == nil {
+		time.Sleep(time.Minute)
 	}
 	os.Exit(0)
 }

@@ -119,10 +119,7 @@ func TestACheckRunsTheDefinitionWithTheBuiltImage(t *testing.T) {
 		t.Errorf("the play's secret: expected it named for the system and the app, %s.hello.hello, got %q", w.name, got)
 	}
 
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	w.mustLeaveNothing()
+	w.over()
 }
 
 func TestAWorkspaceRunsTheDefinitionWithItsDevServerBehindTheRouter(t *testing.T) {
@@ -159,7 +156,7 @@ func TestADeployThatLacksAKeyTheDefinitionNamesFailsUpAndNamesIt(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: hello(""), Built: []string{"hello"},
 		AppFiles: definedFiles(strings.Replace(devValues, "WORD: secret-word", "OTHER: x", 1))})
-	if err := w.sys.Hold(); err != nil {
+	if err := w.sys.Hold(context.Background()); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
 	if err := w.sys.Image(context.Background()); err != nil {
@@ -171,7 +168,7 @@ func TestADeployThatLacksAKeyTheDefinitionNamesFailsUpAndNamesIt(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "WORD") {
 		t.Fatalf("Up with a Secret that lacks WORD: expected an error that names WORD, got %v", err)
 	}
-	w.mustLeaveNothing()
+	w.over()
 }
 
 // A check that prints a Secret crate mounted into an app (here the app serves it, and the check asks the app) leaves it
@@ -207,7 +204,7 @@ func TestACheckThatPrintsAMountedSecretIsMaskedInTheRunsOutputAndItsReason(t *te
 	if data, _ := os.ReadFile(files[0]); !strings.Contains(string(data), "hello ***") {
 		t.Errorf("expected the greeting kept and the Secret masked (hello *** ***), got %q", data)
 	}
-	if err := w.sys.Remove(nil); err != nil {
+	if err := w.sys.Remove(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 }

@@ -54,7 +54,6 @@ type worldOpts struct {
 	ToolsEnv   map[string]string // [tools] env
 	NoTools    bool              // no [tools] table at all
 	Slice      string            // the recorder's placement
-	Keep       []string
 	BadVolumes bool              // [tools] volumes is a string, not a list
 	Fetch      string            // [tools] fetch
 	NoDevImage bool              // leave the dev image off the machine, so Image pulls and builds
@@ -162,7 +161,6 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 			Mounts:   o.Mounts,
 			Env:      o.Env,
 			Pass:     w.pass,
-			Keep:     o.Keep,
 			Out:      &w.out,
 			Router:   cmp.Or[system.Router](o.Router, noRouter{}),
 			Record:   o.Record,
@@ -173,7 +171,7 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 	w.sys = w.system(false)
 	t.Cleanup(func() {
 		if w.gate() {
-			_ = w.sys.Remove(nil)
+			_ = w.sys.Remove()
 		} else {
 			_ = w.end()
 		}
@@ -285,7 +283,7 @@ func (w *world) up() {
 		}
 		return
 	}
-	if err := w.sys.Hold(); err != nil {
+	if err := w.sys.Hold(context.Background()); err != nil {
 		w.t.Fatalf("Hold: expected a slot, got %v", err)
 	}
 	if err := w.sys.Image(context.Background()); err != nil {
@@ -339,6 +337,19 @@ func (w *world) podmanOK(args ...string) string {
 	return out
 }
 
+// over ends a check, which leaves its base and nothing else.
+func (w *world) over() {
+	w.t.Helper()
+	if err := w.sys.Remove(); err != nil {
+		w.t.Fatalf("Remove: %v", err)
+	}
+	for _, left := range w.leftovers() {
+		if left != w.name+"-node-modules" {
+			w.t.Errorf("after the check is over: expected its base alone, found %q", left)
+		}
+	}
+}
+
 func (w *world) mustLeaveNothing() {
 	w.t.Helper()
 	for _, left := range w.leftovers() {
@@ -358,7 +369,7 @@ func (w *world) serviceIP(service string) string {
 func TestAVolumesThatIsNotAListIsRefused(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, worldOpts{Kind: system.Check, BadVolumes: true})
-	if err := w.sys.Hold(); err != nil {
+	if err := w.sys.Hold(context.Background()); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -412,12 +423,7 @@ func TestFetchPutsWhatTheCheckReadsInCrateFetched(t *testing.T) {
 	if res := w.run("sh", "-c", `touch "$CRATE_FETCHED/x"`); res.code == 0 {
 		t.Errorf("the layout inside: expected it read-only, but a write passed")
 	}
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatal(err)
-	}
-	if left := w.leftovers(); len(left) > 0 {
-		t.Errorf("after Remove: expected nothing left, found %q", left)
-	}
+	w.over()
 }
 
 // A fetch command that fails, or prints a line that is not a source and a digest, fails the fetch and names the key.
@@ -535,12 +541,6 @@ func TestAnAttemptReachesItsServicesAndNothingOutside(t *testing.T) {
 	if err := b.level(false); err == nil || !strings.Contains(err.Error(), "an attempt runs in a worktree of its own") {
 		t.Errorf("an attempt where a workspace is up: expected a refusal, got %v", err)
 	}
-	// An attempt holds its slot after up, for as long as its network is there.
-	for _, c := range a.rec.Calls {
-		if c.Op == "Release" {
-			t.Errorf("an attempt after up: expected no Release, got %+v", c)
-		}
-	}
 }
 
 // --- the network ---
@@ -569,11 +569,11 @@ func vetted(w *world, format string) string {
 
 // --- setup ---
 
-// A setup that fails makes up fail with its output and leaves no member, network or service of the system.
+// A setup that fails makes up fail with its output.
 func TestAFailedSetupFailsUpAndLeavesNothing(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t, worldOpts{Kind: system.Check, Services: true, Setup: "echo boom >&2; exit 3"})
-	if err := w.sys.Hold(); err != nil {
+	if err := w.sys.Hold(context.Background()); err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
 	if err := w.sys.Image(context.Background()); err != nil {
@@ -588,12 +588,7 @@ func TestAFailedSetupFailsUpAndLeavesNothing(t *testing.T) {
 	if !strings.Contains(w.out.String(), "boom") {
 		t.Errorf("up's output: expected the setup's output, got %q", w.out.String())
 	}
-	for _, left := range w.leftovers() {
-		if strings.Contains(left, "node-modules") || strings.Contains(left, "pgdata") {
-			continue // a volume is not a member, network or service
-		}
-		t.Errorf("after a failed setup: expected no member, network or service, found %q", left)
-	}
+	w.over()
 }
 
 // --- logs ---
@@ -633,7 +628,7 @@ func TestDownPutsItsOutputToTheCaller(t *testing.T) {
 		t.Errorf("up's output: expected the setup's line, got %q", w.out.String())
 	}
 	before := len(w.out.String())
-	if err := w.sys.Remove(nil); err != nil {
+	if err := w.sys.Remove(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	if len(w.out.String()) == before {

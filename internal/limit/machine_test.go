@@ -1,6 +1,6 @@
 package limit_test
 
-// The limits of the machine's own: the short lock of a kind's folder and each systemd call.
+// The limits of the machine's own: each systemd call.
 
 import (
 	"testing"
@@ -16,7 +16,6 @@ func TestTheMachineLimitsHaveTheirValues(t *testing.T) {
 		get  func() time.Duration
 		want time.Duration
 	}{
-		{"SlotLock", limit.SlotLock, 10 * time.Second},
 		{"Systemd", limit.Systemd, 30 * time.Second},
 	}
 	for _, row := range rows {
@@ -32,7 +31,6 @@ func TestTheScaleDividesTheMachineLimitsToNoLessThanOneSecond(t *testing.T) {
 		get  func() time.Duration
 		want time.Duration
 	}{
-		{"SlotLock", limit.SlotLock, 10 * time.Second},
 		{"Systemd", limit.Systemd, 30 * time.Second},
 	}
 	for _, scale := range []struct {

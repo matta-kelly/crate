@@ -2,12 +2,13 @@
 package machinetest
 
 import (
+	"context"
 	"sync"
 
 	"github.com/matta-kelly/crate/internal/machine"
 )
 
-// Call is one call on a Recorder: Op is Hold, Bind, Release, Place or Unplace.
+// Call is one call on a Recorder: Op is Hold, Release, Place or Unplace.
 type Call struct {
 	Op     string
 	Kind   string
@@ -17,6 +18,7 @@ type Call struct {
 // Recorder is a Machine that records each call in order and places in Slice ("" for none).
 type Recorder struct {
 	Slice string
+	Left  string // the folder that Hold says was in the place before
 	Calls []Call
 
 	mu sync.Mutex
@@ -30,12 +32,9 @@ func (r *Recorder) record(op, kind, system string) {
 	r.Calls = append(r.Calls, Call{Op: op, Kind: kind, System: system})
 }
 
-func (r *Recorder) Hold(kind, system string) (machine.Slot, error) {
-	if err := machine.CheckKind(kind); err != nil {
-		return nil, err
-	}
+func (r *Recorder) Hold(_ context.Context, kind, system, _ string, _ func(string) bool) (func(), string, error) {
 	r.record("Hold", kind, system)
-	return &slot{r: r, kind: kind, system: system}, nil
+	return func() { r.record("Release", kind, system) }, r.Left, nil
 }
 
 func (r *Recorder) Place(kind, system string) (machine.Placement, error) {
@@ -53,11 +52,3 @@ func (r *Recorder) Unplace(kind, system string) error {
 	r.record("Unplace", kind, system)
 	return nil
 }
-
-type slot struct {
-	r            *Recorder
-	kind, system string
-}
-
-func (s *slot) Bind()    { s.r.record("Bind", s.kind, s.system) }
-func (s *slot) Release() { s.r.record("Release", s.kind, s.system) }

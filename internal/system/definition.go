@@ -1,7 +1,6 @@
 package system
 
 import (
-	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -478,41 +477,6 @@ func ensureSeq(n *yaml.Node, key string) *yaml.Node {
 	v := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
 	setField(n, key, v)
 	return v
-}
-
-// removeDefined removes an app's Pod, the secrets its play made and their volumes, if they are there.
-func (s *System) removeDefined(ctx context.Context, pod string, secrets []string) error {
-	made, err := s.podExists(ctx, pod)
-	if err != nil {
-		return err
-	}
-	if made {
-		if _, err := s.call(ctx, "pod", "rm", "-f", "-t", "0", pod); err != nil {
-			return fmt.Errorf("app: the pod %s is still there: %w", pod, err)
-		}
-	}
-	for _, secret := range secrets {
-		// a volume of the Secret's keys as files: podman makes it as a named volume of the Secret's name
-		vol, err := s.exists(ctx, "volume", "exists", secret)
-		if err != nil {
-			return err
-		}
-		if vol {
-			if _, err := s.call(ctx, "volume", "rm", "-f", secret); err != nil {
-				return fmt.Errorf("app: the volume of the secret %s is still there: %w", secret, err)
-			}
-		}
-		made, err := s.exists(ctx, "secret", "exists", secret)
-		if err != nil {
-			return err
-		}
-		if made {
-			if _, err := s.call(ctx, "secret", "rm", secret); err != nil {
-				return fmt.Errorf("app: the secret %s is still there: %w", secret, err)
-			}
-		}
-	}
-	return nil
 }
 
 // secretValues are the values of a Secret document: each of stringData as it is, and each of data as it is and

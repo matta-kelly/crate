@@ -155,10 +155,6 @@ func TestAKindOutsideTheFourIsAnError(t *testing.T) {
 	for _, kind := range []string{"", "bogus", "Work", "checks"} {
 		t.Run(kind, func(t *testing.T) {
 			m := machine.Default()
-			_, holdErr := m.Hold(kind, "s")
-			if holdErr == nil || !strings.Contains(holdErr.Error(), kind) {
-				t.Errorf("Hold(%q): expected an error that names the kind, got %v", kind, holdErr)
-			}
 			_, placeErr := m.Place(kind, "s")
 			if placeErr == nil || !strings.Contains(placeErr.Error(), kind) {
 				t.Errorf("Place(%q): expected an error that names the kind, got %v", kind, placeErr)

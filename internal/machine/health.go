@@ -30,7 +30,10 @@ type Health struct {
 	Since  time.Time `json:"since,omitzero"` // when it paused
 }
 
-func healthPath() string { return filepath.Join(StateHome(), "crate", "health.json") }
+func healthPath() string {
+	home, _ := state.Home()
+	return filepath.Join(home, "crate", "health.json")
+}
 
 // ReadHealth is the machine's health; none is a machine that runs.
 func ReadHealth() (Health, error) {

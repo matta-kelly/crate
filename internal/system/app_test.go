@@ -132,6 +132,9 @@ func TestAWorkspaceRunsEachAppAsItsOwnPod(t *testing.T) {
 		if _, err := w.podman("pod", "exists", pod); err != nil {
 			t.Errorf("each app its own Pod: expected %s", pod)
 		}
+		if app := w.podmanOK("pod", "inspect", pod, "--format", `{{index .Labels "crate.app"}}`); w.name+"-"+app != pod { // by it a dev server goes at once
+			t.Errorf("the pod %s has the label of the app %q", pod, app)
+		}
 	}
 	through(t, p, w.name+".localhost", "site-word")
 	through(t, p, "web."+w.name+".localhost", "site-word")
@@ -175,10 +178,7 @@ func TestACheckBuildsAndPlaysOnlyTheAppsItNames(t *testing.T) {
 		t.Errorf("an app the check does not name: expected no Pod of it, found %s-site", w.name)
 	}
 
-	if err := w.sys.Remove(nil); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-	w.mustLeaveNothing()
+	w.over()
 	if _, err := w.podman("image", "exists", w.name+"-api"); err == nil {
 		t.Errorf("after down: expected the image %s-api gone, it is there", w.name)
 	}
@@ -191,7 +191,7 @@ func TestTwoAppsThatShareAPortNameAreRefused(t *testing.T) {
 	api, apiFiles := app("api", "api", serve("api", 9090), "w", 9090, "web")
 	maps.Copy(files, apiFiles)
 	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: site + api, AppFiles: files})
-	if err := w.sys.Hold(); err != nil {
+	if err := w.sys.Hold(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.sys.Image(context.Background()); err != nil {
@@ -325,12 +325,12 @@ func TestACheckRecordsEachStepInOrder(t *testing.T) {
 			t.Errorf("the %s step: expected the app's name, got %q", line.Step, line.App)
 		}
 	}
-	// a check readies its kept volumes with setup before its tools member mounts them (warm.go)
+	// a check readies its bases with setup before its tools member mounts them
 	want := "hold:pass image:pass services:pass setup:pass tools:pass build:pass app:pass total:pass"
 	if got := strings.Join(steps, " "); got != want {
 		t.Errorf("expected the steps %q, got %q", want, got)
 	}
-	if err := w.sys.Remove(nil); err != nil {
+	if err := w.sys.Remove(); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 }

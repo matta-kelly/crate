@@ -4,6 +4,7 @@
 package machine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -84,16 +85,10 @@ func (p Placement) CommandBound(memory uint64, tasks int, prog string, args ...s
 	return "systemd-run", append(argv, args...), managerEnv()
 }
 
-// Slot is a system's claim on the machine. Bind says its network exists; Release frees it.
-type Slot interface {
-	Bind()
-	Release()
-}
-
-// Machine is what a caller takes as a value. Hold waits for a slot of the kind; Place never waits and takes
-// no slot.
+// Machine is what a caller takes as a value. Hold waits for one of the kind's places (slot.go); Place never waits
+// and only names the slice.
 type Machine interface {
-	Hold(kind, system string) (Slot, error)
+	Hold(ctx context.Context, kind, system, folder string, stays func(folder string) bool) (release func(), left string, err error)
 	Place(kind, system string) (Placement, error)
 	// Unplace stops the system's own slice, once its members are gone, so a removed system leaves no slice.
 	Unplace(kind, system string) error
@@ -103,29 +98,18 @@ type Machine interface {
 // refuses a kind outside the four.
 type noMachine struct{}
 
-func (noMachine) Hold(kind, system string) (Slot, error) {
-	if err := CheckKind(kind); err != nil {
-		return nil, err
-	}
-	return noSlot{}, nil
+func (noMachine) Hold(context.Context, string, string, string, func(string) bool) (func(), string, error) {
+	return func() {}, "", nil
 }
 
 func (noMachine) Place(kind, system string) (Placement, error) { return "", CheckKind(kind) }
 
 func (noMachine) Unplace(kind, system string) error { return CheckKind(kind) }
 
-type noSlot struct{}
-
-func (noSlot) Bind()    {}
-func (noSlot) Release() {}
-
 type failing struct{ err error }
 
-func (f failing) Hold(kind, system string) (Slot, error) {
-	if err := CheckKind(kind); err != nil {
-		return nil, err
-	}
-	return nil, f.err
+func (f failing) Hold(context.Context, string, string, string, func(string) bool) (func(), string, error) {
+	return nil, "", f.err
 }
 
 // Unplace has nothing to stop: a failing machine placed nothing.

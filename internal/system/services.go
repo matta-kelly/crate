@@ -89,27 +89,6 @@ func ServicesOf(data []byte, systemName string) ([]Service, error) {
 	return services, nil
 }
 
-// volumesOf is the named volumes one rendered Pod document declares.
-func volumesOf(document string) []string {
-	var pod struct {
-		Spec struct {
-			Volumes []struct {
-				Name string `yaml:"name"`
-			} `yaml:"volumes"`
-		} `yaml:"spec"`
-	}
-	if err := yaml.Unmarshal([]byte(document), &pod); err != nil {
-		return nil
-	}
-	var names []string
-	for _, volume := range pod.Spec.Volumes {
-		if volume.Name != "" {
-			names = append(names, volume.Name)
-		}
-	}
-	return names
-}
-
 // splitDocuments is a services file's documents, in order, on the lines that hold only ---.
 func splitDocuments(text string) []string {
 	var documents []string

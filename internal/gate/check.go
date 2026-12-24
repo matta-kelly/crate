@@ -20,7 +20,6 @@ import (
 	"github.com/matta-kelly/crate/internal/limit"
 	"github.com/matta-kelly/crate/internal/logs"
 	"github.com/matta-kelly/crate/internal/machine"
-	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
 	"github.com/matta-kelly/crate/internal/ship"
@@ -163,7 +162,7 @@ func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refus
 // run runs the repo's scripts/check.sh with args in a system of kind and name, made from the checkout dir as a
 // person's workspace is: its network, its services, its tools member on the repo's image, and the apps it names,
 // each built. The tools
-// member's volumes are kept between runs: they hold its setup, which runs once per key (internal/system/warm.go). Up
+// member's volumes are kept between runs: they hold its setup, which runs once per key (internal/system/gate.go). Up
 // and the check together stop at limit, or when ctx ends. Each step goes on rec. Its error says whose fault it is
 // (internal/fault): the change's own (its declaration, its build, its setup, its app, its check, its limit), or else
 // crate's machine's.
@@ -183,16 +182,8 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 	if err != nil {
 		return refuse(fault.Change(err))
 	}
-	folders, err := decl.Tools.Folders()
-	if err != nil {
-		return refuse(fault.Change(err))
-	}
-	if len(folders) == 0 {
-		folders = []string{"node_modules"}
-	}
-	var keep []string
-	for _, folder := range folders {
-		keep = append(keep, member.VolumeName(name, folder))
+	if dir, err = filepath.EvalSymlinks(dir); err != nil { // a workspace is its folder's real path
+		return refuse(err)
 	}
 	var annotations map[string]string
 	if len(apps) > 0 {
@@ -222,17 +213,16 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		Image:       image,
 		Mounts:      []system.Mount{{Path: r.Bare}},
 		Env:         env,
-		Keep:        keep,
 		Out:         out,
 		Record:      rec,
 		Annotations: annotations,
 		Apps:        apps,
 	})
-	if err := s.Hold(); err != nil {
+	if err := s.Hold(ctx); err != nil {
 		return refuse(err)
 	}
 	if err := s.Image(ctx); err != nil {
-		s.Remove(keep)
+		_ = s.Remove()
 		return refuse(err)
 	}
 	// The dev image this check runs in goes to the registry by its hash, in the background (cache.go).
@@ -242,7 +232,7 @@ func (r *Repo) run(ctx context.Context, rec *record.Run, kind, name, dir string,
 		}
 	}
 	defer func() {
-		if err := s.Remove(keep); err != nil {
+		if err := s.Remove(); err != nil {
 			fmt.Fprintf(out, "crate: %v\n", err)
 		}
 	}()

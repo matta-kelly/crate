@@ -391,7 +391,8 @@ crate does not run.
   - so podman's own work (a layer's unpack and commit) is the slice's, not the caller's
   - the containers it starts get the slice as their `--cgroup-parent`
 - the count: `[count]` says how many checks, postsubmits and attempts run at once. Past it, one waits its turn, for at
-  most an hour. A slot is a file under `$XDG_STATE_HOME/crate/slots/<kind>/`
+  most an hour. A slot is a file, `$XDG_STATE_HOME/crate/slots/<kind>-<n>`, locked by who is in it, so one that dies
+  frees it. An attempt keeps its slot until its `down`
 - crate's own lasting processes (a queue worker, a postsubmit, a publish, the dev image cache) are detached from the
   push or the unit that starts them. Each runs as a service of the user's manager in crate's slice, so the end of a
   oneshot unit (a timer's `crate apply`) does not stop it. The start waits until it runs. A manager that does not
@@ -492,7 +493,7 @@ A lookup by name waits too, so every lookup of the store (`image exists`, `netwo
   waits for the answer
 - the starts of the side jobs (the cache, the publish) and every clean-up (the older dev images, the ship's kept
   images) ask once. On a "not known yet" they start or remove nothing, and record nothing. The next start asks again
-- a slot whose network is not known yet stays held
+- the slot of an attempt whose network is not known yet stays held
 - the probe of a paused machine ([Whose fault](#whose-fault)) counts a busy store as an answer for its `image exists`
   only: a busy store is a working one. Its `podman info`, and its network made and removed, are errors when they pass
   the limit. So a machine whose podman does not answer them stays paused, and `crate apply` probes it again
@@ -569,6 +570,8 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
   - a setup that writes outside its volumes (a `prepare` that builds into the checkout) cannot fill a base. Its key
     runs setup in each check's tools member, as a workspace does
   - the same holds for postsubmit
+- a check and postsubmit are workspaces of the queue's own checkouts, made and ended as every other one. All but the bases
+  goes at the end. What a check that was killed left goes when its slot is next taken, or by `crate round`
 - `crate queue <bare>`: the queue, each change's place, and what it is doing
 - `crate queue <bare> jump <sha>`: the change goes first, checked alone, and every run starts again behind it
 - `crate queue <bare> run`: runs the repo's worker

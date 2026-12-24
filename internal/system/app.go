@@ -11,7 +11,6 @@ import (
 	"github.com/matta-kelly/crate/internal/declaration"
 	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/limit"
-	"github.com/matta-kelly/crate/internal/machine"
 	"github.com/matta-kelly/crate/internal/member"
 	"github.com/matta-kelly/crate/internal/process"
 	"github.com/matta-kelly/crate/internal/record"
@@ -40,7 +39,7 @@ func (s *System) appPod(app string) string { return s.spec.Name + "-" + app }
 // runs says this kind runs the app: a check and postsubmit the apps the caller names (Spec.Apps), each built; a
 // person's workspace and an attempt each app's dev server.
 func (s *System) runs(a declaration.App) bool {
-	if s.gate() {
+	if gate(s.spec.Kind) {
 		return slices.Contains(s.spec.Apps, a.Name)
 	}
 	return a.Command != ""
@@ -76,7 +75,7 @@ func (s *System) shape(a declaration.App, image string, dev *Dev) (Render, error
 		var r Render
 		if r, err = render(definition, values, s.spec.Name, a.Name, image, dev); err == nil {
 			// the Secrets crate mounts into this system's pods are secrets of its run: masked in its output until it is down
-			s.release = append(s.release, secrets.Hold(r.Values...))
+			s.masked = append(s.masked, secrets.Hold(r.Values...))
 			return r, nil
 		}
 	}
@@ -119,46 +118,6 @@ func (s *System) routerEnv(apps []shaped) (string, error) {
 	return "CRATE_ROUTER=" + within, nil
 }
 
-// apps makes each app the caller names (Spec.Apps), as its own Pod, in the order crate.toml names them: its image built,
-// its definition rendered for this system, and its play, which waits for its livenessProbe, as its health check. podman
-// refuses a definition whose deploy lacks a key it names, and names it.
-func (s *System) apps(ctx context.Context, apps []shaped) error {
-	for _, sh := range apps {
-		if !s.runs(sh.app) {
-			continue
-		}
-		s.playedApps = appendApp(s.playedApps, sh.app)
-		if err := s.app(ctx, sh.app); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (s *System) app(ctx context.Context, a declaration.App) error {
-	placement, err := s.place()
-	if err != nil {
-		return err
-	}
-	if err := s.build(ctx, a, placement); err != nil {
-		return err
-	}
-	r, err := s.shape(a, "localhost/"+s.appPod(a.Name), nil)
-	if err != nil {
-		return fault.Change(err)
-	}
-	if len(r.Ports) == 0 {
-		return fault.Change(fmt.Errorf("app: [[apps]] %s: the app's container in %s has no ports: a built app must say the port it serves", a.Name, DefinitionFile))
-	}
-	step := s.spec.Record.Step(record.App).For(a.Name)
-	err = s.playDocument(ctx, r.Document, []string{"--network", s.spec.Name + ":alias=" + a.Name + ",alias=" + r.Pod}, placement)
-	if err == nil && r.Health {
-		err = s.ready(ctx, r.Container)
-	}
-	step.End(err)
-	return err
-}
-
 // dev is the workspace's change to the app's definition, with routerEnv, the workspace's CRATE_ROUTER, when it has one,
 // and each of the names passed by up -e with its value.
 func (s *System) dev(a declaration.App, folders []string, routerEnv string, names []string, value func(string) string) *Dev {
@@ -181,25 +140,29 @@ func (s *System) dev(a declaration.App, folders []string, routerEnv string, name
 	return dev
 }
 
-// build makes the app's image from its Containerfile, in placement, within limit.Build.
-func (s *System) build(ctx context.Context, a declaration.App, placement machine.Placement) (err error) {
-	step := s.spec.Record.Step(record.Build).For(a.Name)
-	defer func() { step.End(err) }()
+// build makes the image of an app of a check from its Containerfile, within limit.Build, and refuses one that serves no port.
+func (s *System) build(ctx context.Context, sh shaped) error {
+	a := sh.app
 	build := []string{"build", "-f", filepath.Join(s.spec.Checkout, a.Containerfile()), "-t", s.appPod(a.Name)}
 	// the three annotations on the manifest, and the source label beside them (ship.ImageFlags)
 	if len(s.spec.Annotations) > 0 {
 		build = append(build, ship.ImageFlags(s.spec.Annotations, "")...)
 	}
-	if placement != "" {
-		build = append(build, "--cgroup-parent="+string(placement))
+	if s.placed != "" {
+		build = append(build, "--cgroup-parent="+string(s.placed))
 	}
 	build = append(build, s.spec.Checkout)
 	buildCtx, cancel := context.WithTimeout(ctx, limit.Build())
 	defer cancel()
-	if _, err := s.call(buildCtx, build...); err != nil {
-		return fault.Own(fmt.Errorf("app: the build of %s: %w", a.Containerfile(), err))
+	step := s.spec.Record.Step(record.Build).For(a.Name)
+	_, err := s.call(buildCtx, build...)
+	if err != nil {
+		err = fault.Own(fmt.Errorf("app: the build of %s: %w", a.Containerfile(), err))
 	}
-	return nil
+	if step.End(err); err == nil && len(sh.render.Ports) == 0 {
+		err = fault.Change(fmt.Errorf("app: [[apps]] %s: the app's container in %s has no ports: a built app must say the port it serves", a.Name, DefinitionFile))
+	}
+	return err
 }
 
 // KeepApp tags the app's built image as ref, so it outlives the system: a check's image, kept to be shipped once a
@@ -239,42 +202,6 @@ func lastOutput(name string) string {
 	text, _ := process.Combined(context.Background(), process.Call{Name: "podman logs", Prog: "podman",
 		Args: []string{"logs", "--tail", "20", name}, Limit: limit.Podman()})
 	return text
-}
-
-// removeApps takes away each app's Pod, the secrets its play made and its built image, if they are
-// there: the apps crate.toml names, and those this system played, so an app taken out of crate.toml goes too.
-func (s *System) removeApps(ctx context.Context, apps []declaration.App) error {
-	for _, a := range s.playedApps {
-		apps = appendApp(apps, a)
-	}
-	for _, a := range apps {
-		var secrets []string
-		if r, err := s.shape(a, "", nil); err == nil {
-			secrets = r.Secrets
-		}
-		if err := s.removeDefined(ctx, s.appPod(a.Name), secrets); err != nil {
-			return fmt.Errorf("down: %w", err)
-		}
-		image, err := s.exists(ctx, "image", "exists", s.appPod(a.Name))
-		if err != nil {
-			return err
-		}
-		if image {
-			if _, err := s.call(ctx, "image", "rm", s.appPod(a.Name)); err != nil {
-				return fmt.Errorf("down: the image %s is still there: %w", s.appPod(a.Name), err)
-			}
-		}
-	}
-	s.playedApps = nil
-	return nil
-}
-
-// appendApp is apps with a, unless an app of its name is there.
-func appendApp(apps []declaration.App, a declaration.App) []declaration.App {
-	if slices.ContainsFunc(apps, func(b declaration.App) bool { return b.Name == a.Name }) {
-		return apps
-	}
-	return append(apps, a)
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

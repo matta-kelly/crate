@@ -47,13 +47,17 @@ func (t Thing) Folder() string { return t.Labels[folderLabel] }
 
 // Inventory is all that podman keeps on this machine, pods first. A list that fails, or is no list, fails the whole: half
 // an answer reads as things that are gone.
-func Inventory(ctx context.Context) ([]Thing, error) {
+func Inventory(ctx context.Context) ([]Thing, error) { return inventory(ctx) }
+
+// inventory is Inventory, or what passes podman's filters. A filter is not only faster: podman gives the list of all pods to
+// nobody while it stops one.
+func inventory(ctx context.Context, filters ...string) ([]Thing, error) {
 	ctx = process.EnsureBudget(ctx, limit.Busy())
 	asks := [][]string{{podKind, "pod", "ps"}, {containerKind, "ps", "-a", "--external"}, {volumeKind, "volume", "ls"}, {networkKind, "network", "ls"}}
 	lists, errs := make([][]Thing, len(asks)), make([]error, len(asks))
 	var all sync.WaitGroup
 	for i, ask := range asks {
-		all.Go(func() { lists[i], errs[i] = list(ctx, ask[0], ask[1:]) })
+		all.Go(func() { lists[i], errs[i] = list(ctx, ask[0], append(ask[1:], filters...)) })
 	}
 	all.Wait()
 	return slices.Concat(lists...), errors.Join(errs...)
@@ -116,7 +120,9 @@ func conflict(name string, theirs []Thing) error {
 
 // Read is what is known of the change now, with the things podman keeps.
 func Read(things []Thing, folder string) change.Facts {
-	return change.Read(folder, NameOf(things, folder), slices.ContainsFunc(Of(things, folder), func(t Thing) bool { return t.Running }))
+	f := change.Read(folder, NameOf(things, folder), slices.ContainsFunc(Of(things, folder), func(t Thing) bool { return t.Running }))
+	f.Dead = gate(change.Note(folder, kindNote)) && len(change.Users(NameOf(things, folder))) == 0
+	return f
 }
 
 // NameOf is the name of a change's workspace, by the first of its things.
@@ -159,10 +165,13 @@ func drop(ctx context.Context, t Thing, out io.Writer) error {
 	if podman(ctx, out, args...) == nil {
 		return nil
 	}
-	return podman(ctx, out, args...) // what a killed podman took half apart fails to go once
+	if err := podman(ctx, out, args...); err != nil { // what a killed podman took half apart fails to go once
+		return fmt.Errorf("the %s %s is still there: %w", t.Kind, t.Name, err)
+	}
+	return nil
 }
 
-// Remove removes all that the ended change owns, its data too.
+// Remove removes all that the ended change owns, its data too, but the bases of a check whose folder is there.
 func Remove(ctx context.Context, held *change.Held, proof change.Ended, router Router, out io.Writer) error {
 	if err := proof.Of(held); err != nil {
 		return err
@@ -174,12 +183,22 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 	if err := held.While(networkKind, "", func() error { return dropAll(ctx, held, all, router, out) }); err != nil {
 		return err
 	}
-	all, err = Inventory(ctx) // again, as podman removes some volumes with a pod
+	kept := "" // a check's bases, for the next one in its folder
+	if there, err := change.There(held.Folder); err == nil && there && gate(change.Note(held.Folder, kindNote)) {
+		kept = change.Note(held.Folder, setupName)
+	}
+	// its volumes are left, but those that podman removed with a pod
+	all, err = list(ctx, volumeKind, []string{"volume", "ls", "--filter", "label=" + folderLabel + "=" + held.Folder})
 	for _, t := range Of(all, held.Folder) {
-		err = errors.Join(err, drop(ctx, t, out))
+		if !slices.Contains(strings.Fields(kept), t.Name) {
+			err = errors.Join(err, drop(ctx, t, out))
+		}
 	}
 	if err == nil {
 		err = held.Forget()
+	}
+	if err == nil && kept != "" {
+		err = held.SetNote(setupName, kept)
 	}
 	return err
 }
@@ -214,9 +233,11 @@ func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router,
 		return err
 	}
 	if own { // the slice stops first: in it, the netavark of a podman that was killed may still write the file
-		kind := map[bool]string{false: Work, true: Attempt}[change.Note(held.Folder, attemptNote) != ""]
-		err = errors.Join(router.Remove(held.Name, held.Name), machine.Default().Unplace(kind, held.Name),
-			dropSecrets(ctx, held, nil, out), os.RemoveAll(fetchedDir(held.Name)))
+		if router != nil {
+			err = router.Remove(held.Name, held.Name)
+		}
+		err = errors.Join(err, machine.Default().Unplace(cmp.Or(change.Note(held.Folder, kindNote), Work), held.Name),
+			dropNoted(ctx, held, secretsNote, nil, out), dropNoted(ctx, held, imagesNote, nil, out), os.RemoveAll(fetchedDir(held.Name)))
 	}
 	for _, t := range mine {
 		if t.Kind == networkKind {
@@ -247,11 +268,12 @@ func dropAll(ctx context.Context, held *change.Held, all []Thing, router Router,
 	return nil
 }
 
-// dropSecrets removes the podman secrets that the change's plays made, by its note, but those in keep. They have no label.
-func dropSecrets(ctx context.Context, held *change.Held, keep []string, out io.Writer) error {
-	gone := slices.DeleteFunc(strings.Fields(change.Note(held.Folder, secretsNote)), func(name string) bool { return slices.Contains(keep, name) })
+// dropNoted removes the podman secrets that the change's plays made, or the images its check built, by the note that names
+// them, but those in keep. They have no label.
+func dropNoted(ctx context.Context, held *change.Held, note string, keep []string, out io.Writer) error {
+	gone := slices.DeleteFunc(strings.Fields(change.Note(held.Folder, note)), func(name string) bool { return slices.Contains(keep, name) })
 	if len(gone) == 0 {
 		return nil
 	}
-	return podman(ctx, out, append([]string{"secret", "rm", "--ignore"}, gone...)...)
+	return podman(ctx, out, append(map[string][]string{secretsNote: {"secret", "rm", "--ignore"}, imagesNote: {"image", "rm", "--ignore"}}[note], gone...)...)
 }
