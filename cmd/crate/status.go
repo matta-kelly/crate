@@ -76,7 +76,8 @@ func row(folder string, things []system.Thing, now time.Time) (line, notes strin
 		notes += "  " + name + ": " + strings.ReplaceAll(strings.TrimSpace(text), "\n", "\n    ") + "\n"
 	}
 	state := map[bool]string{false: "stopped", true: "running"}[f.Running]
-	if users := change.Users(name); len(users) > 0 {
+	users := change.Users(name)
+	if len(users) > 0 {
 		state = "in use"
 		note("in it now: " + strings.Join(users, ", "))
 	}
@@ -88,7 +89,7 @@ func row(folder string, things []system.Thing, now time.Time) (line, notes strin
 	}
 	s := (&workspace{root: folder, name: name}).system(system.Spec{Kind: system.Work})
 	level := "-"
-	if f.There {
+	if f.There && !system.OfQueue(folder) { // a check is made anew each time
 		same, err := s.Same(context.Background(), things)
 		if level = map[bool]string{false: "no", true: "yes"}[same]; err != nil {
 			level = "not known"
@@ -100,7 +101,7 @@ func row(folder string, things []system.Thing, now time.Time) (line, notes strin
 	case !f.There && !f.Gone:
 		next, folder = "not known", folder+" (not known)"
 		note(change.Decide(f, now).Why)
-	case do != change.Nothing:
+	case do != change.Nothing && !(system.OfQueue(folder) && len(users) > 0):
 		next = map[change.Do]string{change.Stop: "stops", change.Remove: "is removed"}[do] + " " + map[bool]string{false: "in " + span(when.Sub(now)), true: "now"}[!when.After(now)]
 	}
 	if f.Gone {

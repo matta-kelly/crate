@@ -24,7 +24,13 @@ S=$(dirname "$0")/things
 echo "$*" >>$S/calls
 case $(readlink /proc/$$/cwd) in *"(deleted)") exit 1 ;; esac # as podman does
 if [ -s $S/fail ] && [[ "$*" == "$(head -1 $S/fail)"* ]]; then eval "$(tail -n +2 $S/fail)"; fi
-rows() { local all=("$S/$1"/*); [ -e "${all[0]}" ] || all=(/dev/null); echo "[$(cat "${all[@]}" | paste -sd,)]"; }
+rows() { # kind and podman's flags
+	local all=("$S/$1"/*) label="$*"
+	[[ "$*" != *"--filter label="* ]] || { label=${label#*--filter label=} label=${label%% *}; mapfile -t all < <(grep -l "\"${label%%=*}\":\"${label#*=}\"" "${all[@]}" 2>/dev/null); }
+	[ -e "${all[0]}" ] || all=(/dev/null)
+	[[ "$*" != *" -q"* ]] || { sed 's/.*"Name":"\([^"]*\)".*/\1/' "${all[@]}"; return; }
+	echo "[$(cat "${all[@]}" | paste -sd,)]"
+}
 put() { # kind name labels
 	local id=$1-$RANDOM$RANDOM state=running
 	case $1 in volume) id=;& network) state=; esac
@@ -35,9 +41,9 @@ take() { # kind reference
 	local f; f=$(grep -l -e "\"ID\":\"$2\"" -e "\"Name\":\"$2\"" "$S/$1"/* 2>/dev/null) && rm "$f" && echo "$2"
 }
 case "$1 $2" in
-"pod ps") rows pod ;;
-"ps -a") rows container ;;
-"volume ls" | "network ls") rows $1 ;;
+"pod ps") rows pod "$@" ;;
+"ps -a") rows container "$@" ;;
+"volume ls" | "network ls") rows $1 "$@" ;;
 "volume create" | "network create") put $1 "${!#}" "$(labels "$@")" ;;
 "volume rm" | "network rm" | "pod rm") take $1 "${!#}" ;;
 "rm -f") take container "${!#}" ;;
@@ -229,6 +235,16 @@ func TestAWorkspaceKeepsItsNameUntilItsDown(t *testing.T) {
 	if now := strings.Join(w.kept(), ""); !strings.Contains(now, `"`+w.name+`-new-kept"`) || strings.Contains(now, `"`+w.name+`-kept"`) {
 		t.Errorf("after its down and an up it is called\n%s", now)
 	}
+}
+
+// podman gives the list of all pods to nobody while it stops one. A run whose workspace is as its folder asks for never asks.
+func TestARunDoesNotWaitForAnotherWorkspacesStop(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	w.ok(w.root, "up")
+	w.fail("pod ps --format", "echo 'it waits for the stop'; exit 1")
+	w.ok(w.root, "run", "true")
+	w.fail("", "")
 }
 
 // A container that runs keeps the folder it began with, so for another folder at its place it is made again.
@@ -847,12 +863,9 @@ func TestAnAttemptStaysOneUntilItsDown(t *testing.T) {
 	w := newStandIn(t, nil)
 	w.ok(w.root, "up")
 	w.refused("an attempt runs in a worktree of its own", w.root, "up", "--attempt")
-	if turns, _ := filepath.Glob(w.at("state/crate/slots/attempt/slot-*")); len(turns) > 0 {
-		t.Errorf("a refused attempt holds %v", turns)
-	}
 	person := w.kept()
 	dir := w.worktree("try")
-	w.ok(dir, "up", "--attempt")
+	w.ok(dir, "up", "--attempt") // there is one place, and the refused one has not taken it
 	was := w.kept()
 	for _, verb := range []string{"up --attempt", "run true", "up"} {
 		if said := w.crate(dir, strings.Fields(verb)...).err; strings.Contains(said, "is an attempt, with no way out") == strings.Contains(verb, "attempt") {
@@ -909,4 +922,51 @@ func TestASecretIsInNoFile(t *testing.T) {
 		t.Errorf("while podman made the app, its secrets were in %q", found)
 	}
 	w.fail("", "")
+}
+
+// Where the queue runs, status and round leave a check that lives as it is, and round ends what a killed one left, but its
+// base. The check here is a workspace with a check's notes, and it lives for as long as a command holds its name.
+func TestARoundEndsOnlyWhatAKilledCheckLeft(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	w.put(".", "machine.toml", counts+"[round]\nact = true\n")
+	dir := w.worktree("check")
+	w.ok(dir, "up")
+	run := w.command(dir, "run", "sh", "-c", "touch started; while [ ! -e done ]; do sleep 0.02; done")
+	must(t, run.Start())
+	for w.crateFile("check", "started") == "" {
+		time.Sleep(20 * time.Millisecond)
+	}
+	base := w.name + "-check-node-modules"
+	w.put("state", filepath.Join("crate/changes", filepath.Base(note(dir)), "kind"), "check")
+	w.put("state", filepath.Join("crate/changes", filepath.Base(note(dir)), "setup"), "key "+base)
+	w.idle(dir, day)
+	w.quiet()
+	was := w.kept()
+	says := func(verb, want string) {
+		t.Helper()
+		if said := w.ok(w.dir, verb); !regexp.MustCompile(want).MatchString(said) {
+			t.Errorf("%s: expected %q in\n%s", verb, want, said)
+		}
+	}
+	says("status", `check +in use +- +\d+h ago +- +/\S+/check`)
+	says("round", `left for the next round`)
+	w.untouched("a round beside a check", was)
+
+	w.put("check", "done", "")
+	must(t, run.Wait())
+	says("status", `check +running +- +\d+\w ago +is removed now +/\S+/check`)
+	says("round", `: remove\. it is what a check that was killed left`)
+	says("status", `check +stopped +- +\d+\w ago +- +/\S+/check`)
+	says("round", `: nothing\.`)
+	if left := w.kept(); len(left) != 1 || !strings.Contains(left[0], base) {
+		t.Errorf("expected its base alone, got %q", left)
+	}
+	if must(t, os.RemoveAll(dir)); true { // the repo left this machine
+		w.aged(dir, week)
+	}
+	says("round", `: remove\.`)
+	if left := w.kept(); len(left) > 0 {
+		t.Errorf("a week after its folder went: %q", left)
+	}
 }
