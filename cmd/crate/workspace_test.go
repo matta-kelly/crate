@@ -19,7 +19,7 @@ func TestANameThatIsNoDNSLabelIsRefused(t *testing.T) {
 	f.git(f.repo, "worktree", "add", "-q", side)
 	f.commit("crate.toml", "crate = \"5\"\nname = \"Bad_Name\"\n")
 	for _, args := range [][]string{{"up"}, {"up", "--attempt"}} {
-		for dir, name := range map[string]string{f.repo: "Bad_Name-Bad_Repo", side: "Bad_Repo-side"} {
+		for dir, name := range map[string]string{f.repo: "Bad_Name-bad-repo", side: "Bad_Repo-side"} {
 			r := f.run(dir, nil, args...)
 			if r.code != 1 || !strings.Contains(r.err, name) || !strings.Contains(r.err, "DNS label") {
 				t.Errorf("crate %v: expected exit 1 and a reason that names %s and DNS label, got %s", args, name, r)

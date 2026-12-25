@@ -556,6 +556,24 @@ func TestALandKeepsWhatCameWhileItWaited(t *testing.T) {
 	}
 }
 
+// A branch's name can hold what a workspace's cannot, such as a version's dots: it runs, lands and leaves nothing all the same.
+func TestAFolderWithDotsInItsNameRunsAndGoesWhenItLands(t *testing.T) {
+	t.Parallel()
+	w := newStandIn(t, nil)
+	w.queue()
+	dir := w.worktree("tofu-1.13.12")
+	w.ok(dir, "up")
+	w.put("tofu-1.13.12", "code.txt", "code-2\n")
+	w.commit("tofu-1.13.12", "two")
+	said := w.land(dir, func() {})
+	if _, err := os.Stat(dir); !os.IsNotExist(err) || !strings.Contains(said, "tofu-1.13.12 removed, with its workspace and branch") {
+		t.Errorf("expected the folder and its workspace gone (%v), got\n%s", err, said)
+	}
+	if left := w.kept(); len(left) != 0 {
+		t.Errorf("expected nothing left, got %q", left)
+	}
+}
+
 // A land says that a workspace is removed only when all of it was read back as gone. What another crate made in its name is in
 // the way as for up: the change lands, and its folder stays.
 func TestALandSaysOnlyWhatIsSo(t *testing.T) {

@@ -103,7 +103,7 @@ On the server, as the account that holds the bare repos. These verbs also send t
 ## A workspace
 
 `<workspace>` below is the workspace's name: `<name>-<folder>`, from crate.toml's `name` and the checkout's folder.
-It is `<name>` alone when the folder is the name. A workspace keeps its name until its `down`, though crate.toml's changes.
+What a name cannot hold is a `-` in it: a folder `tofu-1.13.12` gives `<name>-tofu-1-13-12`. It is `<name>` alone when the folder is the name. A workspace keeps its name until its `down`, though crate.toml's changes.
 
 A workspace belongs to its folder's real, absolute path, and each thing it makes has that path as its label
 (`crate.folder`). So:

@@ -17,6 +17,7 @@ func TestANameIsTheDeclaredNameAndTheFolder(t *testing.T) {
 		{"a checkout in a folder of its name", "que-pasa", "que-pasa", "que-pasa"},
 		{"a name crate keeps for itself", "", "router", "router-router"},
 		{"a worktree of a checkout", "que-pasa", "try-1", "que-pasa-try-1"},
+		{"a branch that no DNS label can hold", "que-pasa", "Tofu_1.13.12.", "que-pasa-tofu-1-13-12"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

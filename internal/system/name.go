@@ -2,11 +2,13 @@ package system
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/matta-kelly/crate/internal/machine"
 )
 
-// Name is a workspace's name: <declared>-<folder>, so a second checkout in another folder is a workspace of its own.
+// Name is a workspace's name: <declared>-<folder>, so a second checkout in another folder is a workspace of its own. The
+// folder is a branch's name as a rule, so what a DNS label cannot hold (a dot, a capital, a _) is written as one can.
 // A checkout in a folder of the declared name is the name alone, as is one with no name declared, but for a name
 // crate keeps for itself (router, build).
 func Name(declared, folder string) string {
@@ -16,7 +18,17 @@ func Name(declared, folder string) string {
 	if declared == folder && folder != machine.Router && folder != machine.Build {
 		return folder
 	}
-	return declared + "-" + folder
+	return declared + "-" + dnsLabel(folder)
+}
+
+// dnsLabel is s in small letters, with a - for each other character that a DNS label cannot hold.
+func dnsLabel(s string) string {
+	return strings.Trim(strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(s)), "-")
 }
 
 // CheckName refuses a name that is not a DNS label, and says why.
