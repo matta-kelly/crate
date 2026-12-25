@@ -7,8 +7,15 @@
 #   engine.sh end <folder> [slice]  waits for the end of its input, then ends that engine and that slice, and no other. A
 #                           run that holds the other end of a pipe is so cleaned up after however it ends, a KILL among them
 set -eu
+# A podman that is a client (podman-remote, CONTAINER_HOST) has only the engine at the other end, so "all" would be all the
+# containers of whoever owns it. This makes and ends an engine of its own, and does neither through a client.
+unset CONTAINER_HOST CONTAINER_CONNECTION
 case ${1:-} in
 new)
+  if [ "$(podman info --format '{{.Host.ServiceIsRemote}}')" != false ]; then
+    echo "engine.sh: podman here is a client of another engine: run the tests where podman itself runs" >&2
+    exit 1
+  fi
   # one store for each list, so a commit with another list has another. No engine writes it, and no prune of the user's
   # images knows it
   list=$(dirname "$(readlink -f "$0")")/images
@@ -63,8 +70,11 @@ end)
   trap '' INT TERM HUP
   PATH=${PATH#"$dir/bin:"} # the folder is removed by the user's podman, not by its own
   cat >/dev/null
-  "$dir/bin/podman" pod rm -f -a -t 0 >/dev/null 2>&1 || true
-  "$dir/bin/podman" rm -f -a -v -t 0 >/dev/null 2>&1 || true
+  # "all" is said to this engine only: its store is the folder's, or nothing is removed
+  if [ "$("$dir/bin/podman" info --format '{{.Host.ServiceIsRemote}} {{.Store.GraphRoot}}' 2>/dev/null)" = "false $dir/store" ]; then
+    "$dir/bin/podman" pod rm -f -a -t 0 >/dev/null 2>&1 || true
+    "$dir/bin/podman" rm -f -a -v -t 0 >/dev/null 2>&1 || true
+  fi
   [ -z "${3:-}" ] || systemctl --user stop "$3.slice" 2>/dev/null || true
   # what outlives its containers: the outside network of an engine whose podman was killed, and the pause process
   for pid in "$dir/run/networks/rootless-netns/rootless-netns-conn.pid" "$dir/user/libpod/tmp/pause.pid"; do
