@@ -161,6 +161,7 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 			devContainer(c, dev)
 		}
 		setSequence(app, "command", []string{"sh", "-c", dev.Command})
+		ownEnvFrom(app, docs, dev.Env)
 		for _, kv := range dev.Env {
 			name, value, _ := strings.Cut(kv, "=")
 			setEnv(app, name, value)
@@ -391,11 +392,65 @@ func renameSecretRefs(n *yaml.Node, renamed map[string]string) {
 	}
 }
 
+// ownEnvFrom makes way for the env (KEY=value) that a workspace gives a container whose envFrom has one of those names:
+// podman 5.4.2's kube play lets envFrom win over env, where Kubernetes lets env win. So each key of its envFrom becomes an
+// env entry that names the key, in order and over the container's own, as podman has it, and what is set next wins. A
+// source that is not in docs (the values and secrets of dev.yaml, renamed) stays as it is, and so does a container with no
+// such name.
+func ownEnvFrom(c *yaml.Node, docs []*yaml.Node, env []string) {
+	from := field(c, "envFrom")
+	if from == nil {
+		return
+	}
+	type key struct{ ref, source, name string }
+	var keys []key
+	var others []*yaml.Node
+	for _, entry := range from.Content {
+		found := false
+		for _, kind := range []struct{ source, doc, ref string }{{"configMapRef", "ConfigMap", "configMapKeyRef"}, {"secretRef", "Secret", "secretKeyRef"}} {
+			source := scalar(field(entry, kind.source), "name")
+			for _, doc := range docs {
+				r := documentRoot(doc)
+				if source == "" || scalar(r, "kind") != kind.doc || scalar(field(r, "metadata"), "name") != source {
+					continue
+				}
+				found = true
+				for _, part := range []string{"data", "stringData"} {
+					if m := field(r, part); m != nil {
+						for i := 0; i+1 < len(m.Content); i += 2 {
+							keys = append(keys, key{kind.ref, source, m.Content[i].Value})
+						}
+					}
+				}
+			}
+		}
+		if !found {
+			others = append(others, entry)
+		}
+	}
+	if !slices.ContainsFunc(env, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(keys, func(k key) bool { return k.name == name })
+	}) {
+		return
+	}
+	for _, k := range keys {
+		putEnv(c, k.name, map[string]any{"name": k.name, "valueFrom": map[string]any{k.ref: map[string]string{"name": k.source, "key": k.name}}})
+	}
+	if from.Content = others; len(others) == 0 {
+		deleteField(c, "envFrom")
+	}
+}
+
 // setEnv sets one env entry of a container by name, in place when it is there, else at the end.
 func setEnv(c *yaml.Node, name, value string) {
+	putEnv(c, name, map[string]any{"name": name, "value": value})
+}
+
+func putEnv(c *yaml.Node, name string, as map[string]any) {
 	env := ensureSeq(c, "env")
 	var entry yaml.Node
-	_ = entry.Encode(map[string]string{"name": name, "value": value})
+	_ = entry.Encode(as)
 	for i, e := range env.Content {
 		if scalar(e, "name") == name {
 			env.Content[i] = &entry

@@ -310,6 +310,38 @@ func TestAWorkspacesDevServerTakesANamePassedByName(t *testing.T) {
 	w.down()
 }
 
+// crate up -e wins over the app's envFrom, whose other names stay, and over them the container's own env does not, as
+// podman has it with no -e.
+func TestANamePassedByNameWinsOverEnvFrom(t *testing.T) {
+	t.Setenv("GREETING", "passed")
+	files := definedFiles(devValues)
+	own := `      env:
+        - { name: GREETING, valueFrom: { configMapKeyRef: { name: hello, key: GREETING } } }
+        - { name: WORD, valueFrom: { secretKeyRef: { name: hello, key: WORD } } }
+      livenessProbe:`
+	if strings.Count(files["deploy/app.yaml"], own) != 1 {
+		t.Fatal("the definition: expected the app's env once")
+	}
+	files["deploy/app.yaml"] = strings.Replace(files["deploy/app.yaml"], own, `      env:
+        - { name: WORD, value: own }
+      envFrom:
+        - configMapRef: { name: hello }
+        - secretRef: { name: hello }
+      livenessProbe:`, 1)
+	ask := func(pass ...string) string {
+		w := newWorld(t, worldOpts{Kind: system.Work, Busybox: true, Pass: pass, Apps: hello(serve("$GREETING $WORD", 8080)), AppFiles: files})
+		w.up()
+		defer w.down()
+		return strings.TrimSpace(w.mustRun("wget", "-qO-", "http://hello:8080/"))
+	}
+	if got := ask(); got != "hello secret-word" {
+		t.Errorf("with no -e: expected both of envFrom's, got %q", got)
+	}
+	if got := ask("GREETING"); got != "passed secret-word" {
+		t.Errorf("with -e GREETING: expected the passed one and envFrom's other, got %q", got)
+	}
+}
+
 // A check records each step it takes, in order, on its run: one JSON line each, and an app's naming the app.
 func TestACheckRecordsEachStepInOrder(t *testing.T) {
 	t.Parallel()

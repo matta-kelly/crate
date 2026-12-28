@@ -54,7 +54,8 @@ In a checkout:
   - it changes only what differs from what the folder asks for, so a second `up` changes nothing
   - it never removes data. One that fails leaves what it made, for the next `up` to finish
   - `--attempt`: the workspace runs in a worktree of its own, with no route. It stays an attempt until its `down`
-  - `-e NAME`: passes this shell's `NAME` to each dev server by name, as `run -e` does. The dev servers are made
+  - `-e NAME`: passes this shell's `NAME` to each dev server by name, as `run -e` does. It wins over the app's own
+    values, those of `envFrom` too. The dev servers are made
     again to take it. The value lives as long as the workspace, as a podman secret (`<workspace>.passed`) until `down`,
     so a dev server that is made again later has it still. With that secret gone, `up` and `run` ask for each `-e` again
     before they change anything
@@ -1156,6 +1157,7 @@ test.
 | What crate rests on | The test that fails when it is not so |
 | --- | --- |
 | A Pod that is stopped and started keeps its id, its containers and their environment | `TestAnEditRestartsTheApp` |
+| `kube play` lets a container's `envFrom` win over its `env`, where Kubernetes lets `env` win | `TestANamePassedByNameWinsOverEnvFrom` |
 | An init container runs at each start only by the annotation `io.podman.annotations.init.container.type: always` | `TestAnEditRestartsTheApp` |
 | `kube play` takes a volume that is there with its data, and `--replace` and `pod rm` leave it | `TestCase7AStoppedPostgresKeepsItsRows` |
 | `pod stop -t 10` lets Postgres end well | `TestCase7AStoppedPostgresKeepsItsRows` |
