@@ -715,7 +715,7 @@ func TestAStoppedWorkerEndsItsChecksAndLeavesTheirChangesQueued(t *testing.T) {
 // A change that needs no check lands on a machine whose last checks erred, and the count of its errors stays: nothing was
 // tried, so nothing says that the machine is well.
 func TestAChangeThatNeedsNoCheckSaysNothingOfTheMachine(t *testing.T) {
-	f := newFixture(t, "[[changes]]\nname = \"notes\"\nfiles = [\"*.md\"]\nchecks = []\n")
+	f := newFixture(t, "[[changes]]\nname = \"notes\"\nfiles = [\"README.md\"]\nchecks = []\n")
 	t.Setenv("CRATE_LOGS", t.TempDir())
 	if _, err := machine.Erred("podman images did not finish"); err != nil {
 		t.Fatal(err)

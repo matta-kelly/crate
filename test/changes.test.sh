@@ -15,8 +15,8 @@ serve_registry
 mkdir -p "$XDG_CONFIG_HOME/crate" && echo "{\"auths\":{}}" >"$XDG_CONFIG_HOME/crate/push-auth.json"
 log=$tmp/repo.git/crate/log.jsonl
 
-# setup [<more crate.toml>]: a fresh repo on crate and a client in it. Notes need nothing, but guide.md, which the check
-# reads, is code. A pin needs the check called pins. The app web serves web/page.md.
+# setup [<more crate.toml>]: a fresh repo on crate and a client in it. The notes are named, web/page.md by
+# mistake. guide.md, which the check reads, is not, so it is code. A pin needs the check called pins. The app web serves web/page.md.
 setup() {
   cd "$tmp" && find "$tmp" -mindepth 1 -maxdepth 1 ! -name config -exec rm -rf {} +
   git init -q --bare -b main "$tmp/github.git"
@@ -36,7 +36,7 @@ publish = "$reg/o/web"
 
 [[changes]]
 name = "notes"
-files = ["**/*.md", "!guide.md"]
+files = ["README.md", "notes/**", "web/page.md"]
 checks = []
 
 [[changes]]
@@ -122,7 +122,7 @@ git rm -q notes/a.md && commit "one note less"
 skips "a note that is deleted is a change of notes"
 
 echo second >guide.md && commit "the guide"
-runs everything "Markdown that the repo names as code runs everything"
+runs everything "Markdown that the repo does not name as a note runs everything"
 before=$(main_of "$tmp/repo.git")
 echo broken >guide.md && commit "a broken guide"
 out=$(land)
@@ -132,9 +132,9 @@ git reset -q --hard "$before"
 
 echo third >README.md && echo second >code && commit "a note and code"
 runs everything "a change of a note and code runs everything"
-git mv code code.md && commit "code becomes a note"
+mkdir -p notes && git mv code notes/code.md && commit "code becomes a note"
 runs everything "a file that was code and is renamed to a note is a change of code"
-ln -s guide.md link.md && commit "a link"
+ln -s ../guide.md notes/link.md && commit "a link"
 runs everything "a link that is named as a note is not one"
 sed -i "s#\"pins/\*\"#\"pins/*\", \"crate.toml\"#" crate.toml && commit "crate.toml calls itself a pin"
 runs everything "a change of crate.toml runs everything, whatever crate.toml says of it"
@@ -152,6 +152,15 @@ echo third >pins/app && echo fourth >README.md && commit "a pin and a note"
 out=$(land)
 if grep -q "check ran: pins *$" <<<"$out"; then ok "two kinds in one change run what both need"
 else not_ok "two kinds in one change run what both need" "$out"; fi
+
+# "no check" is said of files that are named, never of all Markdown: what is forgotten must run more, not less
+before=$(main_of "$tmp/repo.git")
+sed -i "s#\"notes/\*\*\"#\"**/*.md\"#" crate.toml && commit "all Markdown is a note"
+out=$(land)
+if [ "$(main_of "$tmp/repo.git")" = "$before" ] && grep -q "crate: not landed" <<<"$out" && grep -q "name the folder or the file" <<<"$out"; then
+  ok "a crate.toml that calls all Markdown a note is refused, and says what to write"
+else not_ok "a crate.toml that calls all Markdown a note is refused, and says what to write" "$out"; fi
+git reset -q --hard "$before"
 
 # main moves under a note: what counts is what the note changes, not what main got meanwhile
 old=$(git rev-parse HEAD)

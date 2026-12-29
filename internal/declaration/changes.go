@@ -3,6 +3,7 @@ package declaration
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -11,24 +12,13 @@ import (
 // what is not said runs more, never less (internal/gate/needs.go).
 type Change struct {
 	Name   string   `toml:"name"`
-	Files  []string `toml:"files"`  // patterns of paths from the root: * within a folder, ** across folders, and ! first for the files it leaves out
+	Files  []string `toml:"files"`  // patterns of paths from the root: * within a folder, ** across folders
 	Checks []string `toml:"checks"` // the arguments scripts/check.sh runs with; an empty list says that no check reads such a file
 }
 
-// Holds says the file is of this kind: a pattern matches it, and none that starts with ! does.
+// Holds says the file is of this kind: one of its patterns matches it.
 func (c Change) Holds(file string) bool {
-	held := false
-	for _, p := range c.Files {
-		out, not := strings.CutPrefix(p, "!")
-		if !pattern(out).MatchString(file) {
-			continue
-		}
-		if not {
-			return false
-		}
-		held = true
-	}
-	return held
+	return slices.ContainsFunc(c.Files, func(p string) bool { return pattern(p).MatchString(file) })
 }
 
 var globs = strings.NewReplacer(`\*\*/`, `(?:.*/)?`, `\*\*`, `.*`, `\*`, `[^/]*`, `\?`, `[^/]`)
@@ -40,7 +30,8 @@ func pattern(glob string) *regexp.Regexp {
 var checkName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`)
 
 // checkChanges refuses a [[changes]] that does not say what it means: no name or one that two share, no files, a pattern that
-// crate would read in another way than its writer, or no checks key, since "none" must be said.
+// crate would read in another way than its writer, or no checks key, since "none" must be said. A kind that needs no check
+// names its files: crate cannot see that a test reads one, so a file that nobody thought of must run everything.
 func checkChanges(changes []Change) error {
 	seen := map[string]bool{}
 	for _, c := range changes {
@@ -51,19 +42,19 @@ func checkChanges(changes []Change) error {
 			return fmt.Errorf("crate.toml: two [[changes]] are named %s", c.Name)
 		}
 		seen[c.Name] = true
-		some := false
-		for _, p := range c.Files {
-			glob, not := strings.CutPrefix(p, "!")
-			some = some || !not
-			if glob == "" || strings.HasPrefix(glob, "/") || strings.HasPrefix(glob, "./") || strings.HasSuffix(glob, "/") || strings.ContainsAny(glob, `[]{}\!`) {
-				return fmt.Errorf("crate.toml: [[changes]] %s files %q: expected a path from the root, with *, ** or ?, and ! first for files to leave out (a folder is folder/**)", c.Name, p)
-			}
-		}
-		if !some {
+		if len(c.Files) == 0 {
 			return fmt.Errorf("crate.toml: [[changes]] %s names no files", c.Name)
 		}
 		if c.Checks == nil {
 			return fmt.Errorf("crate.toml: [[changes]] %s has no checks: name what scripts/check.sh runs for it, or checks = [] for nothing", c.Name)
+		}
+		for _, glob := range c.Files {
+			if glob == "" || strings.HasPrefix(glob, "/") || strings.HasPrefix(glob, "./") || strings.HasSuffix(glob, "/") || strings.ContainsAny(glob, `[]{}\!`) {
+				return fmt.Errorf("crate.toml: [[changes]] %s files %q: expected a path from the root, with *, ** or ? (a folder is folder/**)", c.Name, glob)
+			}
+			if first, _, _ := strings.Cut(glob, "/"); len(c.Checks) == 0 && strings.ContainsAny(first, "*?") {
+				return fmt.Errorf("crate.toml: [[changes]] %s files %q: a kind with no checks must not take in a file that nobody thought of: name the folder or the file it starts with, such as docs/**/*.md or README.md", c.Name, glob)
+			}
 		}
 		for _, check := range c.Checks {
 			if !checkName.MatchString(check) {

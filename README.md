@@ -269,7 +269,7 @@ inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
 
 [[changes]]                                # a kind of change that needs less than everything; any other runs everything
 name = "notes"
-files = ["**/*.md", "!content/**"]         # content/ is Markdown that counts as code
+files = ["README.md", "_well/**/*.md", "publicpersona.md"]   # each note by name: any other Markdown is code
 checks = []                                # what scripts/check.sh runs for it: nothing, so there is no check at all
 ```
 
@@ -363,8 +363,10 @@ The one place where a repo says which of its checks a kind of change needs. A re
 for each change.
 
 - `name`: what the log and the record call the kind
-- `files`: patterns of paths from the root. `*` stays in a folder, `**` crosses folders, `?` is one character. A pattern
-  that starts with `!` leaves files out, wherever it stands in the list. So `!` names the Markdown that counts as code
+- `files`: patterns of paths from the root. `*` stays in a folder, `**` crosses folders, `?` is one character
+  - a kind that needs no checks names its folders and files, and any file it does not name is code, because crate cannot see
+    that a test reads a `.md`: so a forgotten file runs more, never less. crate refuses `checks = []` with a pattern that
+    starts with a wildcard (`**/*.md`), and no pattern leaves files out
 - `checks`: the arguments `scripts/check.sh` runs with, as `postsubmit` names its sets. `[]` says that no check reads such a
   file. The key is needed, so "nothing" is always said
   - a run whose files are of several kinds gets the checks of all of them, in one call. So check.sh must take several
@@ -385,8 +387,8 @@ Everything runs, whatever `[[changes]]` says, when:
 - no check would run, and the land may make a version (`ship`)
 - git does not say what changed, or no file did
 
-The log says which of these it was. crate cannot see that a test reads a file: the repo must leave that file out with `!`. If
-it does not, a break lands, and the next change that runs everything fails on it.
+The log says which of these it was. If a repo names a file that a test does read, a break
+in it lands, and the next change that runs everything fails on it.
 
 ## The definition
 
