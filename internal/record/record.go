@@ -104,11 +104,13 @@ const (
 )
 
 // The verdicts of a step, and of a run. A fail is the change's own: it is wrong. A run that crate could not do (its
-// machine failed, not the change) is an error, never a fail.
+// machine failed, not the change) is an error, never a fail. A change from an update bot that does not apply on main is
+// stale: the bot made it from an older main, and makes it again from the new one, so it is neither a fail nor an error.
 const (
 	Pass  = "pass"
 	Fail  = "fail"
 	Error = "error"
+	Stale = "stale"
 )
 
 // VerdictOf is the verdict of a failure: a fail when err is marked as the change's own (internal/fault), an error for

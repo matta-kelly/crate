@@ -167,12 +167,27 @@ func (r *Repo) Leave(sha, why string) error {
 // commit status on GitHub.
 func (r *Repo) verdict(e Entry, as, why string, f failure) { r.verdictAs(e, as, why, record.Fail, f) }
 
+// offMain ends a change that does not apply on main, where says where (the files). A person's change is wrong: it
+// fails, and its pusher rebases it. A change from the intake is stale: its update bot made it from an older main, as a
+// bot that reads main once for a pass does when an earlier head of the same branch lands during the pass. crate never
+// resolves the conflict, as a merge queue never does: it says the event stale with the repo, so the bot's runner can
+// ask it to make the branch again from the new main at once.
+func (r *Repo) offMain(e Entry, where string) {
+	if e.Branch == "" {
+		r.verdict(e, "", "it does not apply on main"+where+"; rebase onto server/main and land again", failure{})
+		return
+	}
+	r.verdictAs(e, "", "stale: it does not apply on main"+where+"; its bot makes "+e.Branch+" again from the new main", record.Stale, failure{})
+	r.event(EventStale, e.Sha)
+}
+
 // failure is what a failed check says of itself: the step that failed and why. The land run that it ended says it
 // too, so a change that did not land is explained by the check's own output, not only by "its check failed".
 type failure struct{ check, reason string }
 
-// verdictAs is verdict with the verdict a change that does not land records: a fail, or an error when crate could not
-// check it. The land run's log_ref is the change's own log: its output from entering the queue to its verdict.
+// verdictAs is verdict with the verdict a change that does not land records: a fail, an error when crate could not
+// check it, or stale (offMain). The land run's log_ref is the change's own log: its output from entering the queue
+// to its verdict.
 func (r *Repo) verdictAs(e Entry, as, why, failed string, f failure) {
 	line, verdict, detail := notLandedPrefix+why, failed, record.Detail{
 		FailedCheck: f.check, Reason: f.reason, LogRef: record.Ref(r.entryLog(e.Sha))}

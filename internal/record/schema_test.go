@@ -116,6 +116,9 @@ func TestEveryKindOfLineFollowsTheContract(t *testing.T) {
 	Append(path, land, Total, 9*time.Second, Pass, Detail{Landed: strings.Repeat("d", 40)})
 	land.Run = ID()
 	Append(path, land, Total, 9*time.Second, Fail, Detail{FailedCheck: "test:a.sh", Reason: "a.sh: boom", LogRef: Ref(filepath.Join(dir, "queue", sha+".log"))})
+	// an update bot's change that does not apply on main: stale, with why and its log, as a fail has
+	land.Run = ID()
+	Append(path, land, Total, time.Second, Stale, Detail{Reason: "stale: it does not apply on main (pin)", LogRef: Ref(filepath.Join(dir, "queue", sha+".log"))})
 
 	all := lines(t, path)
 	if len(all) < 30 {
@@ -197,10 +200,12 @@ func TestTheContractRefusesWhatItShould(t *testing.T) {
 		t.Fatalf("a good line: %v", err)
 	}
 	for name, bad := range map[string]func(Line) Line{
-		"a land that passed, with no landed": func(l Line) Line { l.Landed = ""; return l },
-		"a failed total with no reason":      func(l Line) Line { l.Verdict = "fail"; l.FailedCheck = "x"; l.LogRef = "n:/a"; return l },
-		"a short sha":                        func(l Line) Line { l.Commit = "5859002"; return l },
-		"a layer the contract does not know": func(l Line) Line { l.Layer = "up"; return l },
+		"a land that passed, with no landed":   func(l Line) Line { l.Landed = ""; return l },
+		"a failed total with no reason":        func(l Line) Line { l.Verdict = "fail"; l.FailedCheck = "x"; l.LogRef = "n:/a"; return l },
+		"a stale total with no log_ref":        func(l Line) Line { l.Verdict = "stale"; l.FailedCheck = "x"; l.Reason = "r"; return l },
+		"a verdict the contract does not know": func(l Line) Line { l.Verdict = "skipped"; return l },
+		"a short sha":                          func(l Line) Line { l.Commit = "5859002"; return l },
+		"a layer the contract does not know":   func(l Line) Line { l.Layer = "up"; return l },
 		"a reason over 500 characters": func(l Line) Line {
 			l.Verdict, l.FailedCheck, l.LogRef, l.Reason = "fail", "x", "n:/a", strings.Repeat("x", 501)
 			return l

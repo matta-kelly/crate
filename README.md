@@ -627,12 +627,13 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 
 ### Whose fault
 
-A run ends in pass, fail or error (`internal/fault`).
+A run ends in pass, fail or error (`internal/fault`). A land ends in stale too.
 
 | Verdict | Means | Examples |
 | --- | --- | --- |
-| fail | The change is wrong | its crate.toml or services file, its dev image's build or smoke, its setup, an app's build or health, one of its four commands' exit, its check past `timeout`, a conflict |
+| fail | The change is wrong | its crate.toml or services file, its dev image's build or smoke, its setup, an app's build or health, one of its four commands' exit, its check past `timeout`, a person's change that does not apply on main |
 | error | crate's machine failed, so crate could not check it | podman, a pull, the network, a slot, a tree, the cache |
+| stale | The change is not wrong, only made from an older main: its update bot makes it again | a head from [the intake](#the-intake) that does not apply on main |
 
 - how crate decides: `record.VerdictOf(err)`, for each step and each run, in every layer
   - an error is a fail only when it is marked as the change's own (`fault.Change`, `fault.Own`)
@@ -641,7 +642,7 @@ A run ends in pass, fail or error (`internal/fault`).
     change, and a failure nobody marked is never blamed on a change
   - the failed step is the line's `failed_check`, and its reason names the machinery
     (`podman info did not finish within 30s`)
-  - a command that exits non-zero, a check past its `timeout`, and a land that does not apply stay fails
+  - a command that exits non-zero, a check past its `timeout`, and a person's land that does not apply stay fails
 - what `crate land` says
   - an error: `crate land: <sha> was not checked: crate could not check it, and the change is not at fault ... Land it
     again`
@@ -714,8 +715,16 @@ An update bot (Renovate) proposes each change as a branch on the repo's GitHub c
 - a head enters once (its change's log is kept). So one that landed or was refused is not checked again, and a new
   push to the branch is a new head
 - a head the door's rules keep out does not enter, and its status says why
-- a head refused for a conflict conflicts with main itself. Once that main is copied, the branch conflicts on
-  GitHub too, and the bot rebases it (Renovate's `rebaseWhen`, `conflicted` when it does not automerge): a new head
+- a head that does not apply on main itself is stale, not a fail. crate never resolves a conflict, as a merge queue
+  never does: the author makes the change again from the new main, and an update bot does that by itself
+  - why it happens: a bot's pass reads main once, and makes each branch's commit on it (Renovate does). When crate
+    lands an earlier head of the same branch during the pass, the next head changes the same line on a main without
+    that land
+  - the verdict: `crate: not landed: stale: it does not apply on main (<files>); its bot makes <branch> again from the
+    new main`. The record's land line says `stale`, with its reason and log_ref, as a fail does
+  - the event `stale`, with the repo ([Events](#events)): the server's watcher of it asks the bot for a pass over that
+    repo at once, so the branch is made again from the new main in about one pass, not at the bot's next timer
+  - a head that does not apply on a change ahead of it is not stale yet: it waits for that change to land or leave
 - a branch left out (a major) waits for a person to land it
 
 #### The status
@@ -723,7 +732,7 @@ An update bot (Renovate) proposes each change as a branch on the repo's GitHub c
 crate's verdict on a change from the intake is a commit status named `crate` on its head on GitHub, which the bot's
 pull request shows.
 
-- `pending` as it enters, then `success` (landed), `failure` (refused) or `error` (crate could not check it)
+- `pending` as it enters, then `success` (landed), `failure` (refused, or stale) or `error` (crate could not check it)
 - it logs in as crate's GitHub App
 - each post is on the record, layer `status`. A post that fails (no token, GitHub down) is recorded, and the change is
   decided all the same
@@ -931,6 +940,7 @@ and none is needed: each watcher's timer still runs.
 | --- | --- |
 | `published` | A release is whole in its registry, so an update bot can propose it. Said once, after the last push: for all the apps a new main publishes, for its declared images, for its declared artifacts, and for crate's own release |
 | `mirrored-<repo>` | The repo's main went to its GitHub copy, so a node that pulls it can sync |
+| `stale` | A head from [the intake](#the-intake) did not apply on the repo's main, so its update bot can make the branch again from the new main now. crate does not know the bot: the watcher does |
 
 `$CRATE_EVENTS` moves the folder, so a test's runs reach no watcher.
 
@@ -997,11 +1007,11 @@ layer between crate's lines and what Loki holds.
 | `layer` | always | the kind of run |
 | `run` | always | its id |
 | `step` | always | the step ([The steps](#the-steps)) |
-| `verdict` | always | `pass`, `fail` (the change is wrong) or `error` (crate could not judge it: its machine failed, or it stopped the run itself). See [Whose fault](#whose-fault) |
+| `verdict` | always | `pass`, `fail` (the change is wrong), `error` (crate could not judge it: its machine failed, or it stopped the run itself) or, on a land, `stale` (an update bot's change made from an older main). See [Whose fault](#whose-fault) |
 | `duration_s` | always | the step's seconds |
 | `repo`, `system`, `commit` | when the run has them | `commit` is the full sha the layer judged (below) |
 | `landed`, `changes`, `app`, `version`, `ref`, `branch` | where they apply | below |
-| `failed_check`, `reason`, `log_ref` | a fail or an error total line | below |
+| `failed_check`, `reason`, `log_ref` | a fail, an error or a stale total line | below |
 | `observed_at` | where it differs from `ts` | when the emitter saw the event. crate's own lines have none |
 
 There is no free-text note: what a note held is a field of its own.
@@ -1109,8 +1119,8 @@ In order. A step that does not run writes no line.
 duckdb -c "select step, median(duration_s) from '<bare>/crate/log.jsonl' where layer = 'check' group by step"
 # the last ten lands: commit, verdict, seconds from entering the queue to the verdict
 jq -r 'select(.layer == "land" and .step == "total") | [.commit[:12], .verdict, .duration_s] | @tsv' <bare>/crate/log.jsonl | tail
-# in Loki: what failed, and where its output is
-{source="crate"} | json | schema_version="1" | step="total" | verdict!="pass"
+# in Loki: what failed, and where its output is (a stale land is no failure: its bot makes it again)
+{source="crate"} | json | schema_version="1" | step="total" | verdict!~"pass|stale"
 ```
 
 ## Changing crate
