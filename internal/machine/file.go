@@ -91,6 +91,7 @@ func Read(path string) (*Config, error) {
 			Domain  string `toml:"domain"`
 		} `toml:"router"`
 	}
+	raw.Count = map[string]any{"postsubmit": int64(1)} // the one count a file may leave out
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&raw); err != nil {
 		var unknown *toml.StrictMissingError
 		if errors.As(err, &unknown) {

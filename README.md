@@ -432,7 +432,7 @@ crate does not know is an error. No file means the defaults.
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `[count] check`, `postsubmit`, `attempt` | 1 each | How many of each kind run at once |
+| `[count] check`, `postsubmit`, `attempt` | 1 each | How many of each kind run at once. A file must give `check` and `attempt` |
 | `[slice] memory` | `"25%"` | crate's memory line: a share (`"25%"`) or a size (`"8G"`) |
 | `[router] address` | `127.0.0.1` | The IP the workspace router listens on, such as the node's mesh address, so the node's proxy reaches it |
 | `[router] domain` | none | The name the node's proxy serves the router at, over HTTPS, under one wildcard name `*.<domain>` |

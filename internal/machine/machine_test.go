@@ -34,6 +34,7 @@ func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
 		domain string
 	}{
 		{"counts alone", counts, machine.Line{Percent: 25}, "127.0.0.1", ""},
+		{"no postsubmit count", "[count]\ncheck = 2\nattempt = 4\n", machine.Line{Percent: 25}, "127.0.0.1", ""},
 		{"a share", counts + "\n[slice]\nmemory = \"40%\"\n", machine.Line{Percent: 40}, "127.0.0.1", ""},
 		{"a size", counts + "\n[slice]\nmemory = \"8G\"\n", machine.Line{Bytes: 8 << 30}, "127.0.0.1", ""},
 		{"a router address", counts + "\n[router]\naddress = \"100.64.0.11\"\n", machine.Line{Percent: 25}, "100.64.0.11", ""},
@@ -118,6 +119,8 @@ func TestTheMachineFileRefusesACountItCannotUse(t *testing.T) {
 		{"a postsubmit count below 0", "[count]\ncheck = 1\npostsubmit = -2\nattempt = 1\n", "postsubmit", "-2"},
 		{"an attempt count not whole", "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1.5\n", "attempt", "1.5"},
 		{"a count that is a string", "[count]\ncheck = \"two\"\npostsubmit = 1\nattempt = 1\n", "check", "two"},
+		{"no check count", "[count]\nattempt = 1\n", "check", ""},
+		{"no attempt count", "[count]\ncheck = 1\n", "attempt", ""},
 		{"a count crate does not know", "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\nbuild = 2\n", "build", ""},
 	}
 	for _, row := range rows {
