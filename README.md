@@ -319,6 +319,11 @@ digest (`sha256:<hex>`). It runs in the tools member, from the checkout, with no
 - a source is an OCI repository, fetched by the digest with all it refers to, or an https URL, a file
 - before the check, and before each `crate run`, crate fetches each line into an OCI image layout. Each blob is proved
   by its digest
+- what is fetched is kept by its digest, in `$XDG_STATE_HOME/crate/kept-fetched`, for each check and `crate run` of the
+  account after it, so only a new pin asks its registry
+  - a pin is its source and its digest: the same digest at another source is asked of that source
+  - each blob is proved by its digest again as it goes to a check. One that is not its digest empties the folder, and is fetched
+  - above 1 GiB the folder is emptied. It is only a copy: it can be removed at any time
 - crate uses the account's own registry login, where podman keeps it: `REGISTRY_AUTH_FILE`, else
   `$XDG_RUNTIME_DIR/containers/auth.json`, else `~/.config/containers/auth.json`
 - the tools member reads the layout read-only at `/run/crate/fetched`, which `CRATE_FETCHED` names. It never sees the
@@ -1074,6 +1079,7 @@ In order. A step that does not run writes no line.
 | `hold` | the wait for a slot on the machine |
 | `image` | the dev image on this machine |
 | `services`, `tools`, `setup` | a check: `setup`, `services`, then `tools`. Else `tools`, then `setup` (a new tools member only) |
+| `fetch` | what `[tools] fetch` names, fetched for the check |
 | `build` | an app's built image (a check), one line for each app |
 | `app` | an app started until healthy, one line for each app |
 | `format`, `lint`, `types`, `test` | the repo's four commands |

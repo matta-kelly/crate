@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -73,6 +75,109 @@ func TestAFileIsKeptByItsDigestAndFetchedOnce(t *testing.T) {
 	}
 	if n := gets.Load(); n != 1 {
 		t.Errorf("the downloads: expected 1, got %d", n)
+	}
+}
+
+// What one fetch got, the next has without its source, in a layout of its own. The same digest at another source is asked of
+// that source, so a pin that names the wrong one is refused as before.
+func TestAFetchedItemIsKeptForTheNextLayout(t *testing.T) {
+	body := []byte("a tarball")
+	var gets atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gets.Add(1)
+		if r.URL.Path != "/a" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(body)
+	}))
+	defer srv.Close()
+	kept := filepath.Join(t.TempDir(), "kept")
+	get := func(path string) (string, error) {
+		f := fetch.Fetcher{Layout: t.TempDir(), Kept: kept}
+		err := f.Fetch(context.Background(), []fetch.Item{{Source: srv.URL + path, Digest: sum(body)}})
+		got, _ := os.ReadFile(blob(f.Layout, sum(body)))
+		return string(got), err
+	}
+	for range 3 {
+		if got, err := get("/a"); err != nil || got != string(body) {
+			t.Fatalf("expected %q, got %q, %v", body, got, err)
+		}
+	}
+	if n := gets.Load(); n != 1 {
+		t.Errorf("the downloads for three layouts: expected 1, got %d", n)
+	}
+	if _, err := get("/another"); err == nil {
+		t.Error("the same digest at a source that has it not: expected a refusal, got none")
+	}
+	// spoiled on the disk: it does not reach a layout, and is fetched and kept again
+	if err := os.Chmod(blob(kept, sum(body)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blob(kept, sum(body)), []byte("a tarbalL"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := gets.Load()
+	for range 2 {
+		if got, err := get("/a"); err != nil || got != string(body) {
+			t.Fatalf("after the kept one was spoiled: expected %q, got %q, %v", body, got, err)
+		}
+	}
+	if n := gets.Load() - before; n != 1 {
+		t.Errorf("the downloads after the kept one was spoiled: expected 1, got %d", n)
+	}
+}
+
+// Above its size, what is kept is emptied before the next is kept.
+func TestWhatIsKeptIsBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Repeat(r.URL.Path, 1000))
+	}))
+	defer srv.Close()
+	kept := filepath.Join(t.TempDir(), "kept")
+	for i := range 10 {
+		path := fmt.Sprintf("/%d", i)
+		f := fetch.Fetcher{Layout: t.TempDir(), Kept: kept, KeptMax: 5000}
+		if err := f.Fetch(context.Background(), []fetch.Item{{Source: srv.URL + path, Digest: sum([]byte(strings.Repeat(path, 1000)))}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(kept, "blobs", "sha256"))
+	if err != nil || len(entries) == 0 || len(entries) > 3 {
+		t.Errorf("the kept blobs of 2000 bytes, with 5000 at most: expected 1 to 3, got %d, %v", len(entries), err)
+	}
+}
+
+// Fetches at once, each with a layout of its own, share what is kept, while it is emptied under them too.
+func TestFetchesAtOnceShareWhatIsKept(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Repeat(r.URL.Path, 1000))
+	}))
+	defer srv.Close()
+	var items []fetch.Item
+	for i := range 10 {
+		path := fmt.Sprintf("/%d", i)
+		items = append(items, fetch.Item{Source: srv.URL + path, Digest: sum([]byte(strings.Repeat(path, 1000)))})
+	}
+	for _, max := range []int64{0, 5000} {
+		kept := filepath.Join(t.TempDir(), "kept")
+		var all sync.WaitGroup
+		for range 8 {
+			layout := t.TempDir()
+			all.Go(func() {
+				for range 5 {
+					if err := (fetch.Fetcher{Layout: layout, Kept: kept, KeptMax: max}).Fetch(context.Background(), items); err != nil {
+						t.Errorf("at most %d: %v", max, err)
+					}
+				}
+				for _, item := range items {
+					if data, err := os.ReadFile(blob(layout, item.Digest)); err != nil || sum(data) != item.Digest {
+						t.Errorf("at most %d: %s in the layout: %v", max, item.Source, err)
+					}
+				}
+			})
+		}
+		all.Wait()
 	}
 }
 
@@ -139,6 +244,23 @@ func TestAnArtifactIsFetchedByItsDigestWithAllItRefersTo(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(layout, "oci-layout")); err != nil {
 		t.Errorf("the layout: expected an OCI image layout, %v", err)
+	}
+
+	// kept, it needs no registry: with this one gone, another layout has the manifest and both blobs
+	kept := filepath.Join(t.TempDir(), "kept")
+	items := []fetch.Item{{Source: reg + "/o/app-quadlets", Digest: pushed.Digest}}
+	if err := (fetch.Fetcher{Layout: t.TempDir(), Kept: kept, Login: auth, Plain: ship.Plain}).Fetch(context.Background(), items); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("podman", "stop", "-t", "0", name).CombinedOutput(); err != nil {
+		t.Fatalf("the registry's stop: %v: %s", err, out)
+	}
+	layout = t.TempDir()
+	if err := (fetch.Fetcher{Layout: layout, Kept: kept, Plain: ship.Plain}).Fetch(context.Background(), items); err != nil {
+		t.Fatalf("with the registry gone: %v", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(layout, "blobs", "sha256")); err != nil || len(entries) != 3 {
+		t.Errorf("the blobs with the registry gone: expected 3, got %d, %v", len(entries), err)
 	}
 }
 

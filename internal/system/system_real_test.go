@@ -402,7 +402,7 @@ func TestNoToolsStillGetsNodeModulesAndToolsEnvReachesTheMember(t *testing.T) {
 }
 
 // [tools] fetch runs in the tools member, crate fetches what it prints outside it, and the member reads the layout
-// read-only by CRATE_FETCHED. Remove takes the layout away with the system.
+// read-only by CRATE_FETCHED. It is a step of the record. Remove takes the layout away with the system.
 func TestFetchPutsWhatTheCheckReadsInCrateFetched(t *testing.T) {
 	t.Parallel()
 	body := "a release"
@@ -410,7 +410,9 @@ func TestFetchPutsWhatTheCheckReadsInCrateFetched(t *testing.T) {
 	defer srv.Close()
 	h := sha256.Sum256([]byte(body))
 	hexed := hex.EncodeToString(h[:])
-	w := newWorld(t, worldOpts{Kind: system.Check, Fetch: "echo " + srv.URL + "/r.tar.gz sha256:" + hexed})
+	path := filepath.Join(t.TempDir(), "log.jsonl")
+	w := newWorld(t, worldOpts{Kind: system.Check, Fetch: "echo " + srv.URL + "/r.tar.gz sha256:" + hexed,
+		Record: record.Start(path, nil, record.Line{Layer: record.LayerCheck})})
 	w.up()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -422,6 +424,9 @@ func TestFetchPutsWhatTheCheckReadsInCrateFetched(t *testing.T) {
 	}
 	if res := w.run("sh", "-c", `touch "$CRATE_FETCHED/x"`); res.code == 0 {
 		t.Errorf("the layout inside: expected it read-only, but a write passed")
+	}
+	if log, err := os.ReadFile(path); err != nil || strings.Count(string(log), `"step":"fetch"`) != 1 {
+		t.Errorf("the record: expected one step fetch, got %v\n%s", err, log)
 	}
 	w.over()
 }

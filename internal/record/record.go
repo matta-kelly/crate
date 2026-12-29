@@ -90,6 +90,7 @@ const (
 	Services = "services"  // the network and each service's pod
 	Tools    = "tools"     // the tools member, made or started
 	Setup    = "setup"     // [tools] setup, on a new tools member only
+	Fetch    = "fetch"     // what [tools] fetch names, for a check
 	Build    = "build"     // an app's built image, for a check; its line's app is the app's name
 	App      = "app"       // an app, started until healthy; its line's app is the app's name
 	Artifact = "artifact"  // a declared artifact, built with its version, or kept from its check
