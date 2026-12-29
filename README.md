@@ -1056,6 +1056,8 @@ The logs' folder:
   or a Secret it mounts into a check or a workspace (an app's `dev.yaml`). The file is written through a
   mask (`internal/secrets`) that replaces each with `***`. What a repo's own check prints is the repo's: crate masks
   only the values it knows
+- in the record, the mask is on what a tool or a check said: a line's `reason`, and the name of a step that a check reports.
+  What crate writes itself (the repo, the system, the app) is as it is, though a password is the same word
 - the files are kept 30 days (`gate.OutputKeep`, as long as Loki keeps the line that names them). `crate apply`
   removes the older ones
 - the old place, `<bare>/crate/output/`, holds what was made before the logs had their own root. It is not written now,

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/matta-kelly/crate/internal/fault"
+	"github.com/matta-kelly/crate/internal/secrets"
 )
 
 // sha is a full commit sha, as every line of the record holds one.
@@ -253,5 +254,33 @@ func TestNoSecretReachesARunsOutputOrItsLines(t *testing.T) {
 		if !strings.Contains(string(data), "***") {
 			t.Errorf("%s: expected the secret masked as ***, got\n%s", file, data)
 		}
+	}
+}
+
+// A value held as a secret that is also a word (a development password that is the repo's name) is masked in what a tool said,
+// and in nothing that crate says itself, so the line keeps to the contract.
+func TestAMaskedValueLeavesWhatCrateWrites(t *testing.T) {
+	t.Cleanup(secrets.Hold("stateball", "services"))
+	path := filepath.Join(t.TempDir(), "log.jsonl")
+	r := Start(path, nil, Line{Layer: LayerWork, Repo: "stateball", System: "stateball-main", Commit: sha})
+	r.Step(Services).End(errors.New("password " + strings.Repeat("x", ReasonMax-16) + " stateball"))
+	r.Append("test:stateball", 0, Fail, "no login as stateball")
+	r.End(Fail, Detail{App: "stateball", Branch: "stateball", LogRef: "n:/stateball/work.log"})
+
+	lines := read(t, path)
+	step, test, total := lines[0], lines[1], lines[2]
+	for _, l := range lines {
+		if l.Repo != "stateball" || l.System != "stateball-main" {
+			t.Errorf("expected the repo and the system as they are, got %+v", l)
+		}
+	}
+	if step.Step != Services || total.App != "stateball" || total.Branch != "stateball" || total.LogRef != "n:/stateball/work.log" {
+		t.Errorf("expected what crate writes as it is, got %+v and %+v", step, total)
+	}
+	if strings.Contains(step.Reason, "stateb") || !strings.HasSuffix(step.Reason, "***") {
+		t.Errorf("expected the secret masked before the reason is cut, got %q", step.Reason)
+	}
+	if test.Step != "test:***" || test.Reason != "no login as ***" || total.FailedCheck != "test:***" || total.Reason != "no login as ***" {
+		t.Errorf("expected what the check said masked, got %+v and %+v", test, total)
 	}
 }

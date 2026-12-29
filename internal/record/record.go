@@ -382,12 +382,13 @@ func (r *Run) keep(line Line, step bool) {
 
 // Append writes one step of a run that the run did not start or time itself: its name, how long it took, its verdict
 // and, for a failure, its reason. A check reports its own sub-steps this way (a crate-step: line on its output), so
-// they reach the run's log and the journal (Journal) without joining the run's summary. A nil Run records nothing.
+// they reach the run's log and the journal (Journal) without joining the run's summary. The name is the check's text, so it is
+// masked as a reason is. A nil Run records nothing.
 func (r *Run) Append(step string, d time.Duration, verdict, reason string) {
 	if r == nil {
 		return
 	}
-	line := r.line(step, d, verdict, reason)
+	line := r.line(secrets.MaskString(step), d, verdict, reason)
 	r.keep(line, false)
 	appendLine(r.path, line)
 }
@@ -436,8 +437,10 @@ func Summary(lines []Line) string {
 	return out
 }
 
-// Clip is s on one line, at most ReasonMax characters: its start, then "...", when it is longer.
+// Clip is s as a reason: text from a tool, so with each secret crate holds masked, on one line, at most ReasonMax
+// characters: its start, then "...", when it is longer.
 func Clip(s string) string {
+	s = secrets.MaskString(s) // before the cut, which could leave a part of one
 	s = strings.Join(strings.Fields(strings.ReplaceAll(strings.TrimSpace(s), "\n", " | ")), " ")
 	runes := []rune(s)
 	if len(runes) <= ReasonMax {
@@ -518,7 +521,6 @@ func appendLine(path string, line Line) {
 	if err != nil {
 		return
 	}
-	data = []byte(secrets.MaskString(string(data))) // a reason is text from a tool: no value crate holds as a secret in it
 	if Journal {
 		toJournal(data)
 	}
