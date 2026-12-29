@@ -282,12 +282,12 @@ with no tables.
 | `crate` | refused | `"5"`. Any other value is refused |
 | `name` | refused | The repo's name: its workspace's and its dev image's |
 | `services` | no services | The services file |
-| `image` | the change fails (`crate.toml names no image`) | The image the check's tools member runs: `"dev"`, the repo's dev image, or an image ref |
+| `image` | the change fails (`crate.toml names no image`) | The image the check's tools member runs: `"dev"`, the repo's dev image, or an image ref. It holds `just` ([How the queue works](#how-the-queue-works)) |
 | `timeout` | 900 | The check's limit, in seconds |
 | `batch` | 4 | The most changes one run of the queue checks |
 | `ship` | no versions | How a version ships: `npm` or `source` ([The merge queue](#the-merge-queue)) |
 | `packages` | `"."` | The package folders that get versions, separated by spaces |
-| `postsubmit` | no postsubmit | The command of the slow sets, run after main moves |
+| `postsubmit` | no postsubmit | The slow sets, as arguments to `scripts/check.sh`, run after main moves. A repo with no `scripts/check.sh` can have none |
 | `postsubmit_timeout` | 3600 | postsubmit's limit, in seconds |
 | `[tools] setup` | no setup | Runs when the tools member is made, and when a `[dev] inputs` file (a lockfile) changes |
 | `[tools] volumes` | `["node_modules"]` | The checkout's folders kept in volumes |
@@ -588,8 +588,11 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
     A change that lands is kept as refs/landed/<sha>, at the main commit it landed as: the verdict a client reads
 ```
 
-- the check: `scripts/check.sh` in a workspace of kind check (its services, its tools member on the repo's `image`,
-  its built apps), with `CHECK_BASE` the run's base, within `timeout` seconds (900 by default)
+- the check: `just format`, `just lint`, `just types` and `just test`, from the repo's root, in a workspace of kind check
+  (its services, its tools member on the repo's `image`, its built apps), within `timeout` seconds in all (900 by default)
+  - each runs though one before it failed, and is a step of its own on the record. Any exit but 0 fails the change. So
+    does a command that the justfile lacks, or an image with no `just`
+  - a repo with a `scripts/check.sh` is checked by that alone, with `CHECK_BASE` the run's base
 - the workflows rule: crate is the only build and check of a repo it serves, so GitHub never holds a second check that
   can disagree with the gate
   - a run whose changes add or change a GitHub Actions workflow (`.github/workflows/*.yml` or `*.yaml`) that does more
@@ -625,7 +628,7 @@ A run ends in pass, fail or error (`internal/fault`).
 
 | Verdict | Means | Examples |
 | --- | --- | --- |
-| fail | The change is wrong | its crate.toml or services file, its dev image's build or smoke, its setup, an app's build or health, its check.sh's exit, its check past `timeout`, a conflict |
+| fail | The change is wrong | its crate.toml or services file, its dev image's build or smoke, its setup, an app's build or health, a command's or its check.sh's exit, its check past `timeout`, a conflict |
 | error | crate's machine failed, so crate could not check it | podman, a pull, the network, a slot, a tree, the cache |
 
 - how crate decides: `record.VerdictOf(err)`, for each step and each run, in every layer
@@ -635,7 +638,7 @@ A run ends in pass, fail or error (`internal/fault`).
     change, and a failure nobody marked is never blamed on a change
   - the failed step is the line's `failed_check`, and its reason names the machinery
     (`podman info did not finish within 30s`)
-  - a check script that exits non-zero, a check past its `timeout`, and a land that does not apply stay fails
+  - a command or a check script that exits non-zero, a check past its `timeout`, and a land that does not apply stay fails
 - what `crate land` says
   - an error: `crate land: <sha> was not checked: crate could not check it, and the change is not at fault ... Land it
     again`
@@ -808,7 +811,7 @@ test = "tests/image.sh"                            # run in each build, no netwo
   - the build makes no `/etc/hostname` of its own (`--no-hostname`), so a `RUN` step that writes one keeps it
   - the same commit builds the same image anywhere
   - crate runs only `podman build`: no command of the repo's runs on the machine
-- the check: a run whose changes touch an image's inputs builds it, after `scripts/check.sh` passes. It keeps it on
+- the check: a run whose changes touch an image's inputs builds it, after the check passes. It keeps it on
   this machine as `localhost/crate-<repo>-image-<name>:<hash of its inputs>`, once its test passed. A build that fails
   refuses the change. As with an app, what is kept is used only when the commit it was built from is on main
 - the test: `test`, a shell command, runs in each build, with no network, at `/tmp/test`, the commit's tree. The image
@@ -847,7 +850,7 @@ package = "."                                # the package whose versions it shi
   - the recipe proves what it builds: a stage that runs the program and compares what it says with `VERSION` fails the
     build when they differ
 - the check: a run whose changes make a version of the package (the release's rule, from the commit types) builds the
-  artifact with that version, after `scripts/check.sh` passes. It keeps it in `<bare>/crate/artifacts/kept`. A build
+  artifact with that version, after the check passes. It keeps it in `<bare>/crate/artifacts/kept`. A build
   that fails refuses the change. A run that makes no version builds nothing
 - the artifact: `<publish>:<version>`, artifact type `application/vnd.<name>.v1`
   - one layer, `<name>.tar.gz` (`application/vnd.oci.image.layer.v1.tar+gzip`), with each file the same bytes for the
@@ -874,7 +877,7 @@ check packs the tarball ─► green main tags the version ─► crate npm puts
 ```
 
 - the pack: a check whose run makes a version of a package (the release's rule, from the commit types) packs it,
-  after `scripts/check.sh` passes, in the tools member that ran it
+  after the check passes, in the tools member that ran it
   - `npm pkg set version=<version>`, then `npm pack`, in the package's folder
   - `npm pack` runs the package's own `prepack`, so a package whose files are built (`dist/`) builds them there,
     whatever sets the check ran
@@ -1032,8 +1035,8 @@ There is no free-text note: what a note held is a field of its own.
 A fail or an error total line says three more things.
 
 - `failed_check`: the step that failed. A check's own `test:<script>` step (a `crate-step:` line, below) when one
-  failed, else the crate step (`setup`, `check`, `push`, `attach`, ...). A run with no step that failed names its
-  layer
+  failed, else the first crate step that did (`setup`, `lint`, `check`, `push`, `attach`, ...). A run with no step that
+  failed names its layer
 - `reason`: one line, at most 500 characters, of what broke and what to do
   - for a check or a postsubmit: the first failure its output marks, with its message and "(and N more)". The marks:
     a Go test's `--- FAIL: <Test>` with its indented lines (a nested subtest too), a `panic:`, a TAP or bats `not ok`
@@ -1084,7 +1087,8 @@ In order. A step that does not run writes no line.
 | `services`, `tools`, `setup` | a check and a postsubmit: `setup`, `services`, then `tools`. Else `tools`, then `setup` (a new tools member only) |
 | `build` | an app's built image (a check and a postsubmit), one line for each app |
 | `app` | an app started until healthy, one line for each app |
-| `check` | `scripts/check.sh` |
+| `format`, `lint`, `types`, `test` | the repo's four commands |
+| `check` | `scripts/check.sh`, in a repo that has one |
 | `test:<script>` | a step the check reports itself (below) |
 | `revert` | postsubmit's revert of a red main |
 | `artifact` | a declared artifact, built with its version, or kept from its check |

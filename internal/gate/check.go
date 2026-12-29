@@ -167,9 +167,9 @@ func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refus
 	return ctx.Err()
 }
 
-// trial is one run of a repo's scripts/check.sh with args, in a system of kind and name, made from the checkout dir, with the
-// apps it names built and the others from the images their inputs made before. Up and the check together stop at limit. Each
-// step goes on rec.
+// trial is one run of a repo's check, in a system of kind and name, made from the checkout dir, with the apps it names
+// built and the others from the images their inputs made before. Up and the check together stop at limit. args are the sets
+// a postsubmit gives scripts/check.sh. Each step goes on rec.
 type trial struct {
 	kind, name, dir string
 	decl            declaration.Declaration
@@ -291,19 +291,45 @@ func (r *Repo) specOf(ctx context.Context, t trial) (system.Spec, error) {
 		Out: t.out, Record: t.rec, Apps: apps, Kept: kept}, nil
 }
 
-// check runs scripts/check.sh in the system's tools member, as a step whose reason, when it fails, is what the check printed.
-// failed is the error of a run that could not go on, or was stopped.
+// commands are the four that check a repo, each a recipe of its justfile.
+var commands = []string{"format", "lint", "types", "test"}
+
+// check runs the repo's check in the system's tools member: scripts/check.sh, or, in a repo with none, the four commands.
+// Each runs though one before it failed, so one run shows every fault, and the first that failed is the check's. Only a
+// stop, or a podman that could not run one, ends them. failed is the error of a run that could not go on, or was stopped.
 func (t trial) check(ctx context.Context, s *system.System, failed func(error) error) error {
-	if info, err := os.Stat(filepath.Join(t.dir, "scripts", "check.sh")); err != nil || info.Mode().Perm()&0o111 == 0 {
-		return t.say(fault.Change(errors.New("scripts/check.sh is missing, or not executable")))
+	if info, err := os.Stat(filepath.Join(t.dir, "scripts", "check.sh")); err == nil {
+		if info.Mode().Perm()&0o111 == 0 {
+			return t.say(fault.Change(errors.New("scripts/check.sh is not executable")))
+		}
+		return t.step(ctx, s, failed, record.Check, append([]string{"scripts/check.sh"}, t.args...))
 	}
-	step := t.rec.Step(record.Check)
-	// what the check printed: the end of it, and each crate-step: line's own lines
+	if t.decl.Postsubmit != "" {
+		return t.say(fault.Change(errors.New("postsubmit names sets of scripts/check.sh, which is not there: take postsubmit out of crate.toml")))
+	}
+	var verdict error
+	for _, name := range commands {
+		err := t.step(ctx, s, failed, name, []string{"just", name})
+		if verdict == nil {
+			verdict = err
+		}
+		if ctx.Err() != nil || err != nil && !fault.IsChange(err) {
+			break
+		}
+	}
+	return verdict
+}
+
+// step runs argv in the system's tools member, as the step name, whose reason, when it fails, is what it printed.
+func (t trial) step(ctx context.Context, s *system.System, failed func(error) error, name string, argv []string) error {
+	step := t.rec.Step(name)
+	// what it printed: the end of it, and each crate-step: line's own lines
 	said := &lastLines{}
 	steps := &stepWriter{out: t.out, rec: t.rec, tail: said}
-	code, err := s.Run(ctx, append([]string{"scripts/check.sh"}, t.args...), nil, nil, steps, io.MultiWriter(t.out, said))
+	code, err := s.Run(ctx, argv, nil, nil, steps, io.MultiWriter(t.out, said))
 	steps.flush()
 	said.flush()
+	what := strings.Join(argv, " ")
 	switch {
 	case ctx.Err() != nil:
 		// past its limit is the change's own, and any other stop is crate's: the step says which, as the run does
@@ -313,9 +339,11 @@ func (t trial) check(ctx context.Context, s *system.System, failed func(error) e
 		}
 		step.EndWith(err, reason)
 		return err
-	case err == nil && code >= 125 && code <= 127:
-		// podman exec keeps 125 to 127 for its own failures: check.sh is there and executable (above)
-		err = fmt.Errorf("podman exec exited %d: podman could not run scripts/check.sh", code)
+	case err == nil && (code == 125 || name == record.Check && (code == 126 || code == 127)):
+		// podman exec keeps 125 for its own failure, and 126 and 127 for a program that is not there or cannot run.
+		// check.sh is there and executable. A just that is not there is the image's lack, and a recipe ends with 127 for a
+		// program it does not find: both are the change's
+		err = fmt.Errorf("podman exec exited %d: podman could not run %s", code, what)
 	}
 	if err != nil {
 		step.End(err)
@@ -324,9 +352,9 @@ func (t trial) check(ctx context.Context, s *system.System, failed func(error) e
 	if code != 0 {
 		reason := said.whole()
 		if reason == "" {
-			reason = fmt.Sprintf("scripts/check.sh exited %d and printed nothing", code)
+			reason = fmt.Sprintf("%s exited %d and printed nothing", what, code)
 		}
-		err := fault.Change(fmt.Errorf("scripts/check.sh exited %d", code))
+		err := fault.Change(fmt.Errorf("%s exited %d", what, code))
 		step.EndWith(err, reason)
 		return err
 	}

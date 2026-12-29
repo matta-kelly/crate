@@ -342,6 +342,75 @@ if [ -z "$left" ] && "$engine" volume exists crate-repo-check-0-node-modules; th
   ok "the check leaves nothing but its kept volume"
 else not_ok "the check leaves nothing but its kept volume" "left: $left"; fi
 
+# a repo with no scripts/check.sh is checked by its four commands, run by the just of its image: here the one that runs this
+# suite, on an image with a C library for it
+mkdir -p "$tmp/image" && cp "$(command -v just)" "$tmp/image/just"
+printf 'FROM docker.io/library/postgres:17.10\nCOPY just /usr/bin/just\n' >"$tmp/image/Containerfile"
+"$engine" build -q -t localhost/crate-test/just "$tmp/image" >/dev/null
+four() { # the repo of setup, with a justfile in the place of its script
+  setup
+  git rm -qr scripts
+  printf 'crate = "5"\nimage = "localhost/crate-test/just"\n' >crate.toml
+  printf '%s:\n    @echo ran %s\n' format format lint lint types types test test >justfile
+  git add -A && git commit -qm "chore: the four commands"
+}
+# refused <what> <steps> <text>...: HEAD does not land, its check has those steps, and the push says each text
+refused() {
+  local what=$1 want=$2 before text missing=
+  shift 2
+  before=$(main_of "$tmp/repo.git")
+  out=$(land)
+  for text in "$@"; do grep -qF -- "$text" <<<"$out" || missing="$missing [$text]"; done
+  if [ -z "$missing" ] && [ "$(main_of "$tmp/repo.git")" = "$before" ] && [ "$(steps check)" = "$want" ]; then ok "$what"
+  else not_ok "$what" "missing:$missing steps: $(steps check)
+$out"; fi
+}
+ready="image:pass hold:pass tools:pass"
+
+four
+out=$(land)
+if grep -q "crate: landed" <<<"$out" && [ "$(steps check)" = "$ready format:pass lint:pass types:pass test:pass total:pass" ] &&
+  [ "$(grep -c "ran \(format\|lint\|types\|test\) *$" <<<"$out")" = 4 ]; then
+  ok "a repo with no scripts/check.sh lands by its four commands, each a step of its own"
+else not_ok "a repo with no scripts/check.sh lands by its four commands, each a step of its own" "steps: $(steps check)
+$out"; fi
+
+four
+cat >justfile <<'JUST'
+format:
+    @echo "a.py is not formatted"; exit 1
+lint:
+    no-such-linter
+types:
+    @echo ran types
+test:
+    @echo "crate-step: test:a.sh 1.0 pass"
+JUST
+git commit -qam "red"
+refused "each command runs when one before it failed, and the refusal names the first that did" \
+  "$ready format:fail lint:fail types:pass test:a.sh:pass test:pass total:fail" \
+  "crate: it failed at format: a.py is not formatted" "no-such-linter: " "crate: not landed"
+
+four
+sed -i '/types/d' justfile && git commit -qam "no types"
+refused "a repo that lacks one of the four is refused, by its name" \
+  "$ready format:pass lint:pass types:fail test:pass total:fail" \
+  "crate: it failed at types: error: Justfile does not contain recipe \`types\`"
+
+four
+printf 'crate = "5"\nimage = "%s"\n' "$alpine" >crate.toml && git commit -qam "no just"
+refused "an image with no just is the change's fault, and the refusal says so" \
+  "$ready format:fail lint:fail types:fail test:fail total:fail" "crate: it failed at format: " "executable file \`just\` not found"
+
+four
+sed -i 's/@echo ran lint/@sleep 60/' justfile && echo 'timeout = "3"' >>crate.toml && git commit -qam "slow"
+refused "the four share the check's limit, and none starts after it" "$ready format:pass lint:fail total:fail" \
+  "crate: it failed at lint: the check ran past its limit of 3s"
+
+four
+echo 'postsubmit = "slow"' >>crate.toml && git commit -qam "a postsubmit"
+refused "a postsubmit with no scripts/check.sh to run it is refused" "$ready total:fail" "take postsubmit out of crate.toml"
+
 # the README says how a first version is set
 if grep -Eq 'git( -C [^ ]+)? tag ' "$repo/README.md"; then ok "the README gives the command that sets a first version"
 else not_ok "the README gives the command that sets a first version"; fi

@@ -92,7 +92,7 @@ const (
 	Setup    = "setup"     // [tools] setup, on a new tools member only
 	Build    = "build"     // an app's built image, for a check or postsubmit; its line's app is the app's name
 	App      = "app"       // an app, started until healthy; its line's app is the app's name
-	Check    = "check"     // scripts/check.sh
+	Check    = "check"     // scripts/check.sh; in a repo with none, format, lint, types and test, each a step of its own
 	Revert   = "revert"    // postsubmit's revert of a red main
 	Artifact = "artifact"  // a declared artifact, built with its version, or kept from its check
 	Pack     = "pack"      // a package packed with its version (npm pack), in a check, for ship = "npm"

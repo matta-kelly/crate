@@ -20,7 +20,7 @@ import (
 
 // The npm ship (ship = "npm"): each version of a package goes to npm as the tarball its check packed, so what npm
 // serves is what crate checked, and nothing on GitHub builds or checks it again. A check whose run makes a version of
-// a package packs it, after scripts/check.sh passes, in the tools member that ran it: npm pkg set version=<version>,
+// a package packs it, after the check passes, in the tools member that ran it: npm pkg set version=<version>,
 // then npm pack, so the package's own prepack runs on the checked tree. The tarball is kept; a pack that fails refuses
 // the change. The release that tags the version starts the attach, from a process of its own (crate npm <bare>): the
 // kept tarball goes on the tag's GitHub release, made a draft and published once the file is on it, and the repo's
