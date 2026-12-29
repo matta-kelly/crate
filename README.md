@@ -233,11 +233,8 @@ The checks of the 14 repos of crate's own runs pass without any of these.
 The 14 repos' definitions set none of these, and three have `io.containers.sdnotify`. A check plays
 the definition production runs, so crate does not refuse it there.
 
-crate does not rename a definition's volumes and secrets. In a workspace, a `persistentVolumeClaim` and a secret are
-still the account's own volume and secret, as in production. All the workspaces of the repo share them, and so does
-the node's own app if it runs on the same account. Examples: board's `board-data`, loke's `loke-data`,
-sysmantic-shop-tools' `sst-state`, and hearsay-bay's `hearsay-bay` secret. Private volumes for a workspace are a
-change of their own.
+crate does not rename a secret that dev.yaml does not hold. In a workspace it is still the account's own podman secret of
+that name, as in production. A `persistentVolumeClaim` is the workspace's own volume ([The definition](#the-definition)).
 
 ## crate.toml
 
@@ -374,6 +371,13 @@ podman plays by hand (`podman kube play`) and under systemd (a `.kube` Quadlet).
   - each name podman keeps is the workspace's and the app's: the Pod is `<workspace>-<app>`, and each Secret is
     `<workspace>.<app>.<its name>` (also a secret volume's, which podman makes as a volume of that name)
   - so two workspaces never meet, and two apps' secrets of one name never meet
+  - each `persistentVolumeClaim` is the volume `<workspace>.<claim>`, which crate makes before the apps, with the
+    workspace's labels. Two apps of the workspace that name one claim share it, as two units of a node do. A claim with a
+    dot is refused, since it could meet a secret volume's name
+  - a workspace's claimed data lives through everything but its end: an `up`, an edit, an app made again, a stop by the
+    clean-up. It goes with the rest of the workspace at its `down`, its land, and the clean-up's removal. A check's goes
+    at the check's end, so each check starts with its claims empty
+  - production plays app.yaml as it is, so there the claim is the node's own volume
 - the binding: each key app.yaml names, a deploy must give. podman refuses a play that lacks one, and names it
 - a check: the app's `build`, the image that ships, takes the place of each image that ends in
   `:VERSION`. It runs as the definition says production runs it
@@ -1159,6 +1163,7 @@ test.
 | `kube play` lets a container's `envFrom` win over its `env`, where Kubernetes lets `env` win | `TestANamePassedByNameWinsOverEnvFrom` |
 | An init container runs at each start only by the annotation `io.podman.annotations.init.container.type: always` | `TestAnEditRestartsTheApp` |
 | `kube play` takes a volume that is there with its data, and `--replace` and `pod rm` leave it | `TestCase7AStoppedPostgresKeepsItsRows` |
+| `kube play` mounts the volume that crate made for a claim, and makes none of the claim's own name | `TestCase10AClaimIsTheWorkspacesOwnUntilItsEnd` |
 | `pod stop -t 10` lets Postgres end well | `TestCase7AStoppedPostgresKeepsItsRows` |
 | A secret gives its value back (`secret inspect --showsecret`), and `create --replace` changes it | `TestAnEditRestartsTheApp` |
 | An overlay mount (`:O`) of a check's base keeps what the check writes out of the volume | `TestACheckRunsSetupOncePerKey` |

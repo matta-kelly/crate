@@ -97,17 +97,17 @@ func TestAWorkspaceRefusesAnImagePullSecretAndADeviceInTheResources(t *testing.T
 	}
 }
 
-// In a workspace what a definition names of volumes and secrets is the account's own, as in production and as before: the
-// names pass through as they are, shared by the repo's workspaces.
-func TestAWorkspaceKeepsTheNamesOfTheDefinitionsClaimsAndSecrets(t *testing.T) {
+// In a workspace a secret that dev.yaml does not hold is the account's own, as in production: its name passes through as it
+// is. A claim is the workspace's own (claims_test.go).
+func TestAWorkspaceKeepsTheNameOfASecretThatDevYamlDoesNotHold(t *testing.T) {
 	dev := &Dev{Image: "dev:1", Checkout: "/r", Command: "true"}
-	text := foreignPod("  volumes:\n    - name: v\n      persistentVolumeClaim: { claimName: board-data }\n    - name: s\n      secret: { secretName: the-accounts }\n",
+	text := foreignPod("  volumes:\n    - name: s\n      secret: { secretName: the-accounts }\n",
 		"      env:\n        - { name: W, valueFrom: { secretKeyRef: { name: the-accounts, key: K } } }\n")
 	got, err := render(text, nil, "sys", "hello", "img", dev)
 	if err != nil {
 		t.Fatalf("expected the names passed through, got %v", err)
 	}
-	for _, want := range []string{"claimName: board-data", "secretName: the-accounts", "name: the-accounts,"} {
+	for _, want := range []string{"secretName: the-accounts", "name: the-accounts,"} {
 		if !strings.Contains(got.Document, want) {
 			t.Errorf("expected %q as it is, got\n%s", want, got.Document)
 		}

@@ -56,6 +56,7 @@ type Render struct {
 	Health    bool     // the app's container has a livenessProbe, which podman runs as its health check
 	Secrets   []string // the podman secrets the play makes, one per Secret: <system>.<app>.<its name>
 	Files     []string // those of them that the Pod mounts as files: podman makes a volume of the same name for each
+	Claims    []string // the volumes of its persistentVolumeClaims, each the system's own: <system>.<claim>
 	Values    []string // each value of those Secrets, as the check will hold it: crate masks them in the run's output
 }
 
@@ -147,6 +148,11 @@ func render(definition, values []byte, system, name, image string, dev *Dev) (Re
 		}
 	}
 	ownVolumes(spec, system)
+	claims, err := ownClaims(spec, system)
+	if err != nil {
+		return Render{}, err
+	}
+	out.Claims = claims
 	if dev != nil {
 		if err := refuseHost(root, spec); err != nil {
 			return Render{}, err
@@ -227,6 +233,33 @@ func ownVolumes(spec *yaml.Node, system string) (changed bool) {
 	return changed
 }
 
+// ownClaims names the volume of each persistentVolumeClaim of a Pod's spec <system>.<claim>, and gives those names, each
+// once. podman would make a volume of the claim's name alone, which every workspace of the repo and every check would share:
+// so each is the system's own, made with its labels before its apps (plan), and gone at its end. A claim with a dot is
+// refused, as <system>.<claim> could then be a secret volume's name (<system>.<app>.<its name>). Production plays the
+// definition as it is, so there the claim is the node's own volume.
+func ownClaims(spec *yaml.Node, system string) (claims []string, err error) {
+	volumes := field(spec, "volumes")
+	if volumes == nil {
+		return nil, nil
+	}
+	for _, v := range volumes.Content {
+		claim := field(v, "persistentVolumeClaim")
+		if claim == nil {
+			continue
+		}
+		name := scalar(claim, "claimName")
+		if strings.Contains(name, ".") {
+			return nil, fmt.Errorf("%s: the claim %s has a dot: a workspace names its volume <workspace>.<claim>, so a claim with no dot never meets a secret volume's name", DefinitionFile, name)
+		}
+		setScalar(claim, "claimName", system+"."+name)
+		if !slices.Contains(claims, system+"."+name) {
+			claims = append(claims, system+"."+name)
+		}
+	}
+	return claims, nil
+}
+
 // allowedAnnotations are the annotations a definition's Pod may carry in a workspace: those the repos' definitions use.
 // io.containers.sdnotify only says when systemd calls the unit ready. Any other is refused, whichever its name: a
 // podman annotation sets a container's seccomp profile, privileged mode, user namespace or ulimits, and a Kubernetes
@@ -288,8 +321,7 @@ func refuseHost(root, spec *yaml.Node) error {
 // refuseDevices refuses an imagePullSecrets, which names a secret of the account's own store, and a resources key but cpu
 // and memory: podman 5.4.2's kube play reads the keys of resources.limits as device names (a CDI device,
 // "vendor.com/class=name", is set up for the container, and one it cannot resolve fails the start: tried), so a definition
-// could pass a device through. The volume claims and the secrets a definition names are not touched: in a workspace they
-// are the account's own, as in production and as before. A definition in a check is the one production runs.
+// could pass a device through. A definition in a check is the one production runs.
 func refuseDevices(spec *yaml.Node, containers []*yaml.Node) error {
 	if field(spec, "imagePullSecrets") != nil {
 		return fmt.Errorf("%s: a workspace refuses imagePullSecrets: it names a secret of the account's own store", DefinitionFile)

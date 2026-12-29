@@ -86,6 +86,7 @@ func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
 	}
 	var routes []router.Route
 	var apps []part // after all the builds, which are one after the other
+	var claims []string
 	for _, sh := range src.apps {
 		if !s.runs(sh.app) {
 			continue
@@ -99,9 +100,18 @@ func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
 		}
 		apps = append(apps, in(record.App, sh.app.Name, s.appParts(src, sh.app, render)...)...)
 		p.secrets = append(p.secrets, render.Secrets...)
+		for _, claim := range render.Claims {
+			if !slices.Contains(claims, claim) {
+				claims = append(claims, claim)
+			}
+		}
 		for _, port := range render.Ports {
 			routes = append(routes, router.Route{Name: port.Name, Target: render.Pod, Port: port.Port})
 		}
+	}
+	// each claim's volume once, before the apps, which start side by side: two apps that name one claim share it
+	for _, claim := range claims {
+		p.parts = append(p.parts, s.createPart(volumeKind, claim, ""))
 	}
 	p.parts = append(p.parts, apps...)
 	if s.kind == Work {
