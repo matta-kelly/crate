@@ -266,6 +266,11 @@ inputs = ["src", "package.json", "pnpm-lock.yaml"]   # the shared paths it reads
 
 [dev]                                      # the dev image: the paths its hash covers
 inputs = [".crate/Containerfile", "pnpm-lock.yaml", "package.json"]
+
+[[changes]]                                # a kind of change that needs less than everything; any other runs everything
+name = "notes"
+files = ["**/*.md", "!content/**"]         # content/ is Markdown that counts as code
+checks = []                                # what scripts/check.sh runs for it: nothing, so there is no check at all
 ```
 
 A key crate does not know is an error that names it.
@@ -299,6 +304,7 @@ with no tables.
 | `[[apps]]` | no apps | The repo's apps (below) |
 | `[[images]]` | none | Images the repo publishes for a node or another repo to pin ([Declared images](#declared-images)) |
 | `[[artifacts]]` | none | Programs the repo publishes at each version, for a node to pin ([Declared artifacts](#declared-artifacts)) |
+| `[[changes]]` | every change runs everything | The kinds of change that need less than everything ([below](#changes)) |
 
 Version 5 refuses the keys of older versions, each with what takes its place: `[app]`, `ship = "image"`, and an
 app's `env`, `health`, `ports`, `needs`, `quadlets` or `deploy`. `ship` names only how a version ships. An app with
@@ -350,6 +356,37 @@ Each app is its own Pod, built, played and shipped on its own.
   (`<port>--<workspace>`)
 - a built app needs at least one port
 - the dev image needs the tool a livenessProbe calls (`wget`) when the dev server runs it
+
+### [[changes]]
+
+The one place where a repo says which of its checks a kind of change needs. A repo with no `[[changes]]` runs everything
+for each change.
+
+- `name`: what the log and the record call the kind
+- `files`: patterns of paths from the root. `*` stays in a folder, `**` crosses folders, `?` is one character. A pattern
+  that starts with `!` leaves files out, wherever it stands in the list. So `!` names the Markdown that counts as code
+- `checks`: the arguments `scripts/check.sh` runs with, as `postsubmit` names its sets. `[]` says that no check reads such a
+  file. The key is needed, so "nothing" is always said
+  - a run whose files are of several kinds gets the checks of all of them, in one call. So check.sh must take several
+- the queue reads the files from each commit that the run puts on main: one that is deleted counts, and one that is renamed
+  counts at both of its paths. For a batch, that is the files of all its changes together
+- when each file needs nothing, there is no check: no dev image, no setup, no build, no app and no slot. The change lands,
+  and what follows a land goes on. On a green main, postsubmit does not run either
+- when there are named checks, the rest of the check stays as it is: the apps and images whose inputs changed are built, the
+  apps run, and `scripts/check.sh` gets the names
+
+Everything runs, whatever `[[changes]]` says, when:
+
+- a file is of no kind, or is a link, a program (its executable bit) or a submodule
+- a file is what every check stands on: `crate.toml`, `scripts/check.sh`, `services`, the `[dev]` inputs and Containerfile,
+  or a file in `.github/workflows`
+- a kind says that its file needs nothing, and the file is an input of an app or of a declared image. What ships is what was
+  tested, so a README that a build reads is code with no word of the repo. An app with `inputs = ["."]` has every file
+- no check would run, and the land may make a version (`ship`)
+- git does not say what changed, or no file did
+
+The log says which of these it was. crate cannot see that a test reads a file: the repo must leave that file out with `!`. If
+it does not, a break lands, and the next change that runs everything fails on it.
 
 ## The definition
 
@@ -590,6 +627,7 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 
 - the check: `scripts/check.sh` in a workspace of kind check (its services, its tools member on the repo's `image`,
   its built apps), with `CHECK_BASE` the run's base, within `timeout` seconds (900 by default)
+  - the files a run changes may need less: only some checks, or none at all ([[[changes]]](#changes))
 - the workflows rule: crate is the only build and check of a repo it serves, so GitHub never holds a second check that
   can disagree with the gate
   - a run whose changes add or change a GitHub Actions workflow (`.github/workflows/*.yml` or `*.yaml`) that does more
@@ -1000,6 +1038,7 @@ layer between crate's lines and what Loki holds.
 | `repo`, `system`, `commit` | when the run has them | `commit` is the full sha the layer judged (below) |
 | `landed`, `changes`, `app`, `version`, `ref`, `branch` | where they apply | below |
 | `failed_check`, `reason`, `log_ref` | a fail or an error total line | below |
+| `reason` | a pass that ran less than everything | what did not run, and why ([below](#what-was-skipped)) |
 | `observed_at` | where it differs from `ts` | when the emitter saw the event. crate's own lines have none |
 
 There is no free-text note: what a note held is a field of its own.
@@ -1024,6 +1063,22 @@ There is no free-text note: what a note held is a field of its own.
 - `version` is as a pin names it, never with a tag's `v`: `0.9.24`, not `v0.9.24`. The record takes the `v` off
   (`record.PinVersion`) and the contract refuses it, so a release line, an artifact line and a node's pin join by the
   same string
+
+### What was skipped
+
+A check that did not run has no line, so it is never a pass. What was skipped is on a line of a run that did happen
+([[[changes]]](#changes)):
+
+- no check: the change has no `check` run. Its land's total has the `reason` `no check ran: README.md: [[changes]] notes`, with
+  `; postsubmit did not run either` when that is so
+- some checks: the check's total has the `reason` `only the checks <names> ran: ...`
+- the contract has no verdict for a skip. The land's `pass` says that the change landed, and only the text of its `reason`
+  that no check ran
+
+```sh
+# in Loki: the changes that landed with no check
+{source="crate"} | json | layer="land" | step="total" | reason=~"no check ran: .*"
+```
 
 ### A failed run
 

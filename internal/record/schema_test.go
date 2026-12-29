@@ -115,6 +115,14 @@ func TestEveryKindOfLineFollowsTheContract(t *testing.T) {
 	land := Line{Run: ID(), Layer: LayerLand, Repo: "dazoo", Commit: sha}
 	Append(path, land, Wait, time.Second, Pass, Detail{})
 	Append(path, land, Total, 9*time.Second, Pass, Detail{Landed: strings.Repeat("d", 40)})
+	// one that no check ran for, and a check that ran less than everything: they pass, and say what did not run
+	land.Run = ID()
+	Append(path, land, Total, time.Second, Pass, Detail{Landed: strings.Repeat("d", 40), Reason: "no check ran: " + strings.Repeat("a.md ", 200)})
+	less := Start(path, nil, Line{Layer: LayerCheck, Repo: "dazoo", Commit: sha})
+	less.End(Pass, Detail{Changes: []string{sha}, Reason: "only the checks pins ran"})
+	if text, _ := os.ReadFile(path); !bytes.Contains(text, []byte(`"reason":"no check ran: a.md`)) || !bytes.Contains(text, []byte(`"reason":"only the checks pins ran"`)) {
+		t.Error("a pass that did less than everything does not say so")
+	}
 	land.Run = ID()
 	Append(path, land, Total, 9*time.Second, Fail, Detail{FailedCheck: "test:a.sh", Reason: "a.sh: boom", LogRef: Ref(filepath.Join(dir, "queue", sha+".log"))})
 

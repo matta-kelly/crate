@@ -38,7 +38,8 @@ func (r *Repo) slotSystem(slot int) string {
 func (r *Repo) postsubmitSystem() string { return "crate-" + r.Name() + "-postsubmit" }
 
 // checkRun is the queue's check of a run: the repo's check on the run's tree, in its slot's checkout, with
-// CHECK_BASE the run's base, so a check plans its sets from what the run's changes touch. Its output goes to each
+// CHECK_BASE the run's base, so a check plans its sets from what the run's changes touch. The files they touch may need
+// less than everything (needs.go): only some checks, or nothing, and then there is no run and rn.skipped says why. Its output goes to each
 // change's log, and it is a run on the record.
 func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 	// one budget of waiting for a busy store for the whole check of the queue: its run (image, up, down), and the builds of
@@ -55,12 +56,28 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 		rn.failure = failure{check: "logs", reason: err.Error()}
 		return err
 	}
+	dir := r.state("runs", strconv.Itoa(rn.slot))
+	decl, err := declaration.Load(dir)
+	var n need
+	if err == nil {
+		n = r.needsOf(dir, rn.base, rn.tip, decl)
+	}
+	if n.nothing() {
+		// no check ran, so the record holds none: rec ends with no line, and each change's land says what was skipped (verdictAs)
+		rn.skipped = n.why
+		fmt.Fprintf(changeLogs, "crate: no check runs: %s\n", n.why)
+		return nil
+	}
 	// the run's own output, beside each change's log: the file its record names when it fails
 	out := io.MultiWriter(changeLogs, rec.Output(r.outputDir()))
 	fmt.Fprintf(out, "crate: run %d checks %s: %s on main %s\n", rn.slot, short(rn.tip),
 		strings.Join(shorts(rn.shas()), " "), short(rn.base))
-	dir := r.state("runs", strconv.Itoa(rn.slot))
-	decl, err := declaration.Load(dir)
+	switch {
+	case n.less:
+		fmt.Fprintf(out, "crate: only the checks %s run\n", strings.Join(n.checks, " "))
+	case n.why != "":
+		fmt.Fprintf(out, "crate: everything runs: %s\n", n.why)
+	}
 	if err != nil {
 		fmt.Fprintf(out, "crate: %v\n", err)
 		err = fault.Change(err)
@@ -77,7 +94,7 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 		apps, err = changedApps(dir, rn.base, decl)
 		if err == nil {
 			err = r.run(ctx, trial{kind: system.Check, name: r.slotSystem(rn.slot), dir: dir, decl: decl, apps: apps,
-				limit: seconds(decl.Timeout, 900), env: []string{"CHECK_BASE=" + rn.base}, rec: rec, out: out})
+				limit: seconds(decl.Timeout, 900), env: []string{"CHECK_BASE=" + rn.base}, args: n.checks, rec: rec, out: out})
 		} else {
 			fmt.Fprintf(out, "crate: the apps the run changed: %v\n", err)
 		}
@@ -95,6 +112,9 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 		detail.Reason = "stopped before it ended, because the queue changed ahead of it or crate stopped; its changes are checked again"
 		rec.End(record.Error, detail)
 	case err == nil:
+		if n.less {
+			detail.Reason = "only the checks " + strings.Join(n.checks, " ") + " ran: the files it changes need no other ([[changes]])"
+		}
 		rec.End(record.Pass, detail)
 	default:
 		detail.Reason = why(rec, err)
