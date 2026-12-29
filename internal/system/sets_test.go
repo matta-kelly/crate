@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("XDG_STATE_HOME", state)
+	os.Setenv("CRATE_MACHINE", filepath.Join(state, "none.toml")) // what this machine says is no part of a test
 	code := m.Run()
 	end()
 	os.RemoveAll(state)

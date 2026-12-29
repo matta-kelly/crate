@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The tests of declared images ([[images]]), on real git, the real engine and a real registry (a local one, over plain
-# HTTP): a check whose changes touch an image's inputs builds it, a green main publishes it under the build number of
+# HTTP): a check whose changes touch an image's inputs builds it, a new main publishes it under the build number of
 # the last main that changed its inputs, and a change elsewhere publishes nothing.
 set -uo pipefail
 umask 0002 # a umask that makes files group-writable: the image must not take it
@@ -12,6 +12,7 @@ export XDG_CONFIG_HOME=$tmp/config # the push login is the suite's own
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 trap sweep EXIT
+just_on "$alpine"
 
 serve_registry
 mkdir -p "$XDG_CONFIG_HOME/crate" && echo '{"auths":{}}' >"$XDG_CONFIG_HOME/crate/push-auth.json"
@@ -27,10 +28,10 @@ build_of() { git -C "$tmp/repo.git" rev-list --count --first-parent "$1"; }
 mkdir -p "$tmp/gh" && git init -q --bare -b main "$tmp/gh/repo.git"
 "$root/bin/crate" init "$tmp/repo.git" "$tmp/gh/repo.git" >/dev/null
 git init -q -b main "$tmp/client" && cd "$tmp/client" || exit 1
-mkdir -p scripts thing
+mkdir -p thing
 cat >crate.toml <<TOML
 crate = "5"
-image = "$alpine"
+image = "$just"
 name = "repo"
 
 [[images]]
@@ -42,17 +43,17 @@ test = "test \"\$(cat /note)\" = \"\$(cat thing/note)\""
 TOML
 printf 'FROM %s\nCOPY thing/note /note\nRUN echo thing > /etc/hostname\n' "$alpine" >thing/Containerfile
 echo one >thing/note
-printf '#!/bin/sh\ntrue\n' >scripts/check.sh && chmod +x scripts/check.sh
+four <<<'true'
 echo a >other
 git add -A && git commit -qm "chore: start" && seed
 
-# a change to the inputs: the check builds the image, and the green main publishes it under its build number
+# a change to the inputs: the check builds the image, and main publishes it under its build number
 echo two >thing/note && git add -A && git commit -qm "feat: two" && out=$(land)
 settle
 first=$(build_of "$(main_of "$tmp/repo.git")")
 if grep -q "crate: landed" <<<"$out" && grep -q "building $reg/o/thing" <<<"$out" && has "$first" && [ "$(digest latest)" = "$(digest "$first")" ]; then
-  ok "a change to an image's inputs builds it in the check, and the green main publishes it as its build number and latest"
-else not_ok "a change to an image's inputs builds it in the check, and the green main publishes it as its build number and latest" \
+  ok "a change to an image's inputs builds it in the check, and main publishes it as its build number and latest"
+else not_ok "a change to an image's inputs builds it in the check, and main publishes it as its build number and latest" \
   "tags: $(tags); want $first, and latest at it; $(cat "$tmp/repo.git/crate/images/run.log" 2>&1)"; fi
 
 # the image says which commit it is and which version, as an app's does: the full main sha as an OCI annotation on its
@@ -116,11 +117,9 @@ else not_ok "an image that does not build refuses the change" "$out"; fi
 git fetch -q "$tmp/repo.git" main && git checkout -q -B main FETCH_HEAD
 sed -i 's|^COPY .*|COPY thing/note shared /|' thing/Containerfile
 echo good >shared
-printf '#!/bin/sh\n[ ! -e refused ] || [ -e behind ] || { sleep 7; exit 1; }\n' >scripts/check.sh
+four <<<'[ ! -e refused ] || [ -e behind ] || { sleep 7; exit 1; }'
 git add -A && git commit -qm "feat: a file that is not declared" && land >/dev/null
 settle
-export CRATE_MACHINE=$tmp/machine.toml
-printf '[count]\ncheck = 2\npostsubmit = 1\nattempt = 1\n' >"$CRATE_MACHINE"
 git checkout -qb refused && echo bad >shared && touch refused && git add -A && git commit -qm "feat: refused"
 queue >/dev/null
 git checkout -qb behind main && echo four >thing/note && touch behind && git add -A && git commit -qm "feat: behind"

@@ -34,12 +34,8 @@ func (r *Repo) slotSystem(slot int) string {
 	return "crate-" + r.Name() + "-check-" + strconv.Itoa(slot)
 }
 
-// postsubmitSystem is postsubmit's system: crate-<repo>-postsubmit.
-func (r *Repo) postsubmitSystem() string { return "crate-" + r.Name() + "-postsubmit" }
-
-// checkRun is the queue's check of a run: the repo's check on the run's tree, in its slot's checkout, with
-// CHECK_BASE the run's base, so a check plans its sets from what the run's changes touch. Its output goes to each
-// change's log, and it is a run on the record.
+// checkRun is the queue's check of a run: the repo's four commands on the run's tree, in its slot's
+// checkout. Its output goes to each change's log, and it is a run on the record.
 func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 	// one budget of waiting for a busy store for the whole check of the queue: its run (image, up, down), and the builds of
 	// its images and artifacts after it
@@ -68,16 +64,19 @@ func (r *Repo) checkRun(ctx context.Context, rn *run) error {
 		rn.failure = failure{check: "crate.toml", reason: firstLine(err)}
 		return err
 	}
-	// GitHub builds and checks nothing of a repo crate serves (workflows.go)
-	if err = checkWorkflows(dir, rn.base); err != nil {
+	if err = checkCommands(dir); err == nil {
+		// GitHub builds and checks nothing of a repo crate serves (workflows.go)
+		err = checkWorkflows(dir, rn.base)
+	}
+	if err != nil {
 		fmt.Fprintf(out, "crate: %v\n", err)
 	}
 	if err == nil {
 		var apps []string
 		apps, err = changedApps(dir, rn.base, decl)
 		if err == nil {
-			err = r.run(ctx, trial{kind: system.Check, name: r.slotSystem(rn.slot), dir: dir, decl: decl, apps: apps,
-				limit: seconds(decl.Timeout, 900), env: []string{"CHECK_BASE=" + rn.base}, rec: rec, out: out})
+			err = r.run(ctx, trial{name: r.slotSystem(rn.slot), dir: dir, decl: decl, apps: apps,
+				limit: seconds(decl.Timeout, 900), rec: rec, out: out})
 		} else {
 			fmt.Fprintf(out, "crate: the apps the run changed: %v\n", err)
 		}
@@ -126,17 +125,13 @@ func builtApps(dir string, decl declaration.Declaration) (apps []declaration.App
 	return apps
 }
 
-// changedApps is those of them whose inputs the commits from base to the checkout dir's HEAD touch, which a check builds;
-// with no base, every one.
+// changedApps is those of them whose inputs the commits from base to the checkout dir's HEAD touch, which a check builds.
 func changedApps(dir, base string, decl declaration.Declaration) ([]string, error) {
 	var names []string
 	for _, a := range builtApps(dir, decl) {
-		changed := base == ""
-		if !changed {
-			var err error
-			if changed, err = devimage.Changed(dir, base, "HEAD", a.Inputs()); err != nil {
-				return nil, err
-			}
+		changed, err := devimage.Changed(dir, base, "HEAD", a.Inputs())
+		if err != nil {
+			return nil, err
 		}
 		if changed {
 			names = append(names, a.Name)
@@ -156,28 +151,27 @@ func ownSlack() time.Duration { return min(3*time.Second, limit.Podman()/2) }
 // for a store that did not answer (process.Budget.Spent), because time spent waiting for a busy store is never the
 // change's. A run whose own time is short of its limit was stopped by the store, and that is an error of the machine, never
 // a verdict on the change. Any other stop is the caller's, and no one's fault.
-func stoppedBy(ctx context.Context, kind string, limit, own time.Duration, refuse func(error) error) error {
+func stoppedBy(ctx context.Context, limit, own time.Duration, refuse func(error) error) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		if own+ownSlack() < limit {
-			return refuse(fmt.Errorf("the %s ran out of its time of %ds, and %ds of it went to waiting for a store that did not answer, so it had only %ds of its own: %w (%w)",
-				kind, int(limit.Seconds()), int((limit - own).Seconds()), int(own.Seconds()), process.ErrNotKnown, ctx.Err()))
+			return refuse(fmt.Errorf("the check ran out of its time of %ds, and %ds of it went to waiting for a store that did not answer, so it had only %ds of its own: %w (%w)",
+				int(limit.Seconds()), int((limit - own).Seconds()), int(own.Seconds()), process.ErrNotKnown, ctx.Err()))
 		}
-		return refuse(fault.Change(fmt.Errorf("the %s ran past its limit of %ds, and was stopped", kind, int(limit.Seconds()))))
+		return refuse(fault.Change(fmt.Errorf("the check ran past its limit of %ds, and was stopped", int(limit.Seconds()))))
 	}
 	return ctx.Err()
 }
 
-// trial is one run of a repo's check, in a system of kind and name, made from the checkout dir, with the apps it names
-// built and the others from the images their inputs made before. Up and the check together stop at limit. args are the sets
-// a postsubmit gives scripts/check.sh. Each step goes on rec.
+// trial is one run of a repo's check, in a system of its name, made from the checkout dir, with the apps it names
+// built and the others from the images their inputs made before. Up and the check together stop at limit. Each
+// step goes on rec.
 type trial struct {
-	kind, name, dir string
-	decl            declaration.Declaration
-	apps            []string
-	limit           time.Duration
-	env, args       []string
-	rec             *record.Run
-	out             io.Writer
+	name, dir string
+	decl      declaration.Declaration
+	apps      []string
+	limit     time.Duration
+	rec       *record.Run
+	out       io.Writer
 }
 
 func (t trial) say(err error) error {
@@ -190,9 +184,6 @@ func (t trial) say(err error) error {
 // error says whose fault it is (internal/fault): the change's own (its declaration, its build, its setup, its app, its
 // check, its limit), or else crate's machine's.
 func (r *Repo) run(ctx context.Context, t trial) error {
-	// one budget of waiting for a busy store for the whole run: its image, its up and its down together (the queue's check
-	// has taken it already, so the builds after the run share it; a postsubmit takes its own here)
-	ctx = busyBudget(ctx)
 	var err error
 	if t.dir, err = filepath.EvalSymlinks(t.dir); err != nil { // a workspace is its folder's real path
 		return t.say(err)
@@ -227,7 +218,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 	began, spent0 := time.Now(), process.BudgetOf(ctx).Spent()
 	failed := func(err error) error {
 		if ctx.Err() != nil {
-			return stoppedBy(ctx, t.kind, t.limit, time.Since(began)-(process.BudgetOf(ctx).Spent()-spent0), t.say)
+			return stoppedBy(ctx, t.limit, time.Since(began)-(process.BudgetOf(ctx).Spent()-spent0), t.say)
 		}
 		return t.say(err)
 	}
@@ -237,7 +228,7 @@ func (r *Repo) run(ctx context.Context, t trial) error {
 	if err := s.Fetch(ctx, t.out); err != nil {
 		return failed(err)
 	}
-	if err := t.check(ctx, s, failed); err != nil || t.kind != system.Check {
+	if err := t.check(ctx, s, failed); err != nil {
 		return err
 	}
 	if err := r.keepApps(ctx, s, t, spec); err != nil {
@@ -287,29 +278,45 @@ func (r *Repo) specOf(ctx context.Context, t trial) (system.Spec, error) {
 			}
 		}
 	}
-	return system.Spec{Kind: t.kind, Name: t.name, Checkout: t.dir, Image: image, Mounts: []system.Mount{{Path: r.Bare}}, Env: t.env,
+	return system.Spec{Kind: system.Check, Name: t.name, Checkout: t.dir, Image: image, Mounts: []system.Mount{{Path: r.Bare}},
 		Out: t.out, Record: t.rec, Apps: apps, Kept: kept}, nil
 }
 
 // commands are the four that check a repo, each a recipe of its justfile.
 var commands = []string{"format", "lint", "types", "test"}
 
-// check runs the repo's check in the system's tools member: scripts/check.sh, or, in a repo with none, the four commands.
-// Each runs though one before it failed, so one run shows every fault, and the first that failed is the check's. Only a
-// stop, or a podman that could not run one, ends them. failed is the error of a run that could not go on, or was stopped.
+// recipe is the first line of one of them, up to its colon: an assignment (test := "x") is none.
+var recipe = regexp.MustCompile(`(?m)^@?(format|lint|types|test)([ \t][^:\n]*)?:([^=]|$)`)
+
+// checkCommands refuses a tree that the four commands do not check alone: one with a scripts/check.sh, or whose justfile
+// lacks one of them. It reads the text and runs nothing, so a change is refused before anything of it is made. A recipe that
+// it takes for one of the four and just does not is refused by just itself (step).
+func checkCommands(dir string) error {
+	const rule = "crate checks a repo by just format, just lint, just types and just test"
+	if _, err := os.Lstat(filepath.Join(dir, "scripts", "check.sh")); err == nil {
+		return fault.Change(errors.New("scripts/check.sh is there, and " + rule + " alone: move each of its checks into one of them, and remove it"))
+	}
+	text, err := os.ReadFile(filepath.Join(dir, "justfile"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	lacks := slices.Clone(commands)
+	for _, m := range recipe.FindAllSubmatch(text, -1) {
+		lacks = slices.DeleteFunc(lacks, func(name string) bool { return name == string(m[1]) })
+	}
+	if len(lacks) > 0 {
+		return fault.Change(errors.New("the justfile has no recipe for " + strings.Join(lacks, ", ") + ": " + rule + ", so write each there"))
+	}
+	return nil
+}
+
+// check runs the four commands in the system's tools member. Each runs though one before it failed, so one run shows every
+// fault, and the first that failed is the check's. Only a stop, or a podman that could not run one, ends them. failed is the
+// error of a run that could not go on, or was stopped.
 func (t trial) check(ctx context.Context, s *system.System, failed func(error) error) error {
-	if info, err := os.Stat(filepath.Join(t.dir, "scripts", "check.sh")); err == nil {
-		if info.Mode().Perm()&0o111 == 0 {
-			return t.say(fault.Change(errors.New("scripts/check.sh is not executable")))
-		}
-		return t.step(ctx, s, failed, record.Check, append([]string{"scripts/check.sh"}, t.args...))
-	}
-	if t.decl.Postsubmit != "" {
-		return t.say(fault.Change(errors.New("postsubmit names sets of scripts/check.sh, which is not there: take postsubmit out of crate.toml")))
-	}
 	var verdict error
 	for _, name := range commands {
-		err := t.step(ctx, s, failed, name, []string{"just", name})
+		err := t.step(ctx, s, failed, name)
 		if verdict == nil {
 			verdict = err
 		}
@@ -320,16 +327,15 @@ func (t trial) check(ctx context.Context, s *system.System, failed func(error) e
 	return verdict
 }
 
-// step runs argv in the system's tools member, as the step name, whose reason, when it fails, is what it printed.
-func (t trial) step(ctx context.Context, s *system.System, failed func(error) error, name string, argv []string) error {
+// step runs one of them, as a step whose reason, when it fails, is what it printed.
+func (t trial) step(ctx context.Context, s *system.System, failed func(error) error, name string) error {
 	step := t.rec.Step(name)
 	// what it printed: the end of it, and each crate-step: line's own lines
 	said := &lastLines{}
 	steps := &stepWriter{out: t.out, rec: t.rec, tail: said}
-	code, err := s.Run(ctx, argv, nil, nil, steps, io.MultiWriter(t.out, said))
+	code, err := s.Run(ctx, []string{"just", name}, nil, nil, steps, io.MultiWriter(t.out, said))
 	steps.flush()
 	said.flush()
-	what := strings.Join(argv, " ")
 	switch {
 	case ctx.Err() != nil:
 		// past its limit is the change's own, and any other stop is crate's: the step says which, as the run does
@@ -339,11 +345,11 @@ func (t trial) step(ctx context.Context, s *system.System, failed func(error) er
 		}
 		step.EndWith(err, reason)
 		return err
-	case err == nil && (code == 125 || name == record.Check && (code == 126 || code == 127)):
+	case err == nil && code == 125:
 		// podman exec keeps 125 for its own failure, and 126 and 127 for a program that is not there or cannot run.
-		// check.sh is there and executable. A just that is not there is the image's lack, and a recipe ends with 127 for a
-		// program it does not find: both are the change's
-		err = fmt.Errorf("podman exec exited %d: podman could not run %s", code, what)
+		// A just that is not there is the image's lack, and a recipe ends with 127 for a program it does not find: both are
+		// the change's
+		err = fmt.Errorf("podman exec exited %d: podman could not run just %s", code, name)
 	}
 	if err != nil {
 		step.End(err)
@@ -352,9 +358,9 @@ func (t trial) step(ctx context.Context, s *system.System, failed func(error) er
 	if code != 0 {
 		reason := said.whole()
 		if reason == "" {
-			reason = fmt.Sprintf("%s exited %d and printed nothing", what, code)
+			reason = fmt.Sprintf("just %s exited %d and printed nothing", name, code)
 		}
-		err := fault.Change(fmt.Errorf("%s exited %d", what, code))
+		err := fault.Change(fmt.Errorf("just %s exited %d", name, code))
 		step.EndWith(err, reason)
 		return err
 	}

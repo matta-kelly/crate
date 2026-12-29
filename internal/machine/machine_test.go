@@ -1,7 +1,7 @@
 package machine_test
 
 // The machine file: crate's keys alone, [count] and [slice] memory. A key it does not know, the old cpus and memory
-// among them, is refused. A kind outside the four is refused.
+// among them, is refused. A kind outside the three is refused.
 
 import (
 	"os"
@@ -25,7 +25,7 @@ func write(t *testing.T, body string) string {
 // The counts come from [count], the line from [slice] memory, else a quarter of the machine's memory, and the router's
 // address from [router] address, else the loopback, and its domain from [router] domain, else none.
 func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
-	counts := "[count]\ncheck = 2\npostsubmit = 1\nattempt = 4\n"
+	counts := "[count]\ncheck = 2\nattempt = 4\n"
 	rows := []struct {
 		name   string
 		body   string
@@ -34,7 +34,6 @@ func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
 		domain string
 	}{
 		{"counts alone", counts, machine.Line{Percent: 25}, "127.0.0.1", ""},
-		{"no postsubmit count", "[count]\ncheck = 2\nattempt = 4\n", machine.Line{Percent: 25}, "127.0.0.1", ""},
 		{"a share", counts + "\n[slice]\nmemory = \"40%\"\n", machine.Line{Percent: 40}, "127.0.0.1", ""},
 		{"a size", counts + "\n[slice]\nmemory = \"8G\"\n", machine.Line{Bytes: 8 << 30}, "127.0.0.1", ""},
 		{"a router address", counts + "\n[router]\naddress = \"100.64.0.11\"\n", machine.Line{Percent: 25}, "100.64.0.11", ""},
@@ -46,7 +45,7 @@ func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
 			if err != nil || got == nil {
 				t.Fatalf("expected the file, got %v, %v", got, err)
 			}
-			want := machine.Config{Count: machine.Count{Check: 2, Postsubmit: 1, Attempt: 4}, Line: row.line, RouterAddress: row.router, RouterDomain: row.domain}
+			want := machine.Config{Count: machine.Count{Check: 2, Attempt: 4}, Line: row.line, RouterAddress: row.router, RouterDomain: row.domain}
 			if !reflect.DeepEqual(*got, want) {
 				t.Errorf("expected %+v, got %+v", want, *got)
 			}
@@ -56,7 +55,7 @@ func TestTheMachineFileReadsTheCountsAndTheLine(t *testing.T) {
 
 // A key crate does not know is refused with its name: the old cpus and memory, and a line that cannot be one.
 func TestTheMachineFileRefusesAKeyOrALineItCannotUse(t *testing.T) {
-	counts := "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\n"
+	counts := "[count]\ncheck = 1\nattempt = 1\n"
 	rows := []struct {
 		name, body, holds string
 	}{
@@ -115,13 +114,13 @@ func TestTheMachineFileRefusesACountItCannotUse(t *testing.T) {
 	rows := []struct {
 		name, body, key, value string
 	}{
-		{"a check count of 0", "[count]\ncheck = 0\npostsubmit = 1\nattempt = 1\n", "check", "0"},
-		{"a postsubmit count below 0", "[count]\ncheck = 1\npostsubmit = -2\nattempt = 1\n", "postsubmit", "-2"},
-		{"an attempt count not whole", "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1.5\n", "attempt", "1.5"},
-		{"a count that is a string", "[count]\ncheck = \"two\"\npostsubmit = 1\nattempt = 1\n", "check", "two"},
+		{"a check count of 0", "[count]\ncheck = 0\nattempt = 1\n", "check", "0"},
+		{"an attempt count below 0", "[count]\ncheck = 1\nattempt = -2\n", "attempt", "-2"},
+		{"an attempt count not whole", "[count]\ncheck = 1\nattempt = 1.5\n", "attempt", "1.5"},
+		{"a count that is a string", "[count]\ncheck = \"two\"\nattempt = 1\n", "check", "two"},
 		{"no check count", "[count]\nattempt = 1\n", "check", ""},
 		{"no attempt count", "[count]\ncheck = 1\n", "attempt", ""},
-		{"a count crate does not know", "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\nbuild = 2\n", "build", ""},
+		{"a count crate does not know", "[count]\ncheck = 1\nattempt = 1\nbuild = 2\n", "build", ""},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -153,7 +152,7 @@ func TestAMachineFileThatCannotBeReadNamesTheFile(t *testing.T) {
 	}
 }
 
-// A kind outside the four is an error that names it.
+// A kind outside the three is an error that names it.
 func TestAKindOutsideTheFourIsAnError(t *testing.T) {
 	for _, kind := range []string{"", "bogus", "Work", "checks"} {
 		t.Run(kind, func(t *testing.T) {
@@ -168,7 +167,7 @@ func TestAKindOutsideTheFourIsAnError(t *testing.T) {
 
 // The window of a kind is its count in the machine file, and the defaults' 1 with no file.
 func TestTheWindowIsTheKindsCount(t *testing.T) {
-	t.Setenv("CRATE_MACHINE", write(t, "[count]\ncheck = 3\npostsubmit = 1\nattempt = 2\n"))
+	t.Setenv("CRATE_MACHINE", write(t, "[count]\ncheck = 3\nattempt = 2\n"))
 	if got := machine.Window(machine.Check); got != 3 {
 		t.Errorf("check: expected 3, got %d", got)
 	}

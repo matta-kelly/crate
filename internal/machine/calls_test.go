@@ -13,7 +13,7 @@ import (
 
 // A tool that fails gives one error naming the call, a unit of the run and the tool's message.
 func TestAFailedCallGivesOneErrorNamingTheCallTheUnitAndTheMessage(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	system := f.system("a")
 	fails := `#!/bin/sh
 for a in "$@"; do last=$a; done
@@ -39,7 +39,7 @@ exit 1
 
 // A tool that hangs stops at the call's limit, and the error names the call.
 func TestACallThatHangsStopsAtItsLimit(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	hangs := "#!/bin/sh\nsleep 60\n"
 	path := f.pathWith(map[string]string{"systemctl": hangs, "systemd-run": hangs})
 	started := time.Now()

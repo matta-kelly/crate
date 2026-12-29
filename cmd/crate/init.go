@@ -88,7 +88,7 @@ func installRoot() (string, error) {
 
 // initRepo makes or takes the bare repo, sets its hooks to this install's, refuses non-fast-forwards, and hands push
 // options to the hooks (crate.wait=no). Deletions are the door's to judge: only a queue entry may be deleted. With a
-// GitHub url, main is copied there each time it is green: an https one, https://github.com/<owner>/<name>.git, with
+// GitHub url, main is copied there each time it moves: an https one, https://github.com/<owner>/<name>.git, with
 // crate's GitHub App as its login (crate github-login, internal/github), so a repo needs no key of its own.
 func initRepo(bare, github string, out io.Writer, say bool) error {
 	root, err := installRoot()
@@ -156,7 +156,7 @@ func initRepo(bare, github string, out io.Writer, say bool) error {
 // GITHUB_BASE, the url each repo's copy goes to, before /<repo>.git; REPOS, the repos; INTAKE, the branches on each
 // copy whose heads enter the queue (gate.Intake), none when unset. Safe to run again: it inits each repo, seeds a new
 // one's main from GitHub, takes in the intake's new heads, and starts the worker of a repo whose queue holds changes,
-// so a worker that stopped is started again, and the publish of a green main not yet published, so a failed one is
+// so a worker that stopped is started again, and the publish of a new main not yet published, so a failed one is
 // tried again. For a repo whose queue holds changes it prints one line, crate: queue repo=<repo> depth=<changes>
 // oldest=<seconds the oldest has waited>, so a queue that stops moving shows in the server's log. The binary's own
 // version is its install's.

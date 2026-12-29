@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/matta-kelly/crate/internal/fault"
 	"github.com/matta-kelly/crate/internal/record"
 )
 
@@ -116,7 +117,7 @@ func TestAFailedTestStepsReasonIsItsOwnOutput(t *testing.T) {
 	_, _ = w.Write([]byte(script))
 	w.flush()
 	said.flush()
-	rec.Step(record.Check).EndWith(errors.New("exit 1"), said.whole())
+	rec.Step("test").EndWith(errors.New("exit 1"), said.whole())
 	rec.End(record.Fail, record.Detail{})
 
 	lines := recordedSteps(t, path)
@@ -124,8 +125,8 @@ func TestAFailedTestStepsReasonIsItsOwnOutput(t *testing.T) {
 	if total.FailedCheck != "test:tests/e2e/seal.sh" || total.Reason != "seal: the key did not seal | expected 3, got 4" {
 		t.Errorf("total = %q: %q", total.FailedCheck, total.Reason)
 	}
-	if got := lines[2].Reason; !strings.HasSuffix(got, "error: Recipe `validate` failed on line 9 with exit code 1") || strings.Contains(got, "at seal") {
-		t.Errorf("the check step's reason = %q, want the end of what it printed", got)
+	if got := lines[2].Reason; got != "validate: seal | seal: the key did not seal | expected 3, got 4" {
+		t.Errorf("the check step's reason = %q, want the end of what it printed, without just's own line", got)
 	}
 }
 
@@ -142,5 +143,42 @@ func TestAReasonIsTheLastMeaningfulLines(t *testing.T) {
 	}
 	if got := reasonOf([]string{"", "  "}); got != "" {
 		t.Errorf("reason of nothing = %q", got)
+	}
+}
+
+// A tree is refused before anything of it is made when its justfile lacks one of the four, with the names of those, or when it
+// has a scripts/check.sh. A recipe may be quiet, take parameters or need others; a variable, a comment or a longer name is none.
+func TestATreeThatTheFourCommandsDoNotCheckAloneIsRefused(t *testing.T) {
+	const rest = "format:\nlint:\ntypes:\n"
+	for name, row := range map[string]struct{ justfile, script, says string }{
+		"the four":                    {rest + "test:\n    true\n", "", ""},
+		"a quiet one":                 {rest + "@test:\n", "", ""},
+		"one that needs others":       {rest + "test: build (unit \"a\")\n", "", ""},
+		"one with parameters":         {rest + "test *args='a':\n", "", ""},
+		"the last line, not ended":    {rest + "test:", "", ""},
+		"no justfile":                 {"", "", "no recipe for format, lint, types, test"},
+		"two short":                   {"format:\ntest:\n", "", "no recipe for lint, types"},
+		"a variable of the name":      {rest + "test := 'x'\n", "", "no recipe for test"},
+		"a comment":                   {rest + "# test:\n", "", "no recipe for test"},
+		"a longer name":               {rest + "test-unit:\n", "", "no recipe for test"},
+		"a line of another recipe":    {rest + "all:\n    test: x\n", "", "no recipe for test"},
+		"a check.sh beside the four":  {rest + "test:\n", "true\n", "scripts/check.sh is there"},
+		"a check.sh, and no justfile": {"", "true\n", "scripts/check.sh is there"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for path, text := range map[string]string{"justfile": row.justfile, "scripts/check.sh": row.script} {
+				if text == "" {
+					continue
+				}
+				if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(dir, path)), 0o755), os.WriteFile(filepath.Join(dir, path), []byte(text), 0o644)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkCommands(dir)
+			if row.says == "" && err != nil || row.says != "" && (!fault.IsChange(err) || !strings.Contains(err.Error(), row.says)) {
+				t.Errorf("expected %q, as the change's fault, got %v", row.says, err)
+			}
+		})
 	}
 }

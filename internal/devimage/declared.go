@@ -81,7 +81,7 @@ func BuildAt(ctx context.Context, root, rev, containerfile, tag string, placemen
 
 // Stamp makes stamped from the image kept, in this machine's store: the same layers, with flags (ship.ImageFlags) set on
 // its manifest and config. It is what puts a commit and a version on an image that was built before either was known, as
-// a check builds it by the hash of its inputs and the green main publishes it under its tag. The Containerfile is one
+// a check builds it by the hash of its inputs and main publishes it under its tag. The Containerfile is one
 // FROM line and reaches no registry.
 func Stamp(ctx context.Context, kept, stamped string, flags []string, out io.Writer) error {
 	dir, err := os.MkdirTemp("", "crate-stamp-")

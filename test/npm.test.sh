@@ -12,13 +12,14 @@ export XDG_CONFIG_HOME=$tmp/config # no GitHub App login: the attach to GitHub's
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 trap sweep EXIT
+just_on "$node"
 
 # a repo on crate whose versions go to npm, its package built by its prepack, and a client in it
 mkdir -p "$tmp/gh" && git init -q --bare -b main "$tmp/gh/repo.git"
 "$root/bin/crate" init "$tmp/repo.git" "$tmp/gh/repo.git" >/dev/null
 git init -q -b main "$tmp/client" && cd "$tmp/client" || exit 1
-mkdir -p scripts src
-printf 'crate = "5"\nimage = "%s"\nship = "npm"\n' "$node" >crate.toml
+mkdir -p src
+printf 'crate = "5"\nimage = "%s"\nship = "npm"\n' "$just" >crate.toml
 cat >package.json <<'JSON'
 {
   "name": "thing",
@@ -28,7 +29,7 @@ cat >package.json <<'JSON'
 }
 JSON
 echo 'export const one = 1;' >src/index.js
-printf '#!/bin/sh\necho "check passed"\n' >scripts/check.sh && chmod +x scripts/check.sh
+four <<<'echo "check passed"'
 git add -A && git commit -qm "chore: start" && seed
 git -C "$tmp/repo.git" tag v0.1.0 main
 

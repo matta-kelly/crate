@@ -84,9 +84,9 @@ func TestAKeptImageTheStoreHasNotSaidAnythingOfIsNeverRemoved(t *testing.T) {
 	}
 }
 
-// The image of the green main's inputs stays, published or not, as each check plays the app from it. One of other inputs goes,
-// and with no green main nothing is known to be old.
-func TestTheKeptImageOfTheGreenMainStays(t *testing.T) {
+// The image of main's inputs stays, published or not, as each check plays the app from it. One of other inputs goes,
+// and with no main nothing is known to be old.
+func TestTheKeptImageOfMainStays(t *testing.T) {
 	f, removed := busyShipFixture(t)
 	hash, err := devimage.InputsHash(f.repo.Bare, "main", declaration.App{Name: "web", Folder: "web", Publish: "x"}.Inputs())
 	if err != nil {
@@ -121,7 +121,7 @@ func TestTheKeptImageOfTheGreenMainStays(t *testing.T) {
 	_ = os.Remove(removed)
 	f.repo.DropKept(io.Discard)
 	if data, _ := os.ReadFile(removed); len(data) != 0 {
-		t.Errorf("with no green main, these went:\n%s", data)
+		t.Errorf("with no main, these went:\n%s", data)
 	}
 }
 
@@ -153,7 +153,7 @@ func stoppedAfter(t *testing.T, wait time.Duration, lateAsk bool) error {
 	}
 	<-ctx.Done()
 	own := time.Since(began) - (process.BudgetOf(ctx).Spent() - spent0)
-	return stoppedBy(ctx, "check", limit, own, func(err error) error { return err })
+	return stoppedBy(ctx, limit, own, func(err error) error { return err })
 }
 
 // At the end of the change's own limit the change failed only if its own time, the time less what its asks waited for a store
@@ -177,7 +177,7 @@ func TestAStoreThatTookTheChangesTimeIsAnErrorAndARunOverIsAFail(t *testing.T) {
 func TestAStopThatIsNotTheLimitIsNoOnesFault(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := stoppedBy(ctx, "check", time.Second, 0, func(err error) error { return err }); !errors.Is(err, context.Canceled) || fault.IsChange(err) {
+	if err := stoppedBy(ctx, time.Second, 0, func(err error) error { return err }); !errors.Is(err, context.Canceled) || fault.IsChange(err) {
 		t.Errorf("expected the context's own stop, got %v", err)
 	}
 }
@@ -252,10 +252,10 @@ func TestTheSlackIsUnderOneAskAndOverOneOrdinaryLookup(t *testing.T) {
 	<-ctx.Done()
 	refuse := func(err error) error { return err }
 	limitOf := 60 * time.Second
-	if err := stoppedBy(ctx, "check", limitOf, limitOf-slack+50*time.Millisecond, refuse); !fault.IsChange(err) {
+	if err := stoppedBy(ctx, limitOf, limitOf-slack+50*time.Millisecond, refuse); !fault.IsChange(err) {
 		t.Errorf("a run short of its limit by less than the slack: expected the change's fail, got %v", err)
 	}
-	if err := stoppedBy(ctx, "check", limitOf, limitOf-slack-50*time.Millisecond, refuse); fault.IsChange(err) || !errors.Is(err, process.ErrNotKnown) {
+	if err := stoppedBy(ctx, limitOf, limitOf-slack-50*time.Millisecond, refuse); fault.IsChange(err) || !errors.Is(err, process.ErrNotKnown) {
 		t.Errorf("a run short of its limit by more than the slack: expected an error of the machine, got %v", err)
 	}
 }

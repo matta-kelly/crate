@@ -94,7 +94,7 @@ func (f *fixture) changeFrom(subject string, files map[string]string, branch str
 	f.git(f.client, "commit", "-qm", subject)
 	sha := f.git(f.client, "rev-parse", "HEAD")
 	f.git(f.client, "push", "-q", f.repo.Bare, "HEAD:"+queueRef(sha))
-	if _, err := f.repo.enter(sha, false, branch); err != nil {
+	if _, err := f.repo.enter(sha, branch); err != nil {
 		f.t.Fatal(err)
 	}
 	return sha
@@ -127,7 +127,7 @@ func (f *fixture) check(ctx context.Context, rn *run) error {
 	if _, err := os.Stat(filepath.Join(dir, "sick")); err == nil {
 		if f.lonely {
 			_ = machine.Passed() // the rest of the machine passes between its runs
-			return errors.New("podman exec exited 125: podman could not run scripts/check.sh")
+			return errors.New("podman exec exited 125: podman could not run just test")
 		}
 		if f.sick.Add(-1) >= 0 {
 			return errors.New("podman images did not finish within 30s")
@@ -456,7 +456,7 @@ func TestAChangeThatErrsAloneLeavesWithTheVerdictError(t *testing.T) {
 	if got := f.landed(); got != "b" {
 		t.Errorf("main: expected b alone, got %q", got)
 	}
-	want := notLandedPrefix + "error: crate could not check it 3 times (podman exec exited 125: podman could not run scripts/check.sh); land it again"
+	want := notLandedPrefix + "error: crate could not check it 3 times (podman exec exited 125: podman could not run just test); land it again"
 	if got := f.verdict(a); got != want {
 		t.Errorf("a's verdict:\n got %q\nwant %q", got, want)
 	}
@@ -545,7 +545,7 @@ func TestTheLogsSayWhatBecameOfAChange(t *testing.T) {
 	says(red, "was refused at test:red.sh: red.sh: it is red. All of it: "+f.repo.entryLog(red))
 	says(green, "landed as "+short(f.repo.main()))
 	says(strings.Repeat("0", 40), "")
-	again, err := f.repo.Enter(red, false)
+	again, err := f.repo.enter(red, "")
 	if err != nil || again != 1 {
 		t.Fatal(again, err)
 	}

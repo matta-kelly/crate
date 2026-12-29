@@ -145,7 +145,7 @@ func Remove(ctx context.Context, held *change.Held, proof change.Ended, router R
 		return err
 	}
 	kept := "" // a check's bases, for the next one in its folder
-	if there, err := change.There(held.Folder); err == nil && there && isCheck(change.Note(held.Folder, kindNote)) {
+	if there, err := change.There(held.Folder); err == nil && there && change.Note(held.Folder, kindNote) == Check {
 		kept = change.Note(held.Folder, basesNote)
 	}
 	// its volumes are left, but those that podman removed with a pod

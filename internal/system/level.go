@@ -318,7 +318,7 @@ func (s *System) clear(ctx context.Context, held *change.Held, v view) (cleared 
 	switch {
 	case v.whole:
 		return false, nil
-	case isCheck(s.kind):
+	case s.kind == Check:
 		return s.clearCheck(ctx, held, v)
 	}
 	return true, held.While(wholeNote, "whole", func() error { return dropAll(ctx, held, v.things, s.spec.Router, s.out()) })
@@ -436,7 +436,7 @@ type steps struct {
 }
 
 func (s *System) steps() *steps {
-	return &steps{run: s.spec.Record, out: s.out(), check: isCheck(s.kind)}
+	return &steps{run: s.spec.Record, out: s.out(), check: s.kind == Check}
 }
 
 // at is where the record is now: at a part, which is to do or is level. A workspace's setup is a step only when it runs. Of a
@@ -462,7 +462,7 @@ func (r *steps) end(err error) {
 func (s *System) takeStep(ctx context.Context, held *change.Held, p part) error {
 	err := held.While(p.name, p.key, func() error { return p.make(ctx) })
 	switch {
-	case err == nil || ctx.Err() != nil || isCheck(s.kind):
+	case err == nil || ctx.Err() != nil || s.kind == Check:
 		return err
 	case s.spec.Command && p.app != "":
 		fmt.Fprintf(s.out(), "crate: the command runs, though not all of its workspace does: %v\n", err)

@@ -215,9 +215,9 @@ func (w *worker) settle() bool {
 		}
 		w.runs = w.runs[1:]
 		fmt.Fprintf(w.out, "crate: main is %s: %s\n", short(head.tip), strings.Join(shorts(head.shas()), " "))
-		// What follows the move (the copy, the release, postsubmit) is told to the changes' pushers before their verdict.
+		// What follows the move (the copy, the release) is told to the changes' pushers before their verdict.
 		logs, closeLogs := w.r.entryLogs(head.shas())
-		w.r.after(head.tip, io.MultiWriter(w.out, logs))
+		w.r.publish(head.tip, io.MultiWriter(w.out, logs))
 		closeLogs()
 		for _, e := range landed {
 			w.r.verdict(e, head.tip, "", failure{})

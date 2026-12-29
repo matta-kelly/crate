@@ -25,12 +25,11 @@ import (
 	"github.com/matta-kelly/crate/internal/record"
 )
 
-// The four kinds of a system, as the machine names them.
+// The three kinds of a system, as the machine names them.
 const (
-	Work       = machine.Work
-	Attempt    = machine.Attempt
-	Check      = machine.Check
-	Postsubmit = machine.Postsubmit
+	Work    = machine.Work
+	Attempt = machine.Attempt
+	Check   = machine.Check
 )
 
 // Mount is a host folder the caller adds, read-only, at the same path inside.
@@ -38,14 +37,13 @@ type Mount struct {
 	Path string
 }
 
-// Spec is one system. Kind is one of the four; Name is a queue run's or postsubmit's name, or a workspace's; Checkout is the
+// Spec is one system. Kind is one of the three; Name is a queue run's name, or a workspace's; Checkout is the
 // folder that holds crate.toml. Out is where the steps and failures go.
 type Spec struct {
 	Kind     string
 	Name     string
 	Checkout string
 	Mounts   []Mount
-	Env      []string
 	Pass     []string // names the dev server takes from the caller's env by name alone (crate up -e); nil for none
 	Out      io.Writer
 	Router   Router      // the machine's router, of a person's workspace and an attempt
@@ -53,7 +51,7 @@ type Spec struct {
 	NoSetup  bool        // Level leaves out a setup that has not passed, and what comes after it
 	Image    string      // the tools member's image when the caller has one; "" for the repo's dev image
 	Record   *record.Run // the run that records Hold's, Image's and Up's steps; nil for none
-	// Apps names the apps a check and postsubmit play, each from the image that Kept names of it, else from one they build. A
+	// Apps names the apps a check plays, each from the image that Kept names of it, else from one it builds. A
 	// workspace and an attempt run each app's dev server
 	Apps []string
 	Kept map[string]string
@@ -221,7 +219,6 @@ func (s *System) toolsSpec(decl declaration.Declaration, folders []string) (memb
 	}
 	spec.Mounts = append(spec.Mounts, member.Mount{Source: schema, Target: record.SchemaPath, ReadOnly: true})
 	spec.Env = append(spec.Env, record.SchemaEnv+"="+record.SchemaPath)
-	spec.Env = append(spec.Env, s.spec.Env...)
 	return spec, nil
 }
 

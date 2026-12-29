@@ -12,7 +12,7 @@ import (
 
 // The cache: a dev image is addressed by the hash of its inputs, so the registry's copy is the same image on every
 // machine. The server's merge queue is its one writer: each image a check makes there is pushed at once by its hash,
-// and each green main's is pushed again as <image>:main, the image Ref falls back to. Every other
+// and each new main's is pushed again as <image>:main, the image Ref falls back to. Every other
 // machine only reads: Local pulls by hash, and builds only an image no check has made yet. The writes need podman
 // alone.
 

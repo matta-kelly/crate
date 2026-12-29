@@ -42,6 +42,6 @@ func TestARecorderGivesItsSliceAndListsTheCallsInOrder(t *testing.T) {
 func TestARecorderRefusesAKindOutsideTheFour(t *testing.T) {
 	r := &machinetest.Recorder{Slice: "x.slice"}
 	if _, err := r.Place("bogus", "s"); err == nil {
-		t.Error("Place: expected an error for a kind outside the four, got none")
+		t.Error("Place: expected an error for a kind outside the three, got none")
 	}
 }

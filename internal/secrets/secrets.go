@@ -1,6 +1,6 @@
 // Package secrets keeps the values crate itself holds as secrets out of the files it writes. crate holds three kinds: the
-// GitHub App's key and the installation tokens it makes, and the push login (the registry's write token). No check,
-// postsubmit or workspace is given any of them, and no crate step prints one. This package is the second line
+// GitHub App's key and the installation tokens it makes, and the push login (the registry's write token). No check
+// and no workspace is given any of them, and no crate step prints one. This package is the second line
 // anyway: each file of a run's output, and each change's log, is written through Mask, which replaces every value crate
 // knows with ***, so a value that reached a log by any path (a tool's error that echoes its input, a verbose
 // call) never reaches its file. What a repo's own check prints is the repo's, and crate masks only the values it knows.
@@ -39,8 +39,8 @@ var (
 	refresh = time.Second
 )
 
-// Hold says values are secrets for as long as the run that has them lasts: the Secrets crate renders into a check, a
-// postsubmit or a workspace are read from the repo's own files, where crate reads them to mount them, and held here
+// Hold says values are secrets for as long as the run that has them lasts: the Secrets crate renders into a check or a
+// workspace are read from the repo's own files, where crate reads them to mount them, and held here
 // in memory, never written anywhere new. release lets them go; call it once, when the system comes down.
 func Hold(values ...string) (release func()) {
 	var mine []string

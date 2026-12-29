@@ -11,11 +11,11 @@ import (
 )
 
 // places is a machine of these counts, whose state is the test's own.
-func places(t *testing.T, check, postsubmit, attempt string) machine.Machine {
+func places(t *testing.T, check, attempt string) machine.Machine {
 	t.Helper()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "machine.toml")
-	writeText(t, file, "[count]\ncheck = "+check+"\npostsubmit = "+postsubmit+"\nattempt = "+attempt+"\n")
+	writeText(t, file, "[count]\ncheck = "+check+"\nattempt = "+attempt+"\n")
 	t.Setenv("XDG_STATE_HOME", dir)
 	t.Setenv("CRATE_MACHINE", file)
 	return machine.Default()
@@ -31,9 +31,9 @@ func hold(m machine.Machine, kind, system string, stays bool) (release func(), l
 // A kind has as many places as the machine file counts, and each kind its own. One more system waits, and is told for what.
 // Once a place is free, the next one is told the folder of who was in it.
 func TestAKindHasAsManyPlacesAsItsCount(t *testing.T) {
-	m := places(t, "2", "1", "1")
+	m := places(t, "2", "1")
 	free := map[string]func(){}
-	for system, kind := range map[string]string{"a": machine.Check, "b": machine.Check, "p": machine.Postsubmit, "t": machine.Attempt} {
+	for system, kind := range map[string]string{"a": machine.Check, "b": machine.Check, "t": machine.Attempt} {
 		release, left, err := hold(m, kind, system, false)
 		if err != nil || left != "" {
 			t.Fatalf("%s: %q, %v", system, left, err)
@@ -54,7 +54,7 @@ func TestAKindHasAsManyPlacesAsItsCount(t *testing.T) {
 
 // A place that nobody locks is taken all the same while its last folder stays there, and that folder finds it again.
 func TestAPlaceIsTakenWhileItsFolderStays(t *testing.T) {
-	m := places(t, "1", "1", "2")
+	m := places(t, "1", "2")
 	for range 2 { // the second time it finds the same place, or b would have none
 		release, _, err := hold(m, machine.Attempt, "a", true)
 		if err != nil {
@@ -75,7 +75,7 @@ func TestAPlaceIsTakenWhileItsFolderStays(t *testing.T) {
 
 // Of many that ask at once, no more have a place than there are, and one that is killed frees its own.
 func TestAHolderThatDiesFreesItsPlace(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	hs := map[string]*helperProc{}
 	for _, label := range []string{"a", "b", "c", "d"} {
 		hs[label] = f.startHelper("hold", machine.Check, f.system(label), scaleFast)

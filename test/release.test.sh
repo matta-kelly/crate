@@ -9,6 +9,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 trap sweep EXIT
+just_on "$alpine"
 
 # setup <crate.toml> [<first tag>...]: a fresh repo on crate whose crate.toml is the argument, its first commit landed
 # with the tags given, and a client in it.
@@ -18,10 +19,9 @@ setup() {
   "$root/bin/crate" init "$tmp/repo.git" "$tmp/github.git" >/dev/null
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
-  mkdir scripts it
-  printf 'crate = "5"\nimage = "%s"\n%s\n' "$alpine" "$1" >crate.toml
-  printf '#!/bin/sh\necho "check passed"\n' >scripts/check.sh
-  chmod +x scripts/check.sh
+  mkdir it
+  printf 'crate = "5"\nimage = "%s"\n%s\n' "$just" "$1" >crate.toml
+  four <<<'echo "check passed"'
   touch it/a
   git add -A && git commit -qm "chore: start"
   shift

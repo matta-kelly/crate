@@ -96,8 +96,8 @@ func (t *lastLines) whole() string {
 }
 
 var (
-	// a line of a stack trace or of a step's own bookkeeping: not what broke
-	noise = regexp.MustCompile(`^\s+at\s|^\s*File "|^goroutine \d+|^Traceback|^\s*[\^~]+$|^\s+\S+\.go:\d+ \+0x|^crate-step:|^\s*$`)
+	// a line of a stack trace, of a step's own bookkeeping, or just's own about a failed recipe: not what broke
+	noise = regexp.MustCompile(`^\s+at\s|^\s*File "|^goroutine \d+|^Traceback|^\s*[\^~]+$|^\s+\S+\.go:\d+ \+0x|^crate-step:|^error: Recipe ` + "`" + `|^\s*$`)
 )
 
 // reasonOf is the last meaningful lines of lines, in order, joined on one line, at most record.ReasonMax characters:
@@ -166,7 +166,6 @@ var (
 	panicLine  = regexp.MustCompile(`^panic: `)
 	tapFail    = regexp.MustCompile(`^not ok\b`)
 	errorLine  = regexp.MustCompile(`^(error|Error|ERROR)(:|\s)`)
-	wrapper    = regexp.MustCompile("^error: Recipe `")                         // just's own line about a failed recipe
 	compileErr = regexp.MustCompile(`^[^\s:]+\.[A-Za-z]{1,4}:\d+(:\d+)?:\s*\S`) // file.go:12:3: undefined: x
 	testMsg    = regexp.MustCompile(`^\s+\S+\.[A-Za-z]{1,4}:\d+:`)              //     a_test.go:12: expected 3
 )
@@ -178,7 +177,7 @@ func (f *failures) line(line string) {
 	}
 	f.open = false
 	marker := goFail.MatchString(line) || panicLine.MatchString(line) || tapFail.MatchString(line) ||
-		(errorLine.MatchString(line) && !wrapper.MatchString(line)) || compileErr.MatchString(line) ||
+		(errorLine.MatchString(line) && !noise.MatchString(line)) || compileErr.MatchString(line) ||
 		(goPackage.MatchString(line) && f.count == 0)
 	if !marker {
 		if testMsg.MatchString(line) {

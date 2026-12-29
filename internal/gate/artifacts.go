@@ -124,10 +124,10 @@ type artifactJob struct {
 	tag, commit, version string
 }
 
-// artifactsWork is what the green main has to publish: each declared artifact whose package's newest version is not
+// artifactsWork is what main has to publish: each declared artifact whose package's newest version is not
 // published yet.
 func (r *Repo) artifactsWork() []artifactJob {
-	main := r.greenMain()
+	main := r.main()
 	if main == "" {
 		return nil
 	}
@@ -142,12 +142,12 @@ func (r *Repo) artifactsWork() []artifactJob {
 	return todo
 }
 
-// StartArtifacts starts crate artifacts <bare> when the green main has an artifact to publish.
+// StartArtifacts starts crate artifacts <bare> when main has an artifact to publish.
 func (r *Repo) StartArtifacts() error {
 	return r.startJob("artifacts", len(r.artifactsWork()) > 0, nil)
 }
 
-// Artifacts publishes the green main's artifacts until none is left.
+// Artifacts publishes main's artifacts until none is left.
 func (r *Repo) Artifacts(out io.Writer) error {
 	return r.runJob("artifacts", func(context.Context) (bool, error) {
 		todo := r.artifactsWork()

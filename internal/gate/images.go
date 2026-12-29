@@ -18,7 +18,7 @@ import (
 // Images: the images a repo declares in crate.toml ([[images]]), each built from its own inputs in a rootless build of
 // the commit's tree (devimage.BuildAt). A check whose changes touch an image's inputs builds it, and keeps it on this
 // machine by its inputs' hash, so the image a node runs is the one the gate built; a build that fails refuses the
-// change. A green main publishes each image whose tag, the build number of the last main that changed its inputs, is
+// change. A new main publishes each image whose tag, the build number of the last main that changed its inputs, is
 // not published yet, from a process of its own (crate images <bare>): the kept build, else one from that main. The
 // same inputs keep their tag, so a change elsewhere in the repo publishes nothing, and no pin bump makes a new image.
 // Its state is in <bare>/crate/images: published (each <publish>:<tag> pushed, one a line), run.log (the runs'
@@ -89,9 +89,9 @@ func (r *Repo) buildImage(ctx context.Context, dir, rev string, img declaration.
 	return devimage.Stamp(ctx, made, kept, ship.ImageFlags(ship.Annotations(source, commit, when), ""), out)
 }
 
-// imagesWork is what the green main has to publish: each declared image whose <publish>:<tag> is not published yet.
+// imagesWork is what main has to publish: each declared image whose <publish>:<tag> is not published yet.
 func (r *Repo) imagesWork() (main string, todo []declaration.Image, tags []string, err error) {
-	main = r.greenMain()
+	main = r.main()
 	if main == "" {
 		return "", nil, nil, nil
 	}
@@ -109,13 +109,13 @@ func (r *Repo) imagesWork() (main string, todo []declaration.Image, tags []strin
 	return main, todo, tags, nil
 }
 
-// StartImages starts crate images <bare> when the green main has an image to publish.
+// StartImages starts crate images <bare> when main has an image to publish.
 func (r *Repo) StartImages() error {
 	_, todo, _, err := r.imagesWork()
 	return r.startJob("images", len(todo) > 0, err)
 }
 
-// Images publishes the green main's images until none is left.
+// Images publishes main's images until none is left.
 func (r *Repo) Images(out io.Writer) error {
 	return r.runJob("images", func(context.Context) (bool, error) {
 		main, todo, tags, err := r.imagesWork()

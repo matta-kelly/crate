@@ -124,10 +124,10 @@ func (r *Repo) newestTag(main, pkg string) (tag, commit string) {
 
 type npmJob struct{ tag, commit string }
 
-// npmWork is what the green main has to attach: each package's newest version that is not handled yet, for a repo with
+// npmWork is what main has to attach: each package's newest version that is not handled yet, for a repo with
 // ship = "npm" and a copy on GitHub.
 func (r *Repo) npmWork() []npmJob {
-	main := r.greenMain()
+	main := r.main()
 	if main == "" || !r.hasGithub() {
 		return nil
 	}
@@ -145,10 +145,10 @@ func (r *Repo) npmWork() []npmJob {
 	return todo
 }
 
-// StartNpm starts crate npm <bare> when the green main has a version to attach.
+// StartNpm starts crate npm <bare> when main has a version to attach.
 func (r *Repo) StartNpm() error { return r.startJob("npm", len(r.npmWork()) > 0, nil) }
 
-// Npm attaches each version of the green main not handled yet to its GitHub release, until none is left.
+// Npm attaches each version of main not handled yet to its GitHub release, until none is left.
 func (r *Repo) Npm(out io.Writer) error {
 	return r.runJob("npm", func(context.Context) (bool, error) {
 		todo := r.npmWork()
@@ -161,7 +161,7 @@ func (r *Repo) Npm(out io.Writer) error {
 	})
 }
 
-// errNotOnGitHub: the tag's copy to GitHub has not happened yet; the next green main copies it, and starts the attach.
+// errNotOnGitHub: the tag's copy to GitHub has not happened yet; the next main copies it, and starts the attach.
 var errNotOnGitHub = errors.New("the tag is not on GitHub yet")
 
 // attach puts the kept tarball of job's version on the tag's GitHub release and publishes the release, which starts

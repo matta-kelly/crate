@@ -51,9 +51,9 @@ func TestAReasonPicksTheFailureNotTheTail(t *testing.T) {
 		{"a script that only exits 1: the end of what it said",
 			"validating seal\nthe key did not seal\n",
 			"validating seal | the key did not seal"},
-		{"only just's recipe line: the end, since no failure is marked",
+		{"only just's recipe line: what came before it, since it says nothing of what broke",
 			"building\nerror: Recipe `check` failed on line 9 with exit code 1\n",
-			"building | error: Recipe `check` failed on line 9 with exit code 1"},
+			"building"},
 	}
 	for _, row := range rows {
 		if got := reasonOfOutput(row.output); got != row.want {

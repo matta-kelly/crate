@@ -22,7 +22,7 @@ import (
 func (m *ceiling) Hold(ctx context.Context, kind, system, folder string, stays func(folder string) bool) (release func(), left string, err error) {
 	home, _ := state.Home()
 	var places []string
-	for i := range map[string]int{Check: m.cfg.Count.Check, Postsubmit: m.cfg.Count.Postsubmit, Attempt: m.cfg.Count.Attempt}[kind] {
+	for i := range map[string]int{Check: m.cfg.Count.Check, Attempt: m.cfg.Count.Attempt}[kind] {
 		places = append(places, filepath.Join(home, "crate", "slots", kind+"-"+strconv.Itoa(i+1)))
 	}
 	read := func(place string) string { text, _ := os.ReadFile(place); return string(text) }

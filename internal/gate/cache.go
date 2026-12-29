@@ -15,9 +15,9 @@ import (
 )
 
 // The dev image cache: the server's queue is the one writer of the registry's dev images (devimage/cache.go). Each
-// dev image a check or postsubmit makes on this machine is pushed by its hash at once, from a process of its own
-// (crate cache <bare>), so an upload never holds a check; and each green main points <image>:main at its own. A push
-// or a move that fails is tried again by the next start (the next check, the next green main, the worker's start,
+// dev image a check makes on this machine is pushed by its hash at once, from a process of its own
+// (crate cache <bare>), so an upload never holds a check; and each new main points <image>:main at its own. A push
+// or a move that fails is tried again by the next start (the next check, the next main, the worker's start,
 // crate apply). A hash that never lands is pushed too: the registry is addressed by hash, so it costs a few layers and
 // misleads no one.
 // Its state is in <bare>/crate/cache: pushed (each hash pushed, one a line), main (the hash :main is), run.log (the
@@ -33,10 +33,10 @@ func (r *Repo) devImage(commit string) (image, hash string, ok bool) {
 	return image, hash, err == nil
 }
 
-// cacheWork is what a run has to do: the hashes this machine holds that are not pushed yet, and the green main's hash
+// cacheWork is what a run has to do: the hashes this machine holds that are not pushed yet, and main's hash
 // when :main is not at it yet and this machine holds its image ("" for none).
 func (r *Repo) cacheWork(ctx context.Context) (image string, push []string, point string, err error) {
-	image, mainHash, ok := r.devImage(r.greenMain())
+	image, mainHash, ok := r.devImage(r.main())
 	if !ok {
 		return "", nil, "", nil
 	}
@@ -46,7 +46,7 @@ func (r *Repo) cacheWork(ctx context.Context) (image string, push []string, poin
 	}
 	if err != nil {
 		// crate's own machinery failed to say what this machine holds: an error of the cache, never a verdict on a change
-		rec := r.begin(record.LayerCache, "", r.greenMain(), nil)
+		rec := r.begin(record.LayerCache, "", r.main(), nil)
 		rec.Step(record.Held).End(err)
 		rec.End(record.VerdictOf(err), record.Detail{Ref: image, FailedCheck: record.Held, Reason: err.Error()})
 		return image, nil, "", err
@@ -69,7 +69,7 @@ func (r *Repo) StartCache() error {
 	return r.startJob("cache", len(push) > 0 || point != "", err)
 }
 
-// Cache pushes each dev image this machine holds that is not pushed yet, then the green main's as :main, until
+// Cache pushes each dev image this machine holds that is not pushed yet, then main's as :main, until
 // nothing is left.
 func (r *Repo) Cache(out io.Writer) error {
 	return r.runJob("cache", func(ctx context.Context) (bool, error) {
@@ -91,7 +91,7 @@ func (r *Repo) Cache(out io.Writer) error {
 
 // cacheOnce is one run of the cache: each push, then the move of :main, each a step of the record.
 func (r *Repo) cacheOnce(image string, push []string, point string, out io.Writer) error {
-	rec := r.begin(record.LayerCache, "", r.greenMain(), nil)
+	rec := r.begin(record.LayerCache, "", r.main(), nil)
 	authfile := ship.AuthFile()
 	fail := func(step *record.Step, err error) error {
 		step.End(err)

@@ -27,9 +27,6 @@ func TestEachFlatKeyGivesItsString(t *testing.T) {
 		{"ship and packages with two folders",
 			"crate = \"5\"\nimage = \"" + alpine + "\"\nship = \"npm\"\npackages = \". it\"\n",
 			declaration.Declaration{Crate: "5", Image: alpine, Ship: "npm", Packages: ". it"}},
-		{"a postsubmit",
-			"crate = \"5\"\nimage = \"" + alpine + "\"\nship = \"npm\"\npostsubmit = \"slow\"\n",
-			declaration.Declaration{Crate: "5", Image: alpine, Ship: "npm", Postsubmit: "slow"}},
 		{"image dev",
 			"crate = \"5\"\nimage = \"dev\"\n",
 			declaration.Declaration{Crate: "5", Image: "dev"}},
@@ -38,10 +35,8 @@ func TestEachFlatKeyGivesItsString(t *testing.T) {
 				"image = \"dev\"    # its own dev image\n" +
 				"timeout = \"900\"  # seconds a check may run\n" +
 				"ship = \"npm\"     # how a version ships\n" +
-				"packages = \". it\"  # the package folders\n" +
-				"postsubmit = \"e2e\" # the slow sets\n" +
-				"postsubmit_timeout = \"3600\"  # seconds postsubmit may run\n",
-			declaration.Declaration{Crate: "5", Image: "dev", Timeout: "900", Ship: "npm", Packages: ". it", Postsubmit: "e2e", PostsubmitTimeout: "3600"}},
+				"packages = \". it\"  # the package folders\n",
+			declaration.Declaration{Crate: "5", Image: "dev", Timeout: "900", Ship: "npm", Packages: ". it"}},
 		{"spaces around the equals sign and before the key",
 			"  crate   =   \"5\"\n\tship=\"npm\"\n",
 			declaration.Declaration{Crate: "5", Ship: "npm"}},

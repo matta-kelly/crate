@@ -419,7 +419,7 @@ func TestTheRouterKeepsItsRouteFilesAndItsLog(t *testing.T) {
 // one label each, under the proxy's one wildcard name; the URLs are those names over HTTPS, the proxy's.
 func TestAWorkspaceAnswersAtTheMachinesDomain(t *testing.T) {
 	r := newRig(t)
-	file := "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\n\n[router]\ndomain = \"ws.example.test\"\n"
+	file := "[count]\ncheck = 1\nattempt = 1\n\n[router]\ndomain = \"ws.example.test\"\n"
 	if err := os.WriteFile(os.Getenv("CRATE_MACHINE"), []byte(file), 0o644); err != nil {
 		t.Fatal(err)
 	}

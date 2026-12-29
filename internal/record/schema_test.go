@@ -81,15 +81,14 @@ func TestEveryKindOfLineFollowsTheContract(t *testing.T) {
 	path := filepath.Join(dir, "crate", "log.jsonl")
 
 	passes := map[string]Detail{
-		LayerIntake:     {Branch: "renovate/x"},
-		LayerCheck:      {Changes: []string{sha, strings.Repeat("a", 40)}},
-		LayerPostsubmit: {},
-		LayerRelease:    {App: "crate", Version: "v8.0.0", Ref: "ghcr.io/o/shop-quadlets@sha256:" + strings.Repeat("b", 64)},
-		LayerArtifact:   {App: "tool", Version: "3", Ref: "ghcr.io/o/tool@sha256:" + strings.Repeat("c", 64)},
-		LayerMirror:     {},
-		LayerCache:      {Ref: "ghcr.io/o/dev"},
-		LayerImage:      {App: "os", Version: "12", Ref: "ghcr.io/o/os:12"},
-		LayerStatus:     {Branch: "renovate/x"},
+		LayerIntake:   {Branch: "renovate/x"},
+		LayerCheck:    {Changes: []string{sha, strings.Repeat("a", 40)}},
+		LayerRelease:  {App: "crate", Version: "v8.0.0", Ref: "ghcr.io/o/shop-quadlets@sha256:" + strings.Repeat("b", 64)},
+		LayerArtifact: {App: "tool", Version: "3", Ref: "ghcr.io/o/tool@sha256:" + strings.Repeat("c", 64)},
+		LayerMirror:   {},
+		LayerCache:    {Ref: "ghcr.io/o/dev"},
+		LayerImage:    {App: "os", Version: "12", Ref: "ghcr.io/o/os:12"},
+		LayerStatus:   {Branch: "renovate/x"},
 	}
 	for layer, detail := range passes {
 		base := Line{Layer: layer, Repo: "dazoo", System: "crate-dazoo-check-1", Commit: sha}
@@ -148,7 +147,7 @@ func TestAFailedTotalNamesItsFailureAndItsOutput(t *testing.T) {
 	out.Write([]byte("validate: seal.sh\nseal: expected 3 got 4\n"))
 	run.Step(Hold).End(nil)
 	run.Append("test:tests/e2e/seal.sh", time.Second, Fail, "seal: expected 3 got 4")
-	run.Step(Check).EndWith(errors.New("exit 1"), "just: recipe validate failed")
+	run.Step("test").EndWith(errors.New("exit 1"), "just: recipe validate failed")
 	run.End(Fail, Detail{})
 
 	var total Line
@@ -253,7 +252,7 @@ func TestWriteSchemaPutsTheEmbeddedContractOnTheMachine(t *testing.T) {
 // Each layer belongs to the event the contract's hops name: a declared image's publish is published, as an artifact's is.
 func TestEachLayerHasItsEvent(t *testing.T) {
 	want := map[string]string{
-		LayerIntake: "proposed", LayerCheck: "landed", LayerLand: "landed", LayerPostsubmit: "landed",
+		LayerIntake: "proposed", LayerCheck: "landed", LayerLand: "landed",
 		LayerRelease: "published", LayerArtifact: "published", LayerImage: "published",
 		LayerMirror: "operation", LayerCache: "operation", LayerStatus: "operation",
 		LayerWork: "operation", LayerAttempt: "operation",

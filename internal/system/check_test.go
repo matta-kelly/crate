@@ -19,52 +19,44 @@ import (
 	"github.com/matta-kelly/crate/internal/system"
 )
 
-// The queue's case: a check named as the queue names it, an extra read-only mount at its host path, an extra
-// env value, and the volumes to keep. Remove keeps the named volume with what the setup wrote, and leaves no
-// container, pod, network or service volume. The same for postsubmit.
+// The queue's case: a check named as the queue names it, an extra read-only mount at its host path,
+// and the volumes to keep. Remove keeps the named volume with what the setup wrote, and leaves no
+// container, pod, network or service volume.
 func TestTheGatesCaseThroughTheAPI(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{system.Check, system.Postsubmit} {
-		t.Run(kind, func(t *testing.T) {
-			mount := t.TempDir()
-			if err := os.WriteFile(filepath.Join(mount, "note.txt"), []byte("from-mount\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			name := fmt.Sprintf("crate-test-%d-%d-%s", os.Getpid(), serial.Add(1), kind)
-			keep := name + "-node-modules"
-			w := newWorld(t, worldOpts{
-				Kind:     kind,
-				Name:     name,
-				Setup:    "mkdir -p node_modules && echo written > node_modules/out",
-				Services: true,
-				Mounts:   []system.Mount{{Path: mount}},
-				Env:      []string{"GATE_ENV=seen"},
-			})
-			w.up()
+	mount := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mount, "note.txt"), []byte("from-mount\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("crate-test-%d-%d-check", os.Getpid(), serial.Add(1))
+	keep := name + "-node-modules"
+	w := newWorld(t, worldOpts{
+		Kind:     system.Check,
+		Name:     name,
+		Setup:    "mkdir -p node_modules && echo written > node_modules/out",
+		Services: true,
+		Mounts:   []system.Mount{{Path: mount}},
+	})
+	w.up()
 
-			if got := w.mustRun("cat", filepath.Join(mount, "note.txt")); strings.TrimSpace(got) != "from-mount" {
-				t.Errorf("the extra mount: expected its file at the host's path, got %q", got)
-			}
-			if r := w.run("sh", "-c", "echo x > "+filepath.Join(mount, "other.txt")); r.err == nil && r.code == 0 {
-				t.Errorf("the extra mount: expected it read-only, the write worked: %q", r.out)
-			}
-			if got := w.mustRun("printenv", "GATE_ENV"); strings.TrimSpace(got) != "seen" {
-				t.Errorf("the extra env: expected seen, got %q", got)
-			}
+	if got := w.mustRun("cat", filepath.Join(mount, "note.txt")); strings.TrimSpace(got) != "from-mount" {
+		t.Errorf("the extra mount: expected its file at the host's path, got %q", got)
+	}
+	if r := w.run("sh", "-c", "echo x > "+filepath.Join(mount, "other.txt")); r.err == nil && r.code == 0 {
+		t.Errorf("the extra mount: expected it read-only, the write worked: %q", r.out)
+	}
 
-			if err := w.sys.End(); err != nil {
-				t.Fatalf("Remove: %v", err)
-			}
-			if got := w.podmanOK("run", "--rm", "-v", keep+":/v", alpine, "cat", "/v/out"); strings.TrimSpace(got) != "written" {
-				t.Errorf("the kept volume: expected what setup wrote, got %q", got)
-			}
-			for _, left := range w.leftovers() {
-				if left == keep {
-					continue
-				}
-				t.Errorf("after Remove: expected only %q, found %q", keep, left)
-			}
-		})
+	if err := w.sys.End(); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if got := w.podmanOK("run", "--rm", "-v", keep+":/v", alpine, "cat", "/v/out"); strings.TrimSpace(got) != "written" {
+		t.Errorf("the kept volume: expected what setup wrote, got %q", got)
+	}
+	for _, left := range w.leftovers() {
+		if left == keep {
+			continue
+		}
+		t.Errorf("after Remove: expected only %q, found %q", keep, left)
 	}
 }
 

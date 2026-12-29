@@ -11,7 +11,7 @@ import (
 )
 
 func TestPlaceReachesTheUsersManagerFromAHookEnvironment(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	h := f.hookHelper("place", machine.Work, "router")
 	out := h.waitOut(t, 30*time.Second)
 	h.waitExit(t, 30*time.Second)

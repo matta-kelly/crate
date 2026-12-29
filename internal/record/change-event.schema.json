@@ -72,7 +72,7 @@
     },
     "step": {
       "type": "string",
-      "description": "total for the whole run, else the step: wait, image, tools, check, test:<script>, push, ..."
+      "description": "total for the whole run, else the step: wait, image, tools, format, test, test:<script>, push, ..."
     },
     "verdict": {
       "enum": [

@@ -13,7 +13,7 @@ import (
 // line to, "<repo> <commit> <time>", each time it happens; a systemd path unit that watches the file starts what
 // follows. Nothing waits on an event, and none is needed: each watcher's timer still runs.
 //   - published: a release is whole in its registry, so an update bot can propose it. Said once, after the last push: for
-//     all the apps a green main publishes, for its declared images, for its declared artifacts, and for crate's own release
+//     all the apps a new main publishes, for its declared images, for its declared artifacts, and for crate's own release
 //   - mirrored-<repo>: the repo's main went to its GitHub copy, so a node that pulls it can sync
 const (
 	EventPublished = "published"

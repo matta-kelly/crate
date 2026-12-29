@@ -12,7 +12,7 @@ import (
 	"github.com/matta-kelly/crate/internal/ship"
 )
 
-// A side job: one of the five that publish what a green main has (ship, images, artifacts, npm, and the dev image
+// A side job: one of the five that publish what a new main has (ship, images, artifacts, npm, and the dev image
 // cache), each from a process of its own, crate <name> <bare>, so an upload never holds the queue. Its state is in
 // <bare>/crate/<name>: what it published, one a line, and run.log, its runs' output; <name>.lock holds one run at a
 // time. Each says what work it has (shipWork, imagesWork, ...); how it starts and how it runs is here.
@@ -37,8 +37,8 @@ func (r *Repo) startJob(name string, work bool, err error) error {
 	return r.detach(name+"/run.log", name, r.Bare)
 }
 
-// runJob runs the side job name under its lock: round after round until one finds no work, each reading the green main
-// again, so a main that went green meanwhile is published too. A failure ends the run; the next start tries again.
+// runJob runs the side job name under its lock: round after round until one finds no work, each reading main
+// again, so a main that moved meanwhile is published too. A failure ends the run; the next start tries again.
 // Every lookup of the run waits for a busy store within one budget.
 func (r *Repo) runJob(name string, round func(ctx context.Context) (more bool, err error)) error {
 	unlock, err := r.lock(name + "/" + name + ".lock")

@@ -113,12 +113,11 @@ func queueVerb(args []string) error {
 // repoVerbs are the verbs that do one job of a bare repo, each crate <name> <bare repo>. Its output is the run's;
 // started by the gate, in the background, it goes to <bare>/crate/<name>/run.log.
 var repoVerbs = map[string]func(*gate.Repo, io.Writer) error{
-	"postsubmit": (*gate.Repo).Postsubmit, // the slow sets on main as it stands: green releases main, red reverts it
-	"ship":       (*gate.Repo).Ship,       // the green main's apps, each image a check kept with its run files
-	"cache":      (*gate.Repo).Cache,      // the dev images this machine holds, and the green main's as :main
-	"images":     (*gate.Repo).Images,     // the declared images
-	"artifacts":  (*gate.Repo).Artifacts,  // the declared artifacts
-	"npm":        (*gate.Repo).Npm,        // each npm version, on its GitHub release
+	"ship":      (*gate.Repo).Ship,      // main's apps, each image a check kept with its run files
+	"cache":     (*gate.Repo).Cache,     // the dev images this machine holds, and main's as :main
+	"images":    (*gate.Repo).Images,    // the declared images
+	"artifacts": (*gate.Repo).Artifacts, // the declared artifacts
+	"npm":       (*gate.Repo).Npm,       // each npm version, on its GitHub release
 }
 
 // repoVerb is the verb name of repoVerbs: a run that failed has said why, so crate exits 1 and adds nothing.

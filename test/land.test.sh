@@ -10,23 +10,21 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 # shellcheck source=test/lib.sh
 . "$repo/test/lib.sh"
 trap sweep EXIT
+just_on "$alpine"
 
 # A fresh bare repo with crate on it, seeded with the client's first commit, and the client, its remote server.
 setup() {
-  pkill -f "crate (queue|postsubmit) $tmp" 2>/dev/null
+  pkill -f "crate queue $tmp" 2>/dev/null
   cd "$tmp" && rm -rf "${tmp:?}"/*
   "$root/bin/crate" init "$tmp/repo.git" >/dev/null
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
-  mkdir scripts
-  printf 'crate = "5"\nimage = "%s"\n' "$alpine" >crate.toml
-  cat >scripts/check.sh <<'SH'
-#!/bin/sh
+  printf 'crate = "5"\nimage = "%s"\n' "$just" >crate.toml
+  four <<'SH'
 [ ! -f slow ] || sleep 3
 [ "$(cat verdict)" = pass ] || { echo "check failed at: verdict"; exit 1; }
 echo "check passed"
 SH
-  chmod +x scripts/check.sh
   echo pass >verdict
   git add -A && git commit -qm one
   seed
@@ -46,9 +44,9 @@ echo a >a && git add a && git commit -qm a
 sha=$(git rev-parse HEAD)
 crate_land
 if [ "$code" -eq 0 ] && [ "$(main_of "$tmp/repo.git")" = "$sha" ] && [ "$(git rev-parse HEAD)" = "$sha" ] &&
-  grep -q "check passed" <<<"$out" && grep -q "crate land: ${sha:0:7} landed; main is .* on the server, and GitHub gets it once it is green" <<<"$out"; then
-  ok "a green change lands, with the check's output, says when github gets it, and exits 0"
-else not_ok "a green change lands, with the check's output, says when github gets it, and exits 0" "code=$code
+  grep -q "check passed" <<<"$out" && grep -q "crate land: ${sha:0:7} landed; main is .* on the server" <<<"$out"; then
+  ok "a green change lands, with the check's output, and exits 0"
+else not_ok "a green change lands, with the check's output, and exits 0" "code=$code
 $out"; fi
 
 # a red change is not landed: it exits 1 with crate's verdict, and main has not moved
@@ -118,7 +116,7 @@ git reset -q --hard HEAD~ && git rm -q slow && git commit -qm fast
 crate_land
 sha=$(git rev-parse HEAD)
 if grep -q "is in the queue, place 1 of 1" <<<"$queued" && grep -q "landed as " <<<"$landed" &&
-  grep -q "was refused at check: check failed at: verdict" <<<"$refused" && [ -z "$(status)" ]; then
+  grep -q "was refused at test: check failed at: verdict" <<<"$refused" && [ -z "$(status)" ]; then
   ok "status says of a change that was sent its place, that it landed, or why it was refused"
 else not_ok "status says of a change that was sent its place, that it landed, or why it was refused" "queued: $queued
 landed: $landed

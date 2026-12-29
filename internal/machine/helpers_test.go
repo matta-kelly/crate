@@ -45,7 +45,7 @@ type fixture struct {
 }
 
 // newFixture writes a [count] file and names a slice, a state folder and a tag of the test's own.
-func newFixture(t *testing.T, check, postsubmit, attempt int) *fixture {
+func newFixture(t *testing.T, check, attempt int) *fixture {
 	t.Helper()
 	t.Parallel()
 	dir := t.TempDir()
@@ -59,7 +59,7 @@ func newFixture(t *testing.T, check, postsubmit, attempt int) *fixture {
 	if err := os.MkdirAll(f.state, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	body := fmt.Sprintf("[count]\ncheck = %d\npostsubmit = %d\nattempt = %d\n", check, postsubmit, attempt)
+	body := fmt.Sprintf("[count]\ncheck = %d\nattempt = %d\n", check, attempt)
 	if err := os.WriteFile(f.machine, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}

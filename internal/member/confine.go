@@ -38,7 +38,7 @@ var RouterCaps = []string{"NET_BIND_SERVICE"}
 
 // Pids is the most tasks (processes and threads) one such container may have: 2048, podman's own default made
 // explicit. The most a check of the 14 repos took, sampled every 2 s from the container's own cgroup, was 384 (the
-// Playwright run of publicpersona's postsubmit), and 196 in the checks of the gate, so no check meets it and a fork
+// Playwright run of publicpersona's), so no check meets it and a fork
 // bomb does.
 const Pids = 2048
 

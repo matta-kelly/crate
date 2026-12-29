@@ -1,7 +1,7 @@
 package system
 
 // In a workspace the dev server runs the change's code in the dev image, so a definition may not reach for the host: it
-// is refused, and nothing is stripped. A check and a postsubmit run the definition as production does, so they refuse
+// is refused, and nothing is stripped. A check runs the definition as production does, so it refuses
 // none of it.
 
 import (

@@ -139,7 +139,7 @@ func (m *ceiling) leaf(kind, system string) string {
 	return m.slice + "-" + kind + "-" + escapeSystem(system) + ".slice"
 }
 
-// CPUWeight orders the kinds: a person's work first, a check next, postsubmit and attempts last.
+// CPUWeight orders the kinds: a person's work first, a check next, attempts last.
 func CPUWeight(kind string) int {
 	switch kind {
 	case Work:

@@ -12,7 +12,7 @@ import (
 
 // With CONTAINER_HOST, the engine is remote: crate places nothing, and nobody waits for a place.
 func TestWithARemoteEngineNothingIsPlacedOrHeld(t *testing.T) {
-	places(t, "1", "1", "1")
+	places(t, "1", "1")
 	t.Setenv("CONTAINER_HOST", "unix:///run/user/1000/podman/podman.sock")
 	m := machine.Default()
 	for _, system := range []string{"a", "b"} {
@@ -27,7 +27,7 @@ func TestWithARemoteEngineNothingIsPlacedOrHeld(t *testing.T) {
 
 // With no machine file, crate still places its work under its own slice: an untuned machine is bounded too.
 func TestWithNoMachineFileCratePlaces(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	missing := "CRATE_MACHINE=" + filepath.Join(t.TempDir(), "never.toml")
 	leaf := f.place(machine.Attempt, "que-pasa-main", missing)
 	if want := f.slice + "-" + machine.Attempt + `-que\x2dpasa\x2dmain.slice`; string(leaf) != want {

@@ -44,7 +44,7 @@ type one struct {
 }
 
 // counts is the part that each machine file has.
-const counts = "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\n"
+const counts = "[count]\ncheck = 1\nattempt = 1\n"
 
 const busybox = "docker.io/library/busybox"
 

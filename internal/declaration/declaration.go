@@ -62,7 +62,7 @@ func (t Tools) Folders() ([]string, error) {
 // everywhere: its Pod, its alias on a system's network, its image and its pin line, so it is unique across the fleet,
 // and path.Base(publish) is it. folder holds its definition: app.yaml, how it runs everywhere, and each deploy's values,
 // dev.yaml and prod.yaml (with <name>.kube, its own unit settings, when it ships). build is the image that ships,
-// which a check and postsubmit run as production does; command is the dev server a person's workspace and an attempt
+// which a check runs as production does; command is the dev server a person's workspace and an attempt
 // run in the dev image; publish is the repository the image ships to, with no tag, and an app with none never ships.
 // inputs are the shared paths it reads beyond its own (Inputs): a change to one of them builds and plays it again. reload says
 // that its command takes edits by itself: a workspace then leaves it alone when they change.
@@ -130,21 +130,19 @@ func (a Artifact) Pkg() string {
 
 // Declaration is a crate.toml. A flat key it does not hold is empty.
 type Declaration struct {
-	Crate             string     `toml:"crate"`
-	Image             string     `toml:"image"`
-	Timeout           string     `toml:"timeout"`
-	Ship              string     `toml:"ship"`
-	Packages          string     `toml:"packages"`
-	Postsubmit        string     `toml:"postsubmit"`
-	PostsubmitTimeout string     `toml:"postsubmit_timeout"`
-	Batch             int        `toml:"batch"`
-	Name              string     `toml:"name"`
-	Services          string     `toml:"services"`
-	Dev               Dev        `toml:"dev"`
-	Tools             Tools      `toml:"tools"`
-	Apps              []App      `toml:"apps"`
-	Images            []Image    `toml:"images"`
-	Artifacts         []Artifact `toml:"artifacts"`
+	Crate     string     `toml:"crate"`
+	Image     string     `toml:"image"`
+	Timeout   string     `toml:"timeout"`
+	Ship      string     `toml:"ship"`
+	Packages  string     `toml:"packages"`
+	Batch     int        `toml:"batch"`
+	Name      string     `toml:"name"`
+	Services  string     `toml:"services"`
+	Dev       Dev        `toml:"dev"`
+	Tools     Tools      `toml:"tools"`
+	Apps      []App      `toml:"apps"`
+	Images    []Image    `toml:"images"`
+	Artifacts []Artifact `toml:"artifacts"`
 }
 
 // PackageList is the package folders, "." when packages names none.

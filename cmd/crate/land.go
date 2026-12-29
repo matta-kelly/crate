@@ -109,7 +109,7 @@ func landVerb(args []string) error {
 		return err
 	}
 	change.Told(dir)
-	fmt.Printf("crate land: %s landed; main is %s on the server, and GitHub gets it once it is green\n", sha[:7], mustOut("-C", repo, "rev-parse", "--short", "server/main"))
+	fmt.Printf("crate land: %s landed; main is %s on the server\n", sha[:7], mustOut("-C", repo, "rev-parse", "--short", "server/main"))
 	err = endLanded(dir, sha, as)
 	switch there, gone := change.There(dir); {
 	case err == nil:

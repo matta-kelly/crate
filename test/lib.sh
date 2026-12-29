@@ -10,12 +10,24 @@ if [ "${engine:-}" != none ]; then
   engine_dir=$("$engines" new) || exit 1
   PATH=$engine_dir/bin:$PATH
 fi
+# just_on <base>: the image $just, of base, an alpine, with this machine's just and the libraries that it loads
+just_on() {
+  local program
+  just=localhost/crate-test/just
+  program=$(command -v just) && mkdir "$tmp.just" && ldd "$program" | grep -o '/[^ ]*' | xargs cp -L --parents -t "$tmp.just" "$program" || exit 1
+  printf 'FROM %s\nCOPY . /\n' "$1" | "$engine" build -q -t "$just" -f - "$tmp.just" >/dev/null || exit 1
+  rm -r "$tmp.just"
+}
+# four: a justfile whose test is the script on stdin, and whose format, lint and types have nothing to say
+four() { { printf 'format:\nlint:\ntypes:\ntest:\n    #!/bin/sh\n' && sed 's/^/    /'; } >justfile; }
 export CRATE_SLICE=crate-test-$$ # its slice is its own too
 export XDG_STATE_HOME="$tmp/.state" # crate's machine state is the suite's own; setup's rm of $tmp/* keeps it
 export CRATE_JOURNAL=off # the suite's repos are not the server's: their record stays out of the journal
 export CRATE_EVENTS="$tmp/.events" # nor their events: a watcher of the real ones would start on a test's publish
 export CRATE_LOGS="$tmp.logs" # the logs' root is the suite's own too (dazoo makes /var/log/crate on a node); beside tmp, so a setup that clears tmp keeps it
 mkdir -p "$CRATE_LOGS"
+export CRATE_MACHINE="$tmp.machine.toml" # and its machine file: what this machine's says is no part of a test
+printf '[count]\ncheck = 2\nattempt = 2\n' >"$CRATE_MACHINE"
 
 failed=0
 n=0
@@ -50,17 +62,17 @@ land() {
 # queue: HEAD into the queue with -o crate.wait=no, so the push returns once it is queued; prints its output.
 queue() { git push -o crate.wait=no "$tmp/repo.git" "HEAD:refs/queue/$(git rev-parse HEAD)" 2>&1; }
 
-# settle: wait, a minute at most, until the repo's worker, postsubmit, publish and cache are done: three looks in a row, a
+# settle: wait, a minute at most, until the repo's worker, publish and cache are done: three looks in a row, a
 # fifth of a second apart, find none, since one look can miss a process as it hands over to the next. One still
 # running after the minute says so, so a case that then fails is read as slow, not wrong.
 settle() {
   local quiet=0
   for _ in $(seq 1 300); do
-    if pgrep -f "crate (queue|postsubmit|ship|cache|images|artifacts|npm) $tmp/repo.git" >/dev/null; then quiet=0; else quiet=$((quiet + 1)); fi
+    if pgrep -f "crate (queue|ship|cache|images|artifacts|npm) $tmp/repo.git" >/dev/null; then quiet=0; else quiet=$((quiet + 1)); fi
     [ "$quiet" -lt 3 ] || return 0
     sleep 0.2
   done
-  echo "# settle: crate's worker, postsubmit, publish or cache still runs after a minute: $(pgrep -fa "crate (queue|postsubmit|ship|cache|images|artifacts|npm) $tmp/repo.git" | head -3)"
+  echo "# settle: crate's worker, publish or cache still runs after a minute: $(pgrep -fa "crate (queue|ship|cache|images|artifacts|npm) $tmp/repo.git" | head -3)"
 }
 
 # serve_registry: a registry over plain HTTP on the suite's engine, at $reg.
@@ -73,8 +85,8 @@ serve_registry() {
 
 # sweep: the suite's workers, its engine with all that is on it, its slice and its folders.
 sweep() {
-  pkill -f "crate (queue|postsubmit|ship|cache|images|artifacts|npm) $tmp" 2>/dev/null
+  pkill -f "crate (queue|ship|cache|images|artifacts|npm) $tmp" 2>/dev/null
   if [ "$engine" = none ]; then systemctl --user stop "$CRATE_SLICE.slice" 2>/dev/null
   else "$engines" end "$engine_dir" "$CRATE_SLICE" </dev/null; fi
-  rm -rf "$tmp" "$tmp.logs"
+  rm -rf "$tmp" "$tmp.logs" "$tmp.machine.toml"
 }

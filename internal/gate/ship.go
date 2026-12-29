@@ -25,11 +25,11 @@ import (
 // Ship: each [[apps]] with publish ships its image, the one a check built and ran, with its run files beside it, so a
 // node runs what crate tested. It is the mechanism of the declared images (images.go), with the check's own build in
 // place of a build of its own: a check that passes keeps each app it built by the hash of the app's inputs (keep); a
-// green main publishes each app whose <publish>:<tag> is not published yet, the tag the build number of the last main
+// new main publishes each app whose <publish>:<tag> is not published yet, the tag the build number of the last main
 // that changed its inputs, from a process of its own (crate ship <bare>), so an upload never holds the queue. The same
-// inputs keep their tag, so a change elsewhere in the repo publishes nothing. The rule is a node's: the green main is
-// published. A publish that fails is tried again by the next start (the next green main, the worker's start, crate
-// apply), and a newer green main takes the place of an older one not yet published.
+// inputs keep their tag, so a change elsewhere in the repo publishes nothing. The rule is a node's: main is
+// published. A publish that fails is tried again by the next start (the next main, the worker's start, crate
+// apply), and a newer main takes the place of an older one not yet published.
 // Its state is in <bare>/crate/ship: published (each <publish>:<tag> pushed, one a line), run.log (the runs' output);
 // ship.lock holds one run at a time.
 
@@ -57,28 +57,17 @@ func isKept(ctx context.Context, kept, dir, commit string) (bool, error) {
 	return err == nil, nil
 }
 
-// greenMain is the main to publish: main, for a repo with no postsubmit, else the last main postsubmit passed. ""
-// for none.
-func (r *Repo) greenMain() string {
-	main := r.main()
-	if main == "" || r.PostsubmitOf(main) == "" {
-		return main
-	}
-	data, _ := os.ReadFile(r.state("postsubmit", "green"))
-	return strings.TrimSpace(string(data))
-}
-
-// shipped is one app of the green main to publish: its tag, and the hash its kept image is named by.
+// shipped is one app of main to publish: its tag, and the hash its kept image is named by.
 type shipped struct {
 	app       declaration.App
 	tag, hash string
 }
 
-// shipWork is what the green main has to publish: each app with publish whose <publish>:<tag> is not published yet and
+// shipWork is what main has to publish: each app with publish whose <publish>:<tag> is not published yet and
 // whose image a check kept. An app with no kept image (one that landed before it shipped) has nothing to publish: the
 // next change to its inputs is kept.
 func (r *Repo) shipWork(ctx context.Context) (main string, todo []shipped, err error) {
-	main = r.greenMain()
+	main = r.main()
 	if main == "" {
 		return "", nil, nil
 	}
@@ -136,7 +125,7 @@ func (r *Repo) publishedRefs(decl declaration.Declaration) (refs []string, old b
 
 // migratePublished writes ship/published of the form before [[apps]] as the refs it stands for.
 func (r *Repo) migratePublished() error {
-	refs, old := r.publishedRefs(r.declarationAt(r.greenMain()))
+	refs, old := r.publishedRefs(r.declarationAt(r.main()))
 	if !old {
 		return nil
 	}
@@ -147,20 +136,20 @@ func (r *Repo) migratePublished() error {
 	return os.WriteFile(r.state("ship", "published"), []byte(text), 0o644)
 }
 
-// StartShip starts crate ship <bare> when the green main has an app to publish.
+// StartShip starts crate ship <bare> when main has an app to publish.
 func (r *Repo) StartShip() error {
 	_, todo, err := r.shipWork(process.Once(context.Background()))
 	return r.startJob("ship", len(todo) > 0, err)
 }
 
-// Ship publishes the green main's apps until none is left, reading the green main again after each run, so a main
-// that went green meanwhile is published too. A failed publish ends the run unless a newer main went green meanwhile;
-// the next start tries it again. A main that went green as the run ended found the lock held and started nothing, so
-// the run starts once more after it, when the green main is not the one that failed.
-// The event published is said once all the apps of a green main are out, so an update bot never proposes a part of
+// Ship publishes main's apps until none is left, reading main again after each run, so a main
+// that moved meanwhile is published too. A failed publish ends the run unless a newer main moved meanwhile;
+// the next start tries it again. A main that moved as the run ended found the lock held and started nothing, so
+// the run starts once more after it, when main is not the one that failed.
+// The event published is said once all the apps of a new main are out, so an update bot never proposes a part of
 // them. A run that fails says nothing: the start that publishes the rest says it.
 func (r *Repo) Ship(out io.Writer) error {
-	failed := ""    // the green main whose publish failed
+	failed := ""    // the main whose publish failed
 	unsaid := false // an app is published, and the event that says so waits for the others
 	err := r.runJob("ship", func(ctx context.Context) (more bool, err error) {
 		if err := r.migratePublished(); err != nil {
@@ -182,11 +171,11 @@ func (r *Repo) Ship(out io.Writer) error {
 				unsaid = true
 				continue
 			}
-			if r.greenMain() == main {
+			if r.main() == main {
 				failed = main
 				return false, ErrRefused
 			}
-			return true, nil // a newer main went green: its apps are read again
+			return true, nil // a newer main came: its apps are read again
 		}
 		if unsaid {
 			r.event(EventPublished, main)
@@ -194,7 +183,7 @@ func (r *Repo) Ship(out io.Writer) error {
 		}
 		return len(todo) > 0, nil
 	})
-	if g := r.greenMain(); err == nil || g != failed {
+	if g := r.main(); err == nil || g != failed {
 		if serr := r.StartShip(); serr != nil {
 			fmt.Fprintf(out, "crate: the next publish did not start: %v\n", serr)
 		}
@@ -203,8 +192,8 @@ func (r *Repo) Ship(out io.Writer) error {
 }
 
 // publishApp pushes the app's kept image as <publish>:<tag>, then its run files, stamped with that tag, as
-// <publish>-quadlets:<tag>, and prints and records the pin line a node's releases file takes. The run files are the
-// green main's; their revision and time are the commit the kept image was built from, as the image's own are.
+// <publish>-quadlets:<tag>, and prints and records the pin line a node's releases file takes. The run files are
+// main's; their revision and time are the commit the kept image was built from, as the image's own are.
 func (r *Repo) publishApp(ctx context.Context, main string, w shipped, out io.Writer) error {
 	a := w.app
 	image := a.Publish + ":" + w.tag
@@ -308,9 +297,9 @@ func (r *Repo) runFiles(commit, folder string, only, may []string) ([]ship.File,
 	return files, nil
 }
 
-// DropKept removes each kept image that no check and no publish needs. It keeps that of the green main's inputs, from which
-// the checks play an app that no change touches, and those of a commit after the green main, which wait for their own turn
-// (a newer main in postsubmit, a run that passed behind the head); the commit is the one the image names as its revision. So
+// DropKept removes each kept image that no check and no publish needs. It keeps that of main's inputs, from which
+// the checks play an app that no change touches, and those of a commit after main, which wait for their own turn
+// (a run that passed behind the head); the commit is the one the image names as its revision. So
 // a build a newer one superseded goes, and that of a run that never landed. A repo with no app has none, and is not asked.
 //
 // It is clean-up, so it asks the store once (process.Once). A store that is busy has not said what an image is, and an
@@ -326,7 +315,7 @@ func (r *Repo) DropKept(out io.Writer) {
 
 func (r *Repo) dropKept(out io.Writer) {
 	ctx := process.Once(context.Background())
-	main, now := r.greenMain(), []string{}
+	main, now := r.main(), []string{}
 	if main == "" {
 		return
 	}
@@ -357,7 +346,7 @@ func (r *Repo) dropKept(out io.Writer) {
 		}
 		if err == nil && commitID.MatchString(commit) && commit != main {
 			if _, err := r.git("merge-base", "--is-ancestor", main, commit); err == nil {
-				continue // after the green main: its turn comes
+				continue // after main: its turn comes
 			}
 		}
 		if _, err := lookup(ctx, "image", "rm", ref); err != nil && !errors.Is(err, process.ErrNotKnown) {
@@ -367,8 +356,7 @@ func (r *Repo) dropKept(out io.Writer) {
 }
 
 // busyBudget gives ctx the one budget of waiting for a busy store that a check has, unless it has one (process.EnsureBudget).
-// The queue's check (checkRun) takes it at its top, so its run and the builds after it share it; a postsubmit calls run
-// directly, and run takes its own.
+// The queue's check (checkRun) takes it at its top, so its run and the builds after it share it.
 func busyBudget(ctx context.Context) context.Context { return process.EnsureBudget(ctx, limit.Busy()) }
 
 // lookup is a podman call that only reads this machine's store or moves a name in it (inspect, images, image rm). A

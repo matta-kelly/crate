@@ -35,10 +35,10 @@ type shaped struct {
 // appPod is an app's Pod on this system, <system>-<app>: also its built image's name and its alias beside <app>.
 func (s *System) appPod(app string) string { return s.spec.Name + "-" + app }
 
-// runs says this kind runs the app: a check and postsubmit the apps the caller names (Spec.Apps), each from its image; a
+// runs says this kind runs the app: a check the apps the caller names (Spec.Apps), each from its image; a
 // person's workspace and an attempt each app's dev server.
 func (s *System) runs(a declaration.App) bool {
-	if isCheck(s.kind) {
+	if s.kind == Check {
 		return slices.Contains(s.spec.Apps, a.Name)
 	}
 	return a.Command != ""
@@ -120,7 +120,7 @@ func (s *System) routerEnv(apps []shaped) (string, error) {
 // dev is the workspace's change to the app's definition, with routerEnv, the workspace's CRATE_ROUTER, when it has one,
 // and each of the names passed by up -e with its value.
 func (s *System) dev(a declaration.App, folders []string, routerEnv string, names []string, value func(string) string) *Dev {
-	dev := &Dev{Image: s.image, Checkout: s.spec.Checkout, Command: a.Command, Env: slices.Clone(s.spec.Env)}
+	dev := &Dev{Image: s.image, Checkout: s.spec.Checkout, Command: a.Command}
 	if len(folders) == 0 {
 		folders = []string{member.DefaultFolder}
 	}

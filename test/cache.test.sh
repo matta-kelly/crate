@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The tests of the dev image cache, on real git, the real engine and a real registry (a local one, over plain HTTP): a
 # bare repo with crate on it whose check runs in its own dev image, a second standing in for GitHub, and a client that
-# lands changes. Each dev image a check makes is pushed by its hash, whether its change lands or not, and each green
+# lands changes. Each dev image a check makes is pushed by its hash, whether its change lands or not, and each new
 # main points :main at its own; this suite reads the registry back.
 set -uo pipefail
 root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")} # the install to test: the built layout
@@ -12,6 +12,7 @@ export XDG_CONFIG_HOME=$tmp/config # the push login is the suite's own
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 trap sweep EXIT
+just_on "$alpine"
 
 serve_registry
 dev=$reg/o/repo-dev
@@ -29,7 +30,7 @@ setup() {
   "$root/bin/crate" init "$tmp/repo.git" "$tmp/gh/repo.git" >/dev/null
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
-  mkdir -p scripts .crate
+  mkdir -p .crate
   cat >crate.toml <<TOML
 crate = "5"
 name = "repo"
@@ -39,26 +40,24 @@ image = "dev"
 image = "$dev"
 inputs = [".crate/Containerfile"]
 TOML
-  printf 'FROM %s\nRUN echo first >/version\n' "$alpine" >.crate/Containerfile
-  cat >scripts/check.sh <<'SH'
-#!/bin/sh
+  printf 'FROM %s\nRUN echo first >/version\n' "$just" >.crate/Containerfile
+  four <<'SH'
 [ ! -e refuse ] || { echo refused; exit 1; }
 echo "the image says $(cat /version)"
 SH
-  chmod +x scripts/check.sh
   git add -A && git commit -qm "chore: start"
   seed
 }
 
 # image: a commit that changes the dev image's inputs.
-image() { printf 'FROM %s\nRUN echo %s >/version\n' "$alpine" "$1" >.crate/Containerfile && git add -A && git commit -qm "fix: image $1"; }
+image() { printf 'FROM %s\nRUN echo %s >/version\n' "$just" "$1" >.crate/Containerfile && git add -A && git commit -qm "fix: image $1"; }
 hash_of() { "$root/bin/crate" -C "$tmp/client" dev-image hash --rev "$1"; }
 digest_of() { curl -fsI -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
   -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' "http://$reg/v2/o/repo-dev/manifests/$1" |
   tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p'; }
 cache_log() { tail -5 "$tmp/repo.git/crate/cache/run.log" 2>/dev/null; }
 
-# a check's dev image goes to the registry by its hash, and the green main's is :main
+# a check's dev image goes to the registry by its hash, and main's is :main
 login
 setup
 image second
@@ -69,8 +68,8 @@ hash=$(hash_of "$main")
 if grep -q "crate: landed" <<<"$out" && [ -n "$(digest_of "$hash")" ]; then ok "the dev image the check made is in the registry by its hash"
 else not_ok "the dev image the check made is in the registry by its hash" "$out
 $(cache_log)"; fi
-if [ -n "$(digest_of main)" ] && [ "$(digest_of main)" = "$(digest_of "$hash")" ]; then ok ":main is the green main's dev image"
-else not_ok ":main is the green main's dev image" "main: $(digest_of main) hash: $(digest_of "$hash")
+if [ -n "$(digest_of main)" ] && [ "$(digest_of main)" = "$(digest_of "$hash")" ]; then ok ":main is main's dev image"
+else not_ok ":main is main's dev image" "main: $(digest_of main) hash: $(digest_of "$hash")
 $(cache_log)"; fi
 if jq -e 'select(.layer == "cache" and .step == "push" and .verdict == "pass")' "$tmp/repo.git/crate/log.jsonl" >/dev/null &&
   jq -e 'select(.layer == "cache" and .step == "point" and .verdict == "pass")' "$tmp/repo.git/crate/log.jsonl" >/dev/null; then
@@ -87,7 +86,7 @@ if grep -q "crate: landed" <<<"$out" && ! grep -q "is built" <<<"$out" && "$engi
   ok "a check on a machine without the dev image pulls it by the hash"
 else not_ok "a check on a machine without the dev image pulls it by the hash" "$out"; fi
 
-# a change the check refuses still pushes the image it made, and :main stays the green main's
+# a change the check refuses still pushes the image it made, and :main stays main's
 before=$(digest_of main)
 image third
 touch refuse && git add refuse && git commit -qm "fix: refused"

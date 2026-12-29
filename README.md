@@ -11,8 +11,7 @@ in a checkout                          on the server (a bare repo with crate's h
 ─────────────                          ───────────────────────────────────────────────
 crate up    ─► the workspace           crate land ─► the queue ─► the check ─► main moves
 crate run   ─► a command in it                                                  │
-crate down  ─► removes it                                  postsubmit, when the repo has one
-                                                                                │ green
+crate down  ─► removes it                                                       │
                                              the copy to GitHub, version tags, the publishes
                                              (app images, declared images, artifacts, npm)
 ```
@@ -25,7 +24,7 @@ crate down  ─► removes it                                  postsubmit, when 
 | [The machine](#the-machine) | The limits crate puts on its own work, so it is safe on a machine no one tuned |
 | [The dev image](#the-dev-image) | The image a workspace runs in: one per hash of its inputs, cached in the registry |
 | [The merge queue](#the-merge-queue) | The only way main moves on the server. `crate land` is its client |
-| [The ship](#the-ship), [Declared images](#declared-images), [Declared artifacts](#declared-artifacts), [The npm ship](#the-npm-ship) | What a green main publishes |
+| [The ship](#the-ship), [Declared images](#declared-images), [Declared artifacts](#declared-artifacts), [The npm ship](#the-npm-ship) | What a new main publishes |
 | [Events](#events) | Files that tell the next step on the server that something happened |
 | [The record](#the-record) | One JSON line per step of each run, with its seconds |
 | [Changing crate](#changing-crate) | crate's own check and release, outside the queue it ships |
@@ -97,8 +96,7 @@ On the server, as the account that holds the bare repos. These verbs also send t
 | `apply <file\|->` | Makes the server match its declaration |
 | `queue <bare> [jump <sha> \| run]` | Shows the queue, puts a change first, or runs the repo's worker |
 | `hook <pre-receive\|post-receive>` | One of the git hooks. The scripts in `hooks/` run it |
-| `postsubmit <bare>` | Runs postsubmit on main as it stands |
-| `ship`, `images`, `artifacts`, `npm`, `cache` (each `<bare>`) | The publishes and the dev image cache. Each green main starts them, each in a process of its own |
+| `ship`, `images`, `artifacts`, `npm`, `cache` (each `<bare>`) | The publishes and the dev image cache. Each new main starts them, each in a process of its own |
 | `github-login <get\|store\|erase>` | The git credential helper for github.com ([The merge queue](#the-merge-queue)) |
 
 ## A workspace
@@ -152,11 +150,10 @@ A check and an attempt have no routes and no router.
 | Kind | What runs for each app |
 | --- | --- |
 | a person's workspace, an attempt | The app's `command`, its dev server, in the dev image with the checkout. An app with no `command` does not run |
-| a check, a postsubmit | Each app, as a workspace has it: the image that ships, run as its definition says production runs it |
+| a check | Each app, as a workspace has it: the image that ships, run as its definition says production runs it |
 
 - a check builds each app whose inputs the change touched. Any other runs from the image that a check before it
   [kept](#the-ship) for the same inputs, or is built too when that is not there
-- postsubmit's "touched" is since the last green main, or every app when no main is green
 - the builds go one after the other, and then the apps start side by side, in a workspace too. One that fails stops no
   other, and each that failed is said
 - a check does not build or play an app of the workspace alone: one with no `build`, no `publish` and no
@@ -233,7 +230,7 @@ The checks of the 14 repos of crate's own runs pass without any of these.
 - a `resources` key other than `cpu` and `memory`. podman 5.4.2's kube play reads the keys of `resources.limits` as
   device names, and sets up the CDI device each one names (tried: one it cannot resolve fails the start)
 
-The 14 repos' definitions set none of these, and three have `io.containers.sdnotify`. A check and a postsubmit play
+The 14 repos' definitions set none of these, and three have `io.containers.sdnotify`. A check plays
 the definition production runs, so crate does not refuse it there.
 
 crate does not rename a definition's volumes and secrets. In a workspace, a `persistentVolumeClaim` and a secret are
@@ -287,8 +284,6 @@ with no tables.
 | `batch` | 4 | The most changes one run of the queue checks |
 | `ship` | no versions | How a version ships: `npm` or `source` ([The merge queue](#the-merge-queue)) |
 | `packages` | `"."` | The package folders that get versions, separated by spaces |
-| `postsubmit` | no postsubmit | The slow sets, as arguments to `scripts/check.sh`, run after main moves. A repo with no `scripts/check.sh` can have none |
-| `postsubmit_timeout` | 3600 | postsubmit's limit, in seconds |
 | `[tools] setup` | no setup | Runs when the tools member is made, and when a `[dev] inputs` file (a lockfile) changes |
 | `[tools] volumes` | `["node_modules"]` | The checkout's folders kept in volumes |
 | `[tools] env` | none | The tools member's environment |
@@ -375,7 +370,7 @@ podman plays by hand (`podman kube play`) and under systemd (a `.kube` Quadlet).
     `<workspace>.<app>.<its name>` (also a secret volume's, which podman makes as a volume of that name)
   - so two workspaces never meet, and two apps' secrets of one name never meet
 - the binding: each key app.yaml names, a deploy must give. podman refuses a play that lacks one, and names it
-- a check and a postsubmit: the app's `build`, the image that ships, takes the place of each image that ends in
+- a check: the app's `build`, the image that ships, takes the place of each image that ends in
   `:VERSION`. It runs as the definition says production runs it
 - a person's workspace and an attempt: every container runs in the dev image, with the checkout as its working folder
   and its volumes mounted
@@ -412,15 +407,15 @@ crate does not run.
 - the controllers: the line needs cpu, io and memory delegated to the user's manager. A slice that lacks one fails the
   placement, and the error names root's fix. So crate never runs unbounded without saying so
 - the order: each kind gets a slice under crate's own, with a `CPUWeight`: a person's work first, then a check, then
-  postsubmit and attempts
+  attempts
 - the scope: every podman call that writes the store, or starts what does (a pull, a build, a container's run or
   create, a kube play), runs as `systemd-run --user --scope` in the workspace's slice
   - so podman's own work (a layer's unpack and commit) is the slice's, not the caller's
   - the containers it starts get the slice as their `--cgroup-parent`
-- the count: `[count]` says how many checks, postsubmits and attempts run at once. Past it, one waits its turn, for at
+- the count: `[count]` says how many checks and attempts run at once. Past it, one waits its turn, for at
   most an hour. A slot is a file, `$XDG_STATE_HOME/crate/slots/<kind>-<n>`, locked by who is in it, so one that dies
   frees it. An attempt keeps its slot until its `down`
-- crate's own lasting processes (a queue worker, a postsubmit, a publish, the dev image cache) are detached from the
+- crate's own lasting processes (a queue worker, a publish, the dev image cache) are detached from the
   push or the unit that starts them. Each runs as a service of the user's manager in crate's slice, so the end of a
   oneshot unit (a timer's `crate apply`) does not stop it. The start waits until it runs. A manager that does not
   answer, or a service that does not start, fails it, and the error says so
@@ -432,7 +427,7 @@ crate does not know is an error. No file means the defaults.
 
 | Key | Default | What it is |
 | --- | --- | --- |
-| `[count] check`, `postsubmit`, `attempt` | 1 each | How many of each kind run at once. A file must give `check` and `attempt` |
+| `[count] check`, `attempt` | 1 each | How many of each kind run at once. A file must give both |
 | `[slice] memory` | `"25%"` | crate's memory line: a share (`"25%"`) or a size (`"8G"`) |
 | `[router] address` | `127.0.0.1` | The IP the workspace router listens on, such as the node's mesh address, so the node's proxy reaches it |
 | `[router] domain` | none | The name the node's proxy serves the router at, over HTTPS, under one wildcard name `*.<domain>` |
@@ -466,13 +461,13 @@ The registry holds each dev image by the hash of its inputs, so its copy is the 
 ```
 the cache
 ├── the writer: the merge queue on the server, alone
-│   ├── a check or a postsubmit that makes a dev image starts `crate cache <bare>`. It pushes the image by its hash at
+│   ├── a check that makes a dev image starts `crate cache <bare>`. It pushes the image by its hash at
 │   │   once, in a process of its own, so an upload never holds a check. An image whose change never lands is pushed
 │   │   too: it is addressed by hash, so it misleads no one
-│   └── a green main pushes its own image again as <image>:main, the image `ref` falls back to
+│   └── a new main pushes its own image again as <image>:main, the image `ref` falls back to
 ├── the readers: every other machine. It pulls by the hash, and builds only an image no check has made yet:
 │   the change that edits an input, in its author's workspace
-└── a push that fails (no login, a registry that is down) is recorded. The next check, the next green main, the
+└── a push that fails (no login, a registry that is down) is recorded. The next check, the next main, the
     worker's next start and `crate apply` try it again
 ```
 
@@ -513,7 +508,6 @@ A lookup by name waits too, so every lookup of the store (`image exists`, `netwo
 - who takes a budget:
   - the queue's check, at its top. Its image, its up, its down and the builds of its images and artifacts after it
     all wait within it
-  - a postsubmit, for its run
   - the cache, the ship and the images publish, each for a run
 - a "not known yet" is an error of the machine, never a verdict on the change
 - at the end of its `timeout`, a check failed only if its own time reached the limit. Its own time is the time it ran,
@@ -577,8 +571,8 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 │   │   ├── a change that does not apply on main leaves, with the files it conflicts on
 │   │   └── a change that does not apply on a change ahead of it (in its batch, or in a run ahead) waits for that
 │   │       change to land or leave. No run starts behind it until then. Its log says so
-│   ├── the head run passes: main moves to its tip by compare-and-swap, and its changes land. Then postsubmit, when
-│   │   the repo has one. Once main is green: the copy to GitHub and the release
+│   ├── the head run passes: main moves to its tip by compare-and-swap, and its changes land. Then the copy to
+│   │   GitHub and the release
 │   ├── a run fails: the runs behind it start again without it. Its failure counts once every run ahead has passed.
 │   │   Then a change checked alone leaves, and a batch is checked again in halves until the culprit is alone
 │   └── a run errs: crate could not check it, so it decides nothing. Its changes stay at the front, unsplit, and are
@@ -591,8 +585,9 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 - the check: `just format`, `just lint`, `just types` and `just test`, from the repo's root, in a workspace of kind check
   (its services, its tools member on the repo's `image`, its built apps), within `timeout` seconds in all (900 by default)
   - each runs though one before it failed, and is a step of its own on the record. Any exit but 0 fails the change. So
-    does a command that the justfile lacks, or an image with no `just`
-  - a repo with a `scripts/check.sh` is checked by that alone, with `CHECK_BASE` the run's base
+    does an image with no `just`
+  - nothing else checks a repo. A change is refused before anything of it is made when its justfile lacks one of the four,
+    or it has a `scripts/check.sh`. crate reads the text of `justfile` for that, so write the four there, not in an import
 - the workflows rule: crate is the only build and check of a repo it serves, so GitHub never holds a second check that
   can disagree with the gate
   - a run whose changes add or change a GitHub Actions workflow (`.github/workflows/*.yml` or `*.yaml`) that does more
@@ -606,8 +601,7 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
     So every check starts as if setup had just run
   - a setup that writes outside its volumes (a `prepare` that builds into the checkout), or needs a service, cannot fill a
     base. Its key runs setup in each check's tools member, as a workspace does
-  - the same holds for postsubmit
-- a check and postsubmit are workspaces of the queue's own checkouts, made and ended as every other one. All but the bases
+- a check is a workspace of the queue's own checkout, made and ended as every other one. All but the bases
   goes at the end. What a check that was killed left goes when its slot is next taken, or by `crate round`
 - `crate queue <bare>`: the queue, each change's place, and what it is doing
 - `crate queue <bare> jump <sha>`: the change goes first, checked alone, and every run starts again behind it
@@ -628,7 +622,7 @@ A run ends in pass, fail or error (`internal/fault`).
 
 | Verdict | Means | Examples |
 | --- | --- | --- |
-| fail | The change is wrong | its crate.toml or services file, its dev image's build or smoke, its setup, an app's build or health, a command's or its check.sh's exit, its check past `timeout`, a conflict |
+| fail | The change is wrong | its crate.toml or services file, its dev image's build or smoke, its setup, an app's build or health, one of its four commands' exit, its check past `timeout`, a conflict |
 | error | crate's machine failed, so crate could not check it | podman, a pull, the network, a slot, a tree, the cache |
 
 - how crate decides: `record.VerdictOf(err)`, for each step and each run, in every layer
@@ -638,7 +632,7 @@ A run ends in pass, fail or error (`internal/fault`).
     change, and a failure nobody marked is never blamed on a change
   - the failed step is the line's `failed_check`, and its reason names the machinery
     (`podman info did not finish within 30s`)
-  - a command or a check script that exits non-zero, a check past its `timeout`, and a land that does not apply stay fails
+  - a command that exits non-zero, a check past its `timeout`, and a land that does not apply stay fails
 - what `crate land` says
   - an error: `crate land: <sha> was not checked: crate could not check it, and the change is not at fault ... Land it
     again`
@@ -652,18 +646,11 @@ A run ends in pass, fail or error (`internal/fault`).
   - a pass sets the count back
   - each `crate apply` probes a paused machine: `podman info`, `podman image exists` of a name that is not there, and
     a network made and removed. When the probe passes, the machine is well again and the workers start
-- a postsubmit that errs neither reverts nor goes green. `crate apply` runs it again, up to 3 times
 
-### Postsubmit, green and the release
+### The release
 
-- postsubmit: the slow sets, in a workspace of kind postsubmit, after main moves, one run at a time. Red puts a revert
-  to the last green main first in the queue
-- green: a main that passed every set it has, the gate's and postsubmit's. A repo with no postsubmit is green as it
-  lands
-- only a green main is copied to GitHub and released. So GitHub, and whatever builds or deploys from it, never sees a
-  main that postsubmit failed. A red main stays on the server until its revert lands, and the copy after that carries
-  both
-- the release: each green main tags a version of each of `packages` whose files changed since its last version and
+- each main is copied to GitHub and released as it lands
+- the release: each new main tags a version of each of `packages` whose files changed since its last version and
   whose commits ask for one
   - Conventional Commits as semver. Before 1.0.0, each bump moves down a place
   - the tag is `v<version>` for the package `.`, and `<folder>-v<version>` for any other
@@ -682,7 +669,7 @@ A run ends in pass, fail or error (`internal/fault`).
   `REPOS` and `INTAKE`. A new repo's main is seeded from GitHub's. crate's own version is its install's
 - `hooks/` holds two one-line scripts that run `crate hook <name>` from the install beside them
 - the queue's state is beside each bare repo, in `<bare>/crate`: `queue.json`, each change's log and its last status
-  posted (in `queue/`), the runs' worktrees, the worker's log, postsubmit's, the ship's, and the
+  posted (in `queue/`), the runs' worktrees, the worker's log, the ship's, and the
   [record](#the-record)
 
 #### The login to GitHub
@@ -718,7 +705,7 @@ An update bot (Renovate) proposes each change as a branch on the repo's GitHub c
 - a head enters once (its change's log is kept). So one that landed or was refused is not checked again, and a new
   push to the branch is a new head
 - a head the door's rules keep out does not enter, and its status says why
-- a head refused for a conflict conflicts with main itself. Once that main is green and copied, the branch conflicts on
+- a head refused for a conflict conflicts with main itself. Once that main is copied, the branch conflicts on
   GitHub too, and the bot rebases it (Renovate's `rebaseWhen`, `conflicted` when it does not automerge): a new head
 - a branch left out (a major) waits for a person to land it
 
@@ -745,7 +732,7 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
 
 - the keep: a check that passes keeps the image of each app that it built, by the hash of the app's inputs:
   `localhost/crate-<repo>-app-<app>:<inputs hash>`
-  - it is kept past its slot's removal, so it is there when main is green (after postsubmit, for a repo that has one),
+  - it is kept past its slot's removal, so it is there when its change lands,
     and for the checks of changes that do not touch the app
   - the image's `org.opencontainers.image.revision` is the commit the check ran. It is published, or run in a later
     check, only when that commit is on main (or in what is checked with it): a run that never landed may hold what was
@@ -754,7 +741,7 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
     `<inputs hash>-checks`: the checks after it run it, and it is never published. So an app that landed before it
     shipped has nothing to publish until a change to its inputs
   - an app with no `publish` has its image kept for the checks alone
-- the publish: `crate ship <bare>`, started by each green main beside the copy to GitHub, in its own process, so an
+- the publish: `crate ship <bare>`, started by each new main beside the copy to GitHub, in its own process, so an
   upload never holds the queue. A land says it started. Its output is in `<bare>/crate/ship/run.log`
 - the tag: the build number of the last main that changed the app's inputs, which is the count of main's first-parent
   commits up to it
@@ -767,7 +754,7 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
   - the keep sets them by name, so they replace the base image's own, and those of a build that podman had already made
     of the same files. podman 5.4 has no flag to drop the rest of a base image's annotations
   - the source is also the image's label
-- the run files: the app's definition at the green main, as a `.kube` and the two files it plays
+- the run files: the app's definition at main, as a `.kube` and the two files it plays
   ([The definition](#the-definition))
   - each `image:` of a `.yaml` that ends in `:VERSION` is stamped with `:<tag>`. A `VERSION` left after is refused
   - they are packed as one tar.gz that is the same bytes for the same files (sorted names, owner 0, time 0)
@@ -776,19 +763,19 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
     the repo on GitHub, and its revision and created time the image's
 - the pin line, printed and on the record: `<app> <tag> <publish>-quadlets sha256:<manifest digest>`. A node's releases
   file takes it: monkeydo fetches the manifest by that digest and saves the layer by its title
-- the event: `published`, once, after the last of the apps a green main had to publish ([Events](#events)). A run in
+- the event: `published`, once, after the last of the apps a new main had to publish ([Events](#events)). A run in
   which one fails says nothing, and the start that publishes the rest says it, so an update bot never reads a part of
   a release
 - the login: `$XDG_CONFIG_HOME/crate/push-auth.json` (`~/.config` when unset), in podman's `auth.json` format, with a
-  token that may write the packages. Only the publishes and the dev image cache read it. No check, postsubmit or
+  token that may write the packages. Only the publishes and the dev image cache read it. No check or
   workspace mounts it
-- a failed publish: the rule is a node's, so the green main is published
+- a failed publish: the rule is a node's, so main is published
   - a publish that fails (no login, a registry that is down) is recorded, and main and the queue go on
-  - the next green main, the worker's next start and `crate apply` try it again, with the same kept image. A newer
-    green main takes the place of one not yet published
+  - the next main, the worker's next start and `crate apply` try it again, with the same kept image. A newer
+    main takes the place of one not yet published
   - `<bare>/crate/ship/published` holds each `<publish>:<tag>` pushed, one a line. A file of one commit alone (the form
     before `[[apps]]`) is read as the repo's one app at that commit's build number, so no tag is pushed again
-- the kept images that go, after each publish and by each `crate apply`: every one but that of the green main's inputs,
+- the kept images that go, after each publish and by each `crate apply`: every one but that of main's inputs,
   and those of a commit after it (by the image's revision), which wait their turn
   - so a build a newer one superseded goes, and that of a run that passed and never landed
   - `crate apply` leaves them to a publish that runs
@@ -820,7 +807,7 @@ test = "tests/image.sh"                            # run in each build, no netwo
 - the tag: the build number of the last main that changed the inputs, as for an app ([The ship](#the-ship))
   - so a change elsewhere in the repo, a pin bump among them, publishes nothing. There is no loop where a pin's change
     rebuilds what it pins
-- the publish: a green main pushes each image whose `<publish>:<tag>` is not published yet (the kept build, else one
+- the publish: a new main pushes each image whose `<publish>:<tag>` is not published yet (the kept build, else one
   from that main), then moves `point` to it
   - from a process of its own (`crate images <bare>`), started by the land, the worker's start and `crate apply`
   - it logs in by the push login ([The ship](#the-ship))
@@ -870,7 +857,7 @@ package = "."                                # the package whose versions it shi
 crate checked. Nothing on GitHub checks out, installs, builds or checks it again.
 
 ```
-check packs the tarball ─► green main tags the version ─► crate npm puts it on the tag's GitHub release
+check packs the tarball ─► main tags the version ─► crate npm puts it on the tag's GitHub release
                                                                      │ release: published
                                                                      ▼
                                                       the repo's workflow runs npm publish (OIDC)
@@ -933,7 +920,7 @@ and none is needed: each watcher's timer still runs.
 
 | Event | Means |
 | --- | --- |
-| `published` | A release is whole in its registry, so an update bot can propose it. Said once, after the last push: for all the apps a green main publishes, for its declared images, for its declared artifacts, and for crate's own release |
+| `published` | A release is whole in its registry, so an update bot can propose it. Said once, after the last push: for all the apps a new main publishes, for its declared images, for its declared artifacts, and for crate's own release |
 | `mirrored-<repo>` | The repo's main went to its GitHub copy, so a node that pulls it can sync |
 
 `$CRATE_EVENTS` moves the folder, so a test's runs reach no watcher.
@@ -943,7 +930,7 @@ and none is needed: each watcher's timer still runs.
 The record is crate's account of what it did and how long each part took: one JSON line per step of a run, appended
 as the step ends, and a total line when the run ends.
 
-A run is one thing crate does: a check, a change's land through the queue, a postsubmit, an `up`, a copy to GitHub
+A run is one thing crate does: a check, a change's land through the queue, an `up`, a copy to GitHub
 (mirror), a release (a version, an app's publish, or an npm version's GitHub release), a push of dev images (cache), a
 declared image's publish (image), a declared artifact's publish (artifact), or a commit status (status).
 
@@ -956,6 +943,7 @@ layer between crate's lines and what Loki holds.
   binary (`record.Schema`). No other repo keeps a copy
 - the Go type is `record.Line`, the emitter's side of it. A test checks each kind of line crate writes against it
 - the format is a public interface: a change to it is a breaking change, a major version of crate
+- a layer stays in version 1 when nothing writes it (`postsubmit`), as its readers hold lines of it
 - `source` names every emitter of the drivetrain: `crate`, `monkeydo`, `renovate`, `bootc` and `registry`. crate emits
   `crate`
   - `registry` is a watcher of the registry (in dazoo). It writes the published line of each image GitHub builds, with
@@ -975,7 +963,7 @@ layer between crate's lines and what Loki holds.
 
 | Where | What |
 | --- | --- |
-| `<bare>/crate/log.jsonl` | the queue: each check, land, postsubmit, mirror, release, cache, intake and status of that repo |
+| `<bare>/crate/log.jsonl` | the queue: each check, land, mirror, release, cache, intake and status of that repo |
 | the journal, on the server | each line of the queue's record is also one journal entry, `SYSLOG_IDENTIFIER=crate`, with the JSON line as its message. The node's log shipper carries it (Loki: `{source="crate"}`) |
 | `$XDG_STATE_HOME/crate/log.jsonl` (`~/.local/state` when unset) | a person: each `up` of that user |
 
@@ -1014,14 +1002,14 @@ There is no free-text note: what a note held is a field of its own.
   | Layer | Event |
   | --- | --- |
   | `intake` | `proposed` |
-  | `check`, `land`, `postsubmit` | `landed` |
+  | `check`, `land` | `landed` |
   | `release`, `artifact`, `image` (a declared image's publish) | `published` |
   | `mirror`, `cache`, `status` | `operation`: crate's own work, no hop of a change |
 
 - `commit`
   - an `intake` and a `land`: the pushed sha. A land that passed has `landed`, the main sha its commit became
   - a `check`: the candidate main's sha, with `changes` the pushed shas it holds
-  - a `postsubmit`, a `release` and the publishes: main's sha
+  - a `release` and the publishes: main's sha
 - `app`, `version`, `ref` on a release or an artifact: the app, its tag, and the published artifact with its digest
   (`<publish>-quadlets@sha256:...` for an app). So the pin line `<app> <tag> <artifact> <digest>` is these three
 - `app` is also on a `build` and an `app` step: the app's name
@@ -1035,18 +1023,17 @@ There is no free-text note: what a note held is a field of its own.
 A fail or an error total line says three more things.
 
 - `failed_check`: the step that failed. A check's own `test:<script>` step (a `crate-step:` line, below) when one
-  failed, else the first crate step that did (`setup`, `lint`, `check`, `push`, `attach`, ...). A run with no step that
+  failed, else the first crate step that did (`setup`, `lint`, `push`, `attach`, ...). A run with no step that
   failed names its layer
 - `reason`: one line, at most 500 characters, of what broke and what to do
-  - for a check or a postsubmit: the first failure its output marks, with its message and "(and N more)". The marks:
+  - for a check: the first failure its output marks, with its message and "(and N more)". The marks:
     a Go test's `--- FAIL: <Test>` with its indented lines (a nested subtest too), a `panic:`, a TAP or bats `not ok`
     with its `#` lines, an `error:` line, a compiler's `file:line:` error, or a package's `FAIL`
   - when no line marks a failure: the last meaningful lines of the failing step's output, never a stack trace
   - a failing `test:` step's reason is the lines it printed before its `crate-step:` line
-  - a postsubmit's reason also says what became of it: the revert
 - `log_ref`: `<node>:<absolute path>` of a file that holds that run's output and no other run's, under the logs' root,
   `/var/log/crate/<repo>/`
-  - a check, postsubmit, mirror, release and the rest: `<layer>-<run id>.log`, made for each run
+  - a check, mirror, release and the rest: `<layer>-<run id>.log`, made for each run
   - a land: the change's own log, `land-<sha>.log`, its output from entering the queue to its verdict
   - a failed run that printed nothing still has its file, holding its reason
   - on a machine with no logs' root (below), the path names a file that was never made
@@ -1061,12 +1048,12 @@ The logs' folder:
 - `crate apply` mends the modes. A log with another group (made outside the folder) is copied into a new file made in
   place and renamed over it, once it has been quiet for a minute
 - crate never makes the root, and never writes a log into its account's home
-- a machine without the root is not as dazoo declares. A check or postsubmit there records an `error` (`failed_check`
+- a machine without the root is not as dazoo declares. A check there records an `error` (`failed_check`
   `logs`, and the reason names the folder and dazoo's declaration). Its changes wait and are checked again. A push that
   would enter the queue is refused with the same reason
 - `CRATE_LOGS` moves the root, for a test
 - no run's output holds a value crate holds as a secret (the GitHub App's key, its installation tokens, the push login)
-  or a Secret it mounts into a check, a postsubmit or a workspace (an app's `dev.yaml`). The file is written through a
+  or a Secret it mounts into a check or a workspace (an app's `dev.yaml`). The file is written through a
   mask (`internal/secrets`) that replaces each with `***`. What a repo's own check prints is the repo's: crate masks
   only the values it knows
 - the files are kept 30 days (`gate.OutputKeep`, as long as Loki keeps the line that names them). `crate apply`
@@ -1084,26 +1071,24 @@ In order. A step that does not run writes no line.
 | `wait` | a change's time in the queue before a run took it (a land) |
 | `hold` | the wait for a slot on the machine |
 | `image` | the dev image on this machine |
-| `services`, `tools`, `setup` | a check and a postsubmit: `setup`, `services`, then `tools`. Else `tools`, then `setup` (a new tools member only) |
-| `build` | an app's built image (a check and a postsubmit), one line for each app |
+| `services`, `tools`, `setup` | a check: `setup`, `services`, then `tools`. Else `tools`, then `setup` (a new tools member only) |
+| `build` | an app's built image (a check), one line for each app |
 | `app` | an app started until healthy, one line for each app |
 | `format`, `lint`, `types`, `test` | the repo's four commands |
-| `check` | `scripts/check.sh`, in a repo that has one |
 | `test:<script>` | a step the check reports itself (below) |
-| `revert` | postsubmit's revert of a red main |
 | `artifact` | a declared artifact, built with its version, or kept from its check |
 | `pack` | a package packed with its version, in a check of a repo with `ship = "npm"` |
 | `attach` | an npm version's tarball put on its tag's GitHub release, which is then published |
 | `push`, `run files` | an app's image, and its run files beside it (a release of an app with `publish`). Also a dev image the cache pushed by its hash |
-| `point` | the cache's push of the green main's dev image as `:main` |
+| `point` | the cache's push of main's dev image as `:main` |
 | `held` | the cache's ask of this machine's store for the dev images it holds (by the ledger). A line only when it errs |
 | `total` | the run, its verdict the run's. A land's runs from entering the queue to its verdict |
 
 - `test:<script>`: the check prints `crate-step: <name> <seconds> <pass|fail|error>` on its stdout. Each such line is a
   line of the run's record, with that name, so `just validate` shows each script's time and verdict. It is in the
   record and the journal, and not in the summary
-- the summary: one line at the end of a run, in its output (the push, postsubmit's log, `up`'s stderr):
-  `crate: hold 0s, image 2s, tools 1s, setup 61s, build 140s (shop), app 5s (shop), check 30s; total 242s, pass`
+- the summary: one line at the end of a run, in its output (the push, `up`'s stderr):
+  `crate: hold 0s, image 2s, tools 1s, setup 61s, build 140s (shop), app 5s (shop), format 1s, lint 6s, types 8s, test 15s; total 242s, pass`
 - a run with no total line was stopped
 - a line crate cannot write is dropped: the record never fails a run
 

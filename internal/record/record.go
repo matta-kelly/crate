@@ -1,6 +1,6 @@
 // Package record keeps crate's record: one JSON line for each step of a run, appended to a file as the step ends,
 // and one total line when the run ends. A run is one thing crate does to a system or a repo: a check, a change's
-// land through the queue, a postsubmit, a person's up, a mirror or a release. The gate's record is
+// land through the queue, a person's up, a mirror or a release. The gate's record is
 // <bare>/crate/log.jsonl, each line also in the system journal (Journal); a person's is
 // $XDG_STATE_HOME/crate/log.jsonl. The record never fails a run: a line it cannot write is dropped.
 //
@@ -52,18 +52,17 @@ const (
 
 // The layers: what gave a line's verdict, the kind of its run. Each belongs to one event (events).
 const (
-	LayerIntake     = "intake"     // a head from the update bot entering the queue
-	LayerCheck      = "check"      // the queue's check of a run
-	LayerLand       = "land"       // a change's whole way through the queue, to its verdict
-	LayerPostsubmit = "postsubmit" // the slow sets on a new main
-	LayerRelease    = "release"    // a version tag, an app's publish, or an npm version's GitHub release
-	LayerArtifact   = "artifact"   // a declared artifact's publish
-	LayerMirror     = "mirror"     // the copy of main to GitHub
-	LayerCache      = "cache"      // the dev image's push
-	LayerImage      = "image"      // a declared image's publish (the image it ships, as an artifact's)
-	LayerStatus     = "status"     // a commit status posted on GitHub
-	LayerWork       = "work"       // a person's up
-	LayerAttempt    = "attempt"    // a person's up of an attempt
+	LayerIntake   = "intake"   // a head from the update bot entering the queue
+	LayerCheck    = "check"    // the queue's check of a run
+	LayerLand     = "land"     // a change's whole way through the queue, to its verdict
+	LayerRelease  = "release"  // a version tag, an app's publish, or an npm version's GitHub release
+	LayerArtifact = "artifact" // a declared artifact's publish
+	LayerMirror   = "mirror"   // the copy of main to GitHub
+	LayerCache    = "cache"    // the dev image's push
+	LayerImage    = "image"    // a declared image's publish (the image it ships, as an artifact's)
+	LayerStatus   = "status"   // a commit status posted on GitHub
+	LayerWork     = "work"     // a person's up
+	LayerAttempt  = "attempt"  // a person's up of an attempt
 )
 
 // The events: the hop of a change a line belongs to; operation is crate's own work, not a hop.
@@ -76,13 +75,14 @@ const (
 
 // events is each layer's event. A person's up is no hop of a change.
 var events = map[string]string{
-	LayerIntake: EventProposed, LayerCheck: EventLanded, LayerLand: EventLanded, LayerPostsubmit: EventLanded,
+	LayerIntake: EventProposed, LayerCheck: EventLanded, LayerLand: EventLanded,
 	LayerRelease: EventPublished, LayerArtifact: EventPublished, LayerImage: EventPublished,
 	LayerMirror: EventOperation, LayerCache: EventOperation, LayerStatus: EventOperation,
 	LayerWork: EventOperation, LayerAttempt: EventOperation,
 }
 
-// The steps of a run, in the order a run takes them. A step that does not run writes no line.
+// The steps of a run, in the order a run takes them, but for the four commands of a check, which come after its apps. A step
+// that does not run writes no line.
 const (
 	Wait     = "wait"      // a change's time in the queue before a run took it
 	Hold     = "hold"      // the wait for the system's slot on its machine
@@ -90,16 +90,14 @@ const (
 	Services = "services"  // the network and each service's pod
 	Tools    = "tools"     // the tools member, made or started
 	Setup    = "setup"     // [tools] setup, on a new tools member only
-	Build    = "build"     // an app's built image, for a check or postsubmit; its line's app is the app's name
+	Build    = "build"     // an app's built image, for a check; its line's app is the app's name
 	App      = "app"       // an app, started until healthy; its line's app is the app's name
-	Check    = "check"     // scripts/check.sh; in a repo with none, format, lint, types and test, each a step of its own
-	Revert   = "revert"    // postsubmit's revert of a red main
 	Artifact = "artifact"  // a declared artifact, built with its version, or kept from its check
 	Pack     = "pack"      // a package packed with its version (npm pack), in a check, for ship = "npm"
 	Attach   = "attach"    // a version's packed package put on its tag's GitHub release, which publishes it
 	Push     = "push"      // an image sent to the registry: an app's, where its [[apps]] publish names, or a dev image
 	RunFiles = "run files" // its run files, stamped and pushed beside it
-	Point    = "point"     // the dev image's :main moved to the green main's
+	Point    = "point"     // the dev image's :main moved to main's
 	Held     = "held"      // the dev images this machine holds, asked of its store by name, for the cache to push
 	Total    = "total"     // the whole run; its verdict is the run's
 )
@@ -221,19 +219,6 @@ func (r *Run) Output(dir string) io.Writer {
 		r.log = &logFile{path: filepath.Join(dir, r.base.Layer+"-"+r.base.Run+".log")}
 	}
 	return r.log
-}
-
-// OutputPath is the path of the run's output file (Output): "" when the run has none.
-func (r *Run) OutputPath() string {
-	if r == nil {
-		return ""
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.log == nil {
-		return ""
-	}
-	return r.log.path
 }
 
 // Step is one step of a run, timed from its start.

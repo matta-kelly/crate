@@ -16,7 +16,7 @@ import (
 	"github.com/matta-kelly/crate/internal/record"
 )
 
-// A check and postsubmit, which this package calls a check alike, are workspaces too, of the queue's own checkouts, made by
+// A check is a workspace too, of the queue's own checkout, made by
 // the same steps (level.go) and ended by the same removal. What differs is here: one is alone in its name from Hold to End,
 // it starts clean, its apps are built, and it keeps only its bases.
 //
@@ -33,13 +33,10 @@ var errRefused = errors.New("setup needs more than its volumes")
 // member writes to themselves.
 const basesNote, each = "bases", "each "
 
-// isCheck says that a kind is a check or postsubmit.
-func isCheck(kind string) bool { return kind == Check || kind == Postsubmit }
-
-// OfQueue says that a folder is a check's or postsubmit's: it runs now, or was killed, or only its bases are kept.
+// OfQueue says that a folder is a check's: it runs now, or was killed, or only its bases are kept.
 func OfQueue(folder string) bool {
 	kind := change.Note(folder, kindNote)
-	return isCheck(kind) || kind == "" && change.Note(folder, basesNote) != ""
+	return kind == Check || kind == "" && change.Note(folder, basesNote) != ""
 }
 
 // turn waits for the machine to have a place for one more of the kind, as many as its [count], and ends what a check that
@@ -63,7 +60,7 @@ func (s *System) turn(ctx context.Context) (release func(), err error) {
 		defer cancel()
 		release, left, err = s.m.Hold(long, s.kind, s.spec.Name, s.spec.Checkout, stays)
 	}
-	if err != nil || !isCheck(change.Note(left, kindNote)) {
+	if err != nil || change.Note(left, kindNote) != Check {
 		return release, err
 	}
 	soon, cancel = context.WithTimeout(ctx, 100*time.Millisecond)

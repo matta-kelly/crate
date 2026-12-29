@@ -11,27 +11,25 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 # shellcheck source=test/lib.sh
 . "$repo/test/lib.sh"
 trap sweep EXIT
+just_on "$alpine"
 
 # A fresh bare repo with crate on it, seeded with the client's first commit, and the client.
 setup() {
-  pkill -f "crate (queue|postsubmit) $tmp" 2>/dev/null
+  pkill -f "crate queue $tmp" 2>/dev/null
   cd "$tmp" && rm -rf "${tmp:?}"/*
   git init -q --bare -b main "$tmp/github.git"
   "$root/bin/crate" init "$tmp/repo.git" "$tmp/github.git" >/dev/null
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
-  mkdir scripts
-  printf 'crate = "5"\nimage = "%s"\n' "$alpine" >crate.toml
-  cat >scripts/check.sh <<'SH'
-#!/bin/sh
-echo "base=${CHECK_BASE:-none}"
+  printf 'crate = "5"\nimage = "%s"\n' "$just" >crate.toml
+  four <<'SH'
+echo "checking"
 echo "schema=$(sha256sum "$CRATE_CHANGE_EVENT_SCHEMA" | cut -d' ' -f1) at $CRATE_CHANGE_EVENT_SCHEMA"
 if (: >>"$CRATE_CHANGE_EVENT_SCHEMA") 2>/dev/null; then echo "schema=writable"; fi
 [ ! -f slow ] || until [ -e go ]; do sleep 0.1; done # a slow one ends when the suite says so
 [ "$(cat verdict)" = pass ] || { echo "check failed at: verdict"; exit 1; }
 echo "check passed"
 SH
-  chmod +x scripts/check.sh
   echo pass >verdict
   git add -A && git commit -qm one
   seed
@@ -43,12 +41,11 @@ steps() {
     "$tmp/repo.git/crate/log.jsonl" 2>/dev/null
 }
 
-# a green land: main moves to it, its check ran against main as it was, and it is copied to github
+# a green land: main moves to it, and it is copied to github
 setup
-base=$(git rev-parse HEAD)
 echo a >a && git add a && git commit -qm a
 out=$(land)
-if [ "$(main_of "$tmp/repo.git")" = "$(git rev-parse HEAD)" ] && grep -q "base=$base" <<<"$out" &&
+if [ "$(main_of "$tmp/repo.git")" = "$(git rev-parse HEAD)" ] &&
   grep -q "^remote: crate: landed" <<<"$out" && [ "$(git -C "$tmp/repo.git" rev-parse "refs/landed/$(git rev-parse HEAD)")" = "$(git rev-parse HEAD)" ]; then
   ok "a green land moves main, its verdict comes back to the push, and refs/landed keeps it"
 else not_ok "a green land moves main, and its verdict comes back to the push" "$out"; fi
@@ -63,9 +60,9 @@ if grep -q "schema=$want at /run/crate/change-event.schema.json" <<<"$out" && ! 
 else not_ok "a check reads the change_event contract, read-only, at the path its variable names, the install's own bytes" "want $want: $(grep schema <<<"$out")"; fi
 
 # the record: the check is a run with each step timed, the change's land a run with its wait, and the copy a run
-if [ "$(steps check)" = "image:pass hold:pass tools:pass check:pass total:pass" ] &&
+if [ "$(steps check)" = "image:pass hold:pass tools:pass format:pass lint:pass types:pass test:pass total:pass" ] &&
   [ "$(steps land)" = "wait:pass total:pass" ] && [ "$(steps mirror)" = "total:pass" ] &&
-  grep -q "crate: image [0-9]*s, hold .*, check [0-9]*s; total [0-9]*s, pass" <<<"$out"; then
+  grep -q "crate: image [0-9]*s, hold .*, format [0-9]*s, lint [0-9]*s, types [0-9]*s, test [0-9]*s; total [0-9]*s, pass" <<<"$out"; then
   ok "the check, the land and the copy are runs on the record, and the push shows the check's summary"
 else not_ok "the check, the land and the copy are runs on the record, and the push shows the check's summary" "check: $(steps check)
 land: $(steps land)
@@ -122,7 +119,7 @@ touch slow && git add slow && git commit -qm first
 land >"$tmp/a.out" &
 a=$!
 began() { # wait until the check of that folder's change runs, or that land is over
-  until grep -q "^base=" "$CRATE_LOGS/repo/land-$(git -C "$1" rev-parse HEAD).log" 2>/dev/null || ! kill -0 "$2" 2>/dev/null; do sleep 0.05; done
+  until grep -q "^checking" "$CRATE_LOGS/repo/land-$(git -C "$1" rev-parse HEAD).log" 2>/dev/null || ! kill -0 "$2" 2>/dev/null; do sleep 0.05; done
 }
 began "$tmp/client" $a
 (cd "$tmp/second" && land) >"$tmp/b.out" &
@@ -158,7 +155,7 @@ $out"; fi
 
 # a check past its limit is stopped and the change not landed; the next land is not held by it
 setup
-printf 'crate = "5"\nimage = "%s"\ntimeout = "3"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\ntimeout = "3"\n' "$just" >crate.toml
 touch slow && git add -A && git commit -qm hang
 before=$(main_of "$tmp/repo.git")
 start=$(date +%s)
@@ -178,10 +175,10 @@ else not_ok "the next land is not held by the stopped check"; fi
 # here its copy, tagged by hand, so the test builds nothing
 setup
 printf 'crate = "5"\nname = "repo"\nimage = "dev"\n\n[dev]\nimage = "localhost/crate-test-dev"\ninputs = ["Containerfile"]\ncontainerfile = "Containerfile"\n' >crate.toml
-echo "FROM $alpine" >Containerfile
+echo "FROM $just" >Containerfile
 git add -A && git commit -qm dev
 dev="localhost/crate-test-dev:$("$root/bin/crate" dev-image hash)"
-"$engine" tag "$alpine" "$dev"
+"$engine" tag "$just" "$dev"
 out=$(land)
 "$engine" rmi -f "$dev" >/dev/null 2>&1
 if [ "$(main_of "$tmp/repo.git")" = "$(git rev-parse HEAD)" ] && grep -q "image [0-9]*s," <<<"$out"; then
@@ -196,7 +193,7 @@ for row in 'no name|crate = "5"\nimage = "dev"\n\n[dev]\ninputs = ["Containerfil
   setup
   before=$(main_of "$tmp/repo.git")
   printf '%b' "$toml" >crate.toml
-  echo "FROM $alpine" >Containerfile
+  echo "FROM $just" >Containerfile
   git add -A && git commit -qm "dev, $what"
   out=$(land)
   if [ "$(main_of "$tmp/repo.git")" = "$before" ] && grep -qF "$says" <<<"$out" && grep -q "crate: not landed" <<<"$out"; then
@@ -231,7 +228,7 @@ push_tags() {
 # a version tag is refused on every repo, whatever its settings say: one that ships a package folder, one that ships
 # nothing. Each row is a tag shape release counts from: full, short, prerelease, a folder's.
 setup
-printf 'crate = "5"\nimage = "%s"\nship = "source"\npackages = ". it"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\nship = "source"\npackages = ". it"\n' "$just" >crate.toml
 mkdir it && touch it/a
 git add -A && git commit -qm "chore: ship"
 land >/dev/null
@@ -271,7 +268,7 @@ else not_ok "a tag that is no version is kept" "repo: $got"; fi
 
 # crate's own tags, made in the bare repo by release, are not touched: the version follows a land, and goes to github
 setup
-printf 'crate = "5"\nimage = "%s"\nship = "source"\n' "$alpine" >crate.toml
+printf 'crate = "5"\nimage = "%s"\nship = "source"\n' "$just" >crate.toml
 git add -A && git commit -qm "chore: ship"
 land >/dev/null
 git -C "$tmp/repo.git" tag v0.1.0 main
@@ -325,8 +322,7 @@ cat >web/Containerfile <<DOCKER
 FROM $busybox
 CMD ["sh", "-c", "mkdir -p /tmp/www && echo built-app >/tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www"]
 DOCKER
-cat >scripts/check.sh <<'SH'
-#!/bin/sh
+four <<'SH'
 echo "service says $(wget -qO- http://postgres:5432/)"
 echo "app says $(wget -qO- http://web:8080/)"
 SH
@@ -342,18 +338,6 @@ if [ -z "$left" ] && "$engine" volume exists crate-repo-check-0-node-modules; th
   ok "the check leaves nothing but its kept volume"
 else not_ok "the check leaves nothing but its kept volume" "left: $left"; fi
 
-# a repo with no scripts/check.sh is checked by its four commands, run by the just of its image: here the one that runs this
-# suite, on an image with a C library for it
-mkdir -p "$tmp/image" && cp "$(command -v just)" "$tmp/image/just"
-printf 'FROM docker.io/library/postgres:17.10\nCOPY just /usr/bin/just\n' >"$tmp/image/Containerfile"
-"$engine" build -q -t localhost/crate-test/just "$tmp/image" >/dev/null
-four() { # the repo of setup, with a justfile in the place of its script
-  setup
-  git rm -qr scripts
-  printf 'crate = "5"\nimage = "localhost/crate-test/just"\n' >crate.toml
-  printf '%s:\n    @echo ran %s\n' format format lint lint types types test test >justfile
-  git add -A && git commit -qm "chore: the four commands"
-}
 # refused <what> <steps> <text>...: HEAD does not land, its check has those steps, and the push says each text
 refused() {
   local what=$1 want=$2 before text missing=
@@ -367,15 +351,7 @@ $out"; fi
 }
 ready="image:pass hold:pass tools:pass"
 
-four
-out=$(land)
-if grep -q "crate: landed" <<<"$out" && [ "$(steps check)" = "$ready format:pass lint:pass types:pass test:pass total:pass" ] &&
-  [ "$(grep -c "ran \(format\|lint\|types\|test\) *$" <<<"$out")" = 4 ]; then
-  ok "a repo with no scripts/check.sh lands by its four commands, each a step of its own"
-else not_ok "a repo with no scripts/check.sh lands by its four commands, each a step of its own" "steps: $(steps check)
-$out"; fi
-
-four
+setup
 cat >justfile <<'JUST'
 format:
     @echo "a.py is not formatted"; exit 1
@@ -391,25 +367,50 @@ refused "each command runs when one before it failed, and the refusal names the 
   "$ready format:fail lint:fail types:pass test:a.sh:pass test:pass total:fail" \
   "crate: it failed at format: a.py is not formatted" "no-such-linter: " "crate: not landed"
 
-four
-sed -i '/types/d' justfile && git commit -qam "no types"
-refused "a repo that lacks one of the four is refused, by its name" \
-  "$ready format:pass lint:pass types:fail test:pass total:fail" \
-  "crate: it failed at types: error: Justfile does not contain recipe \`types\`"
+setup
+sed -i '/^types/d; s/^lint:/lint-all:/' justfile && git commit -qam "two short"
+refused "a justfile that lacks some of the four is refused by their names, before anything is made" "total:fail" \
+  "the justfile has no recipe for lint, types"
 
-four
+setup
+mkdir scripts && echo true >scripts/check.sh && git add -A && git commit -qm "a check.sh"
+refused "a scripts/check.sh is refused beside the four, before anything is made" "total:fail" \
+  "scripts/check.sh is there" "and remove it"
+
+setup
 printf 'crate = "5"\nimage = "%s"\n' "$alpine" >crate.toml && git commit -qam "no just"
 refused "an image with no just is the change's fault, and the refusal says so" \
   "$ready format:fail lint:fail types:fail test:fail total:fail" "crate: it failed at format: " "executable file \`just\` not found"
 
-four
-sed -i 's/@echo ran lint/@sleep 60/' justfile && echo 'timeout = "3"' >>crate.toml && git commit -qam "slow"
+setup
+sed -i 's/^lint:/lint:\n    @sleep 60/' justfile && echo 'timeout = "3"' >>crate.toml && git commit -qam "slow"
 refused "the four share the check's limit, and none starts after it" "$ready format:pass lint:fail total:fail" \
   "crate: it failed at lint: the check ran past its limit of 3s"
 
-four
-echo 'postsubmit = "slow"' >>crate.toml && git commit -qam "a postsubmit"
-refused "a postsubmit with no scripts/check.sh to run it is refused" "$ready total:fail" "take postsubmit out of crate.toml"
+# a podman that fails once, between two of the commands
+mkdir "$tmp.bin"
+cat >"$tmp.bin/podman" <<SH
+#!/bin/sh
+case "\$*" in *" just types") if rm "$tmp.fails" 2>/dev/null; then echo "Error: the store is gone" >&2; exit 125; fi ;; esac
+exec "$engine_dir/bin/podman" "\$@"
+SH
+chmod +x "$tmp.bin/podman"
+PATH=$tmp.bin:$PATH
+setup
+echo a >a && git add a && git commit -qm a && touch "$tmp.fails"
+out=$(land)
+if grep -q "crate: landed" <<<"$out" && grep -q "format [0-9]*s, lint [0-9]*s, types [0-9]*s (error); total [0-9]*s, error" <<<"$out" &&
+  [ "$(steps check)" = "$ready format:pass lint:pass types:pass test:pass total:pass" ]; then
+  ok "a podman that fails between two commands ends them, and the change is checked again, and lands"
+else not_ok "a podman that fails between two commands ends them, and the change is checked again, and lands" "steps: $(steps check)
+$out"; fi
+setup
+sed -i 's/^format:/format:\n    @echo unformatted; exit 1/' justfile && git commit -qam "red" && touch "$tmp.fails"
+refused "a change that failed before podman did is refused" "$ready format:fail lint:pass types:error total:fail" \
+  "crate: it failed at format: unformatted"
+settle # its worker still asks that podman
+rm -r "$tmp.bin"
+PATH=${PATH#"$tmp.bin:"} # the engine's own is first again, as its end expects
 
 # the README says how a first version is set
 if grep -Eq 'git( -C [^ ]+)? tag ' "$repo/README.md"; then ok "the README gives the command that sets a first version"

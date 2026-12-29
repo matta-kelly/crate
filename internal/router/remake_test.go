@@ -40,7 +40,7 @@ func TestARouterIsRemadeOnTheMachinesRouterAddress(t *testing.T) {
 	r := newRig(t)
 	startRouterByHand(t, r, "")
 	old := podman(t, "inspect", r.name, "--format", "{{.Id}}")
-	file := "[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\n\n[router]\naddress = \"127.0.0.2\"\n"
+	file := "[count]\ncheck = 1\nattempt = 1\n\n[router]\naddress = \"127.0.0.2\"\n"
 	if err := os.WriteFile(os.Getenv("CRATE_MACHINE"), []byte(file), 0o644); err != nil {
 		t.Fatal(err)
 	}

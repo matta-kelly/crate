@@ -1,5 +1,5 @@
-// Package gate is crate's merge queue on a repo's main on the server, and what follows a move of main: postsubmit, and
-// once main is green, the copy to GitHub and the release. Main moves only to a tree that passed its check, and only the
+// Package gate is crate's merge queue on a repo's main on the server, and what follows a move of main: the copy
+// to GitHub and the release. Main moves only to a tree that passed its check, and only the
 // queue moves it.
 // A hook runs in the bare repo. The queue's state lives beside it, in <bare>/crate:
 //
@@ -9,13 +9,10 @@
 //	worker.lock        held by the repo's one worker while it runs
 //	worker.log         the worker's own output
 //	runs/<n>/          run n's checkout: a worktree of the bare repo, kept warm
-//	post/              postsubmit's checkout, kept the same way
 //	release.lock       one release at a time, so two moves of main are released in order
-//	postsubmit.lock    one postsubmit at a time
-//	postsubmit/        green (the last main that passed), run.log
 //	output/            each run's own output, <layer>-<run id>.log: a failed run's record names it (log_ref); kept OutputKeep
 //	ship/              published (the last main whose image was published), run.log, ship.lock
-//	log.jsonl          the record: one JSON line per step of each run: check, land, postsubmit, mirror, release
+//	log.jsonl          the record: one JSON line per step of each run: check, land, mirror, release
 package gate
 
 import (

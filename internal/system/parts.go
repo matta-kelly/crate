@@ -64,7 +64,7 @@ func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
 		return p, err
 	}
 	undoes := setupName // a volume or a tools member that is new has nothing of what setup made
-	if isCheck(s.kind) {
+	if s.kind == Check {
 		undoes, p.bases = "", s.basesOf(src)
 	}
 	p.parts = []part{s.networkPart()} // it is of the step that comes first
@@ -94,7 +94,7 @@ func (s *System) plan(ctx context.Context, now asked) (p plan, err error) {
 		if err != nil {
 			return p, fault.Change(err)
 		}
-		if isCheck(s.kind) && s.spec.Kept[sh.app.Name] == "" {
+		if s.kind == Check && s.spec.Kept[sh.app.Name] == "" {
 			p.parts = append(p.parts, s.buildPart(sh)) // a build records a step of its own
 		}
 		apps = append(apps, in(record.App, sh.app.Name, s.appParts(src, sh.app, render)...)...)
@@ -144,7 +144,7 @@ func (s *System) source(ctx context.Context, now asked) (src source, err error) 
 		return src, err
 	}
 	src.setup = specKey([]string{s.setupKey(src.decl, src.folders), edits})
-	if !isCheck(s.kind) { // a check is of a commit, and starts its apps anew
+	if s.kind != Check { // a check is of a commit, and starts its apps anew
 		var inputs []string
 		for _, sh := range src.apps {
 			if s.runs(sh.app) && !sh.app.Reload {
@@ -255,7 +255,7 @@ func (s *System) setupPart(src source) part {
 // appRender is an app's definition as this kind runs it: a check its image, any other its dev server, with each name
 // that was passed at its value.
 func (s *System) appRender(src source, a declaration.App, value func(name string) string) (Render, error) {
-	if isCheck(s.kind) {
+	if s.kind == Check {
 		return s.shape(a, cmp.Or(s.spec.Kept[a.Name], "localhost/"+s.appPod(a.Name)), nil)
 	}
 	return s.shape(a, "", s.dev(a, src.folders, src.router, src.asked.names(), value))
@@ -294,7 +294,7 @@ type pod struct {
 
 func (s *System) podPart(p pod) part {
 	args := []string{"--network", s.spec.Name + ":alias=" + p.aliases}
-	if !isCheck(s.kind) { // a check starts with no pod
+	if s.kind != Check { // a check starts with no pod
 		args = append([]string{"--replace"}, args...)
 	}
 	key := specKey(append(slices.Clone(args), p.keyed, p.also))

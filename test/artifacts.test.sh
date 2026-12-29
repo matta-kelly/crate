@@ -12,6 +12,7 @@ export XDG_CONFIG_HOME=$tmp/config # the push login is the suite's own
 # shellcheck source=test/lib.sh
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 trap sweep EXIT
+just_on "$alpine"
 
 serve_registry
 mkdir -p "$XDG_CONFIG_HOME/crate" && echo '{"auths":{}}' >"$XDG_CONFIG_HOME/crate/push-auth.json"
@@ -24,10 +25,10 @@ manifest() { curl -fs -H "$accept" "http://$reg/v2/o/thing/manifests/$1"; }
 mkdir -p "$tmp/gh" && git init -q --bare -b main "$tmp/gh/repo.git"
 "$root/bin/crate" init "$tmp/repo.git" "$tmp/gh/repo.git" >/dev/null
 git init -q -b main "$tmp/client" && cd "$tmp/client" || exit 1
-mkdir -p scripts release
+mkdir -p release
 cat >crate.toml <<TOML
 crate = "5"
-image = "$alpine"
+image = "$just"
 name = "repo"
 ship = "source"
 
@@ -46,7 +47,7 @@ FROM scratch
 COPY --from=build /out/ /
 CF
 echo one >release/note
-printf '#!/bin/sh\ntrue\n' >scripts/check.sh && chmod +x scripts/check.sh
+four <<<'true'
 git add -A && git commit -qm "chore: start" && seed
 git -C "$tmp/repo.git" tag v0.1.0 main
 

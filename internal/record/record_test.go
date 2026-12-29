@@ -185,17 +185,17 @@ func TestAStepsVerdictSaysWhoseFaultItIs(t *testing.T) {
 	r.SetCommit(sha)
 	r.Step(Image).End(errors.New("podman image exists did not finish within 30s"))
 	r.Step(Setup).End(fault.Change(errors.New("npm ci: exit 1")))
-	r.Step(Check).EndWith(fmt.Errorf("wrapped: %w", fault.Change(errors.New("scripts/check.sh exited 1"))), "the tests are red")
+	r.Step("test").EndWith(fmt.Errorf("wrapped: %w", fault.Change(errors.New("just test exited 1"))), "the tests are red")
 	r.End(VerdictOf(errors.New("podman did not answer")), Detail{})
 
 	var got []string
 	for _, l := range read(t, path) {
 		got = append(got, l.Step+":"+l.Verdict)
 	}
-	if want := "image:error setup:fail check:fail total:error"; strings.Join(got, " ") != want {
+	if want := "image:error setup:fail test:fail total:error"; strings.Join(got, " ") != want {
 		t.Errorf("expected %q, got %q", want, strings.Join(got, " "))
 	}
-	if want := "crate: image 0s (error), setup 0s (fail), check 0s (fail); total 0s, error"; !strings.Contains(out.String(), want) {
+	if want := "crate: image 0s (error), setup 0s (fail), test 0s (fail); total 0s, error"; !strings.Contains(out.String(), want) {
 		t.Errorf("expected the summary %q, got %q", want, out.String())
 	}
 	lines := read(t, path)

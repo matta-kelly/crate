@@ -44,7 +44,7 @@ func memTotal(t *testing.T) uint64 {
 // After a Place, crate's own slice has its memory line, a quarter of the machine's memory when the file names none, its
 // weights below a sibling's 100, and the cpu, io and memory controllers.
 func TestPlaceDrawsCratesLineUnderAllItsWork(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	f.place(machine.Work, "que-pasa-main")
 	unit := f.slice + ".slice"
 	props := f.show(unit, "MemoryHigh", "CPUWeight", "IOWeight", "ControlGroup")
@@ -69,7 +69,7 @@ func TestPlaceDrawsCratesLineUnderAllItsWork(t *testing.T) {
 
 // The machine file's [slice] memory is the line.
 func TestTheMachineFilesLineIsTheSlicesLine(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	file := f.machineWith("[slice]\nmemory = \"300M\"\n")
 	f.place(machine.Work, "que-pasa-main", "CRATE_MACHINE="+file)
 	if got := f.show(f.slice+".slice", "MemoryHigh")["MemoryHigh"]; got != strconv.Itoa(300<<20) {
@@ -79,7 +79,7 @@ func TestTheMachineFilesLineIsTheSlicesLine(t *testing.T) {
 
 // A call through a placement runs in the slice, with its output and its exit code the caller's.
 func TestACallThroughAPlacementRunsInTheSlice(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	leaf := f.place(machine.Work, "que-pasa-main")
 	prog, args, env := leaf.Command("sh", "-c", "cat /proc/self/cgroup; exit 3")
 	cmd := exec.Command(prog, args...)
@@ -101,7 +101,7 @@ func TestACallThroughAPlacementRunsInTheSlice(t *testing.T) {
 // 0.6 of it, measured): the kernel slows the writer in place, and the write still finishes. Without the line it would
 // pile up most of the file, since the kernel's own limit is a share of all the machine's memory.
 func TestAWriterInTheSliceKeepsItsUnwrittenDataToTheLine(t *testing.T) {
-	f := newFixture(t, 1, 1, 1)
+	f := newFixture(t, 1, 1)
 	file := f.machineWith("[slice]\nmemory = \"512M\"\n")
 	leaf := f.place(machine.Work, f.plainSystem("w"), "CRATE_MACHINE="+file)
 	cache, err := os.UserCacheDir()
@@ -176,7 +176,7 @@ func fileDirty(t *testing.T, stat string) uint64 {
 func (f *fixture) machineWith(lines string) string {
 	f.t.Helper()
 	path := filepath.Join(f.t.TempDir(), "machine.toml")
-	if err := os.WriteFile(path, []byte(fmt.Sprintf("[count]\ncheck = 1\npostsubmit = 1\nattempt = 1\n\n%s", lines)), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("[count]\ncheck = 1\nattempt = 1\n\n%s", lines)), 0o644); err != nil {
 		f.t.Fatal(err)
 	}
 	return path

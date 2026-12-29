@@ -1,4 +1,4 @@
-// Package ship publishes an app of a green main: the image its check built and ran, and its run files beside it, each
+// Package ship publishes an app of a new main: the image its check built and ran, and its run files beside it, each
 // tagged with the build number of the last main that changed the app, so what a node runs is what crate tested. The image goes by podman push; the run files go as an
 // OCI artifact, one deterministic tar.gz layer, packed and pushed by oras-go, the library under the oras CLI.
 // The node side of the artifact is monkeydo's (lanes/releases: fetchArtifact, and the unpack in releases.go).
@@ -326,7 +326,7 @@ func Login(authfile string) error {
 }
 
 // AuthFile is the push login: $XDG_CONFIG_HOME/crate/push-auth.json, ~/.config when it is unset. Only the publish
-// reads it; a check, a postsubmit and a workspace never mount it or see it.
+// reads it; a check and a workspace never mount it or see it.
 func AuthFile() string {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {

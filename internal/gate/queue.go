@@ -104,12 +104,9 @@ func position(q []Entry, sha string) int {
 	return slices.IndexFunc(q, func(e Entry) bool { return e.Sha == sha })
 }
 
-// Enter puts sha at the back of the queue, or at its front when jump, and says its place, from 1. Its ref must hold
-// it already. A change in the queue already keeps its place.
-func (r *Repo) Enter(sha string, jump bool) (int, error) { return r.enter(sha, jump, "") }
-
-// enter is Enter for a change from branch on the repo's GitHub copy, or from no branch when it is "".
-func (r *Repo) enter(sha string, jump bool, branch string) (int, error) {
+// enter puts sha at the back of the queue, and says its place, from 1. Its ref must hold it already. A change in the
+// queue already keeps its place. branch is the one on the repo's GitHub copy that it is from, "" for none.
+func (r *Repo) enter(sha, branch string) (int, error) {
 	if err := os.MkdirAll(r.state("queue"), 0o755); err != nil {
 		return 0, err
 	}
@@ -127,11 +124,6 @@ func (r *Repo) enter(sha string, jump bool, branch string) (int, error) {
 			return nil, err
 		}
 		e := Entry{Sha: sha, At: time.Now().UTC(), Branch: branch}
-		if jump {
-			e.Limit = 1
-			place = 1
-			return append([]Entry{e}, q...), nil
-		}
 		place = len(q) + 1
 		return append(q, e), nil
 	})
@@ -282,6 +274,16 @@ func (r *Repo) Queue(out io.Writer) error {
 		fmt.Fprintf(out, "%d  %s  %s  %s\n", i+1, short(e.Sha), what, subject)
 	}
 	return nil
+}
+
+// appendTo adds a line to a change's log, with no value crate holds as a secret in it.
+func appendTo(path, text string) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintln(f, secrets.MaskString(text))
 }
 
 func since(t time.Time) string { return time.Since(t).Round(time.Second).String() }

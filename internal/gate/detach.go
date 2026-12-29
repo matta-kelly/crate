@@ -25,10 +25,10 @@ const (
 )
 
 // StartWorker starts the repo's worker, crate queue run <bare>, when changes wait, none runs and the machine is not
-// paused, and says which it found. Its output goes to worker.log. It also starts the publish of the green main's apps
+// paused, and says which it found. Its output goes to worker.log. It also starts the publish of main's apps
 // not yet published (StartShip), the dev image cache's pending work (StartCache), the declared images not yet published
-// (StartImages), the declared artifacts not yet published (StartArtifacts), the npm versions whose packed package is
-// not on their GitHub release yet (StartNpm), and a postsubmit that crate could not run (startRetry), so none of them,
+// (StartImages), the declared artifacts not yet published (StartArtifacts), and the npm versions whose packed
+// package is not on their GitHub release yet (StartNpm), so none of them,
 // when it cannot start, ever holds the queue. side is what it found of those: the change is in the queue and the worker is
 // not their failure, so a pusher is told of it apart from a failed land.
 func (r *Repo) StartWorker() (state string, side, err error) {
@@ -42,7 +42,6 @@ func (r *Repo) StartWorker() (state string, side, err error) {
 		{"the images' publish", r.StartImages},
 		{"the artifacts' publish", r.StartArtifacts},
 		{"the npm release", r.StartNpm},
-		{"the postsubmit to run again", r.startRetry},
 	} {
 		if err := job.start(); err != nil {
 			failed = append(failed, fmt.Errorf("%s did not start: %w", job.what, err))
@@ -89,14 +88,6 @@ func (r *Repo) startWorker() (string, error) {
 	}
 	unlock()
 	return WorkerStarted, r.detach("worker.log", "queue", r.Bare, "run")
-}
-
-// startPostsubmit starts crate postsubmit <bare>. Its output goes to postsubmit/run.log.
-func (r *Repo) startPostsubmit() error {
-	if err := os.MkdirAll(r.state("postsubmit"), 0o755); err != nil {
-		return err
-	}
-	return r.detach("postsubmit/run.log", "postsubmit", r.Bare)
 }
 
 // detach starts crate with args with no tie to the hook or unit that starts it, so a push does not wait for it, and

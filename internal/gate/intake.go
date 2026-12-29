@@ -81,7 +81,7 @@ func (r *Repo) Intake(patterns []string, out io.Writer) error {
 			return err
 		}
 		r.report(head, status.Pending, "in crate's queue")
-		place, err := r.enter(sha, false, branch)
+		place, err := r.enter(sha, branch)
 		if err != nil {
 			rec.End(record.VerdictOf(err), record.Detail{Branch: branch, FailedCheck: "enter", Reason: err.Error()})
 			return err

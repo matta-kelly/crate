@@ -12,7 +12,7 @@ import (
 )
 
 // A check builds and plays each app whose inputs the run's changes touch: its folder, its build, crate.toml and the
-// shared paths it names. With no base, every app; an app of the workspace alone, with nothing to build, never.
+// shared paths it names. An app of the workspace alone, with nothing to build, never.
 func TestACheckRunsTheAppsTheChangesTouch(t *testing.T) {
 	dir := t.TempDir()
 	git := func(args ...string) string {
@@ -73,8 +73,5 @@ func TestACheckRunsTheAppsTheChangesTouch(t *testing.T) {
 				t.Errorf("expected %v, got %v, %v", row.want, got, err)
 			}
 		})
-	}
-	if got, err := changedApps(dir, "", decl); err != nil || !slices.Equal(got, []string{"site", "api"}) {
-		t.Errorf("no base: expected every app with a build, got %v, %v", got, err)
 	}
 }

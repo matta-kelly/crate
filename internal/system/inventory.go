@@ -120,7 +120,7 @@ func conflict(name string, theirs []Thing) error {
 // alone says that the caller holds it, so nobody else is in it.
 func Read(things []Thing, folder string, alone bool) change.Facts {
 	f := change.Read(folder, NameOf(things, folder), slices.ContainsFunc(Of(things, folder), func(t Thing) bool { return t.Running }))
-	f.Dead = isCheck(change.Note(folder, kindNote)) && (alone || len(change.Users(NameOf(things, folder))) == 0)
+	f.Dead = change.Note(folder, kindNote) == Check && (alone || len(change.Users(NameOf(things, folder))) == 0)
 	return f
 }
 

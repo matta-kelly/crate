@@ -27,9 +27,8 @@ func Path() string {
 
 // Count is the [count] table of the machine file.
 type Count struct {
-	Check      int
-	Postsubmit int
-	Attempt    int
+	Check   int
+	Attempt int
 }
 
 // Line is crate.slice's memory line: a share of the machine's memory, or a size in bytes. Exactly one is set.
@@ -66,7 +65,7 @@ type Config struct {
 
 // Defaults is the machine of no machine file: one of each counted kind at once, and the default line.
 func Defaults() *Config {
-	return &Config{Count: Count{Check: 1, Postsubmit: 1, Attempt: 1}, Line: DefaultLine, RouterAddress: DefaultRouterAddress}
+	return &Config{Count: Count{Check: 1, Attempt: 1}, Line: DefaultLine, RouterAddress: DefaultRouterAddress}
 }
 
 // Read reads the machine file at path. A path with no file gives Defaults and no error. A file that cannot be read,
@@ -91,7 +90,6 @@ func Read(path string) (*Config, error) {
 			Domain  string `toml:"domain"`
 		} `toml:"router"`
 	}
-	raw.Count = map[string]any{"postsubmit": int64(1)} // the one count a file may leave out
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&raw); err != nil {
 		var unknown *toml.StrictMissingError
 		if errors.As(err, &unknown) {
@@ -104,13 +102,13 @@ func Read(path string) (*Config, error) {
 		return nil, fmt.Errorf("machine file %s: %w", path, err)
 	}
 	cfg := &Config{Line: DefaultLine, RouterAddress: DefaultRouterAddress}
-	for key, dst := range map[string]*int{"check": &cfg.Count.Check, "postsubmit": &cfg.Count.Postsubmit, "attempt": &cfg.Count.Attempt} {
+	for key, dst := range map[string]*int{"check": &cfg.Count.Check, "attempt": &cfg.Count.Attempt} {
 		if *dst, err = number(key, raw.Count[key]); err != nil {
 			return nil, fmt.Errorf("machine file %s: %w", path, err)
 		}
 	}
 	for key := range raw.Count {
-		if key != "check" && key != "postsubmit" && key != "attempt" {
+		if key != "check" && key != "attempt" {
 			return nil, fmt.Errorf("machine file %s: [count] has the key %s, which crate does not know", path, key)
 		}
 	}
@@ -206,5 +204,5 @@ func Window(kind string) int {
 	if err != nil {
 		return 1
 	}
-	return map[string]int{Check: cfg.Count.Check, Postsubmit: cfg.Count.Postsubmit, Attempt: cfg.Count.Attempt}[kind]
+	return map[string]int{Check: cfg.Count.Check, Attempt: cfg.Count.Attempt}[kind]
 }

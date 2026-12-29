@@ -11,12 +11,11 @@ import (
 	"strings"
 )
 
-// The four kinds of a claim on the machine.
+// The three kinds of a claim on the machine.
 const (
-	Work       = "work"
-	Check      = "check"
-	Postsubmit = "postsubmit"
-	Attempt    = "attempt"
+	Work    = "work"
+	Check   = "check"
+	Attempt = "attempt"
 )
 
 // The names crate itself uses for a system. A workspace is never one of them: in a folder of these names it keeps
@@ -26,13 +25,13 @@ const (
 	Build  = "build"
 )
 
-// CheckKind refuses a kind outside the four.
+// CheckKind refuses a kind outside the three.
 func CheckKind(kind string) error {
 	switch kind {
-	case Work, Check, Postsubmit, Attempt:
+	case Work, Check, Attempt:
 		return nil
 	}
-	return fmt.Errorf("machine: kind %q is not one of work, check, postsubmit, attempt", kind)
+	return fmt.Errorf("machine: kind %q is not one of work, check, attempt", kind)
 }
 
 // Placement is a slice name, or "" for none.
@@ -95,7 +94,7 @@ type Machine interface {
 }
 
 // noMachine is a machine crate places nothing on: a remote engine's, whose work runs on another machine. It still
-// refuses a kind outside the four.
+// refuses a kind outside the three.
 type noMachine struct{}
 
 func (noMachine) Hold(context.Context, string, string, string, func(string) bool) (func(), string, error) {
@@ -144,7 +143,7 @@ func sliceName() string {
 	return "crate"
 }
 
-// Own is where crate's own lasting processes run, a queue worker or a postsubmit detached from what started it:
+// Own is where crate's own lasting processes run, a queue worker or a publish detached from what started it:
 // crate's slice itself, under its line, so neither outlives nor dies with the unit or session that started it. ""
 // behind a remote engine, whose machine is not this one.
 func Own() Placement {

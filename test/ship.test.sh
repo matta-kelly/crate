@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The tests of an app's ship, on real git, the real engine and a real registry (a local one, over plain HTTP): a bare
 # repo with crate on it whose [[apps]] publish, a second standing in for GitHub, and a client that lands changes. Each
-# green main publishes each app whose inputs changed, the image its check ran, and its run files beside it; this suite
+# new main publishes each app whose inputs changed, the image its check ran, and its run files beside it; this suite
 # reads them back from the registry as a node does.
 set -uo pipefail
 root=${CRATE_ROOT:-$(dirname "$(dirname "$(readlink -f "$0")")")} # the install to test: the built layout
@@ -15,6 +15,7 @@ kept=localhost/crate-repo-app-
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 kept_refs() { "$engine" images --filter "reference=$kept*" --format '{{.Repository}}:{{.Tag}}'; }
 trap sweep EXIT
+just_on "$alpine"
 
 serve_registry
 
@@ -59,10 +60,9 @@ setup() {
   "$root/bin/crate" init "$tmp/repo.git" "$tmp/gh/repo.git" >/dev/null
   git init -q -b main "$tmp/client"
   cd "$tmp/client" || exit 1
-  mkdir -p scripts
   cat >crate.toml <<TOML
 crate = "5"
-image = "$alpine"
+image = "$just"
 ${1:-}
 
 [[apps]]
@@ -72,13 +72,11 @@ publish = "$reg/o/shipped"
 inputs = ["."]
 TOML
   app_folder shipped 8080
-  cat >scripts/check.sh <<'SH'
-#!/bin/sh
+  four <<'SH'
 echo "app says $(wget -qO- http://shipped:8080/)"
 echo "other says $(wget -qO- http://other:9090/ 2>/dev/null)"
 echo "login seen: $(find / -name push-auth.json 2>/dev/null | head -1)"
 SH
-  chmod +x scripts/check.sh
   git add -A && git commit -qm "chore: start"
   seed
 }
@@ -113,7 +111,7 @@ fetch() { # fetch <repository path> <digest> <into>
   tar -C "$3" -xzf "$3/$title"
 }
 
-# a green main publishes its app's image and its run files, and the pin line names them
+# a new main publishes its app's image and its run files, and the pin line names them
 login
 setup
 out=$(change)
@@ -152,8 +150,8 @@ else not_ok "the published image is the commit's app" "$note"; fi
 "$engine" image rm "$reg/o/shipped:$tag" >/dev/null 2>&1
 if [ "$(published)" = "$reg/o/shipped:$tag " ] && [ "$(kept_revs)" = "$main " ]; then ok "the publish is noted as its ref, and the image stays for the checks to come"
 else not_ok "the publish is noted as its ref, and the image stays for the checks to come" "published: $(published) kept: $(kept_revs)"; fi
-if [[ "$(cat "$tmp/.events/published" 2>/dev/null)" == "repo $main "* ]]; then ok "the event names the repo and its green main"
-else not_ok "the event names the repo and its green main" "$(cat "$tmp/.events/published" 2>&1)"; fi
+if [[ "$(cat "$tmp/.events/published" 2>/dev/null)" == "repo $main "* ]]; then ok "the event names the repo and its main"
+else not_ok "the event names the repo and its main" "$(cat "$tmp/.events/published" 2>&1)"; fi
 if grep -q "login seen:" <<<"$out" && ! grep "login seen:" <<<"$out" | grep -q push-auth; then ok "the check sees no push login"
 else not_ok "the check sees no push login" "$(grep 'login seen' <<<"$out")"; fi
 
@@ -168,7 +166,7 @@ if [ "$(published)" = "$(printf '%s\n' "$reg/o/shipped:$tag" "$reg/o/shipped:$ne
   ok "a published file of one commit is read as the app's tag at it, and that tag is not pushed again"
 else not_ok "a published file of one commit is read as the app's tag at it, and that tag is not pushed again" "published: $(published)"; fi
 
-# a failed publish leaves main green and its image kept; a newer green main takes its place; crate apply tries again
+# a failed publish leaves its image kept; a newer main takes its place; crate apply tries again
 no_login
 change >/dev/null
 first=$(main_of "$tmp/repo.git")
@@ -182,30 +180,16 @@ if grep -q "crate: landed" <<<"$out" && ! grep -q ":$(tag_of "$second")\$" "$tmp
   ok "with no push login, main still lands, and the failed publish is recorded"
 else not_ok "with no push login, main still lands, and the failed publish is recorded" "$out
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
-if [ "$(kept_revs)" = "$second " ]; then ok "the newer green main's image is kept, and the one it superseded is gone"
-else not_ok "the newer green main's image is kept, and the one it superseded is gone" "kept: $(kept_revs) want: $second"; fi
+if [ "$(kept_revs)" = "$second " ]; then ok "the newer main's image is kept, and the one it superseded is gone"
+else not_ok "the newer main's image is kept, and the one it superseded is gone" "kept: $(kept_revs) want: $second"; fi
 login
 printf 'GIT_HOME=%s\nGITHUB_BASE=%s\nREPOS=repo\n' "$tmp" "$tmp/gh" | "$root/bin/crate" apply - >/dev/null 2>&1
 settle
 if grep -qx "$reg/o/shipped:$(tag_of "$second")" "$tmp/repo.git/crate/ship/published" && in_registry o/shipped "$(tag_of "$second")" &&
   ! in_registry o/shipped "$(tag_of "$first")" && [ "$(kept_revs)" = "$second " ]; then
-  ok "crate apply publishes the green main, not the one it superseded"
-else not_ok "crate apply publishes the green main, not the one it superseded" "published: $(published) kept: $(kept_revs)
+  ok "crate apply publishes main, not the one it superseded"
+else not_ok "crate apply publishes main, not the one it superseded" "published: $(published) kept: $(kept_revs)
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
-
-# with postsubmit, the checked image waits until main is green, then publishes
-setup 'postsubmit = "slow"'
-out=$(change)
-settle
-main=$(main_of "$tmp/repo.git")
-if [ "$(cat "$tmp/repo.git/crate/postsubmit/green" 2>/dev/null)" = "$main" ] && [ "$(published)" = "$reg/o/shipped:$(tag_of "$main") " ] &&
-  in_registry o/shipped "$(tag_of "$main")"; then
-  ok "with postsubmit, the image publishes once main is green"
-else not_ok "with postsubmit, the image publishes once main is green" "main: $main green: $(cat "$tmp/repo.git/crate/postsubmit/green" 2>/dev/null) published: $(published) kept: $(kept_revs)
-running: $(pgrep -fa "crate" | grep "$tmp" | head -5)
-postsubmit: $(tail -5 "$tmp/repo.git/crate/postsubmit/run.log" 2>/dev/null; tail -5 "$tmp/repo.git/crate/postsubmit/${main:0:12}.log" 2>/dev/null)
-ship: $(tail -5 "$tmp/repo.git/crate/ship/run.log" 2>/dev/null)
-worker: $(tail -5 "$tmp/repo.git/crate/worker.log" 2>/dev/null)"; fi
 
 # two apps of one repo, each its own Pod, built and shipped on its own: a change to one app's inputs checks and
 # publishes that app alone, by the build number of its own last change, and an app's own .kube ships as it is
@@ -351,12 +335,10 @@ exec 8>&-
 # A change that is refused leaves nothing in an image, though the run of it and the change behind it passed, and the app copies
 # a file that it does not declare, so no change touches it
 setup
-export CRATE_MACHINE=$tmp/machine.toml
-printf '[count]\ncheck = 2\npostsubmit = 1\nattempt = 1\n' >"$CRATE_MACHINE"
 sed -i '/^inputs = /d' crate.toml
 sed -i 's|^COPY .*|COPY shipped/note shared /|' shipped/Containerfile
 echo good >shared
-printf '#!/bin/sh\n[ ! -e refused ] || [ -e behind ] || { sleep 6; exit 1; }\n' >scripts/check.sh
+four <<<'[ ! -e refused ] || [ -e behind ] || { sleep 6; exit 1; }'
 git add -A && git commit -qm "chore: a file that is not declared"
 seed
 git checkout -qb refused && echo bad >shared && touch refused && git add -A && git commit -qm "fix: refused"
@@ -379,7 +361,6 @@ if grep -q " bad " <<<"$both" && [ "$(git -C "$tmp/repo.git" log -1 --format=%s 
 else not_ok "a run with a refused change leaves no image, and the run that lands after it keeps a right one" "with both: $both
 main: $main $(git -C "$tmp/repo.git" log --format=%s main | tr '\n' ,) kept: $kept_now $(shared "$kept_now") $(kept_revs) published: $(published)
 $(cat "$tmp"/repo.git/crate/log.jsonl | jq -c 'select(.step=="total" or .step=="build")' | cut -c1-200)"; fi
-unset CRATE_MACHINE
 
 # an app with no publish never ships. Its image stays for the next check, and crate apply takes the older one away
 setup

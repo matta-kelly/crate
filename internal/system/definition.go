@@ -239,7 +239,7 @@ var allowedAnnotations = map[string]bool{"io.containers.sdnotify": true}
 // namespace shared between containers, the Pod's own securityContext (its sysctls, its seccomp profile, its user), a
 // hostPath volume (the account's podman socket or home would be a way past every flag; crate adds its own, the checkout
 // and the mounts, after this), a hostPort on a container, and any annotation but the allowed ones. A definition in a
-// check or a postsubmit is the one production runs, and is not refused.
+// check is the one production runs, and is not refused.
 func refuseHost(root, spec *yaml.Node) error {
 	for _, key := range []string{"hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"} {
 		if f := field(spec, key); f != nil && f.Value != "false" {
@@ -289,7 +289,7 @@ func refuseHost(root, spec *yaml.Node) error {
 // and memory: podman 5.4.2's kube play reads the keys of resources.limits as device names (a CDI device,
 // "vendor.com/class=name", is set up for the container, and one it cannot resolve fails the start: tried), so a definition
 // could pass a device through. The volume claims and the secrets a definition names are not touched: in a workspace they
-// are the account's own, as in production and as before. A definition in a check or a postsubmit is the one production runs.
+// are the account's own, as in production and as before. A definition in a check is the one production runs.
 func refuseDevices(spec *yaml.Node, containers []*yaml.Node) error {
 	if field(spec, "imagePullSecrets") != nil {
 		return fmt.Errorf("%s: a workspace refuses imagePullSecrets: it names a secret of the account's own store", DefinitionFile)

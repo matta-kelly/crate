@@ -49,7 +49,6 @@ type worldOpts struct {
 	Setup      string // [tools] setup, or "" for none
 	Services   bool   // a .crate/pod.yaml with one Pod, WORKSPACE-postgres
 	Mounts     []system.Mount
-	Env        []string
 	Pass       []string          // the names the dev server takes from the test's env (crate up -e)
 	ToolsEnv   map[string]string // [tools] env
 	NoTools    bool              // no [tools] table at all
@@ -160,7 +159,6 @@ inputs = [".crate/Containerfile", "package-lock.json"]
 			Name:     w.name,
 			Checkout: w.root,
 			Mounts:   o.Mounts,
-			Env:      o.Env,
 			Pass:     w.pass,
 			Out:      &w.out,
 			Router:   cmp.Or[system.Router](o.Router, noRouter{}),
@@ -252,7 +250,7 @@ func (w *world) tagDevImage(busybox bool) {
 	w.t.Cleanup(func() { _, _ = w.podman("image", "rm", tag) })
 }
 
-func (w *world) gate() bool { return w.kind == system.Check || w.kind == system.Postsubmit }
+func (w *world) gate() bool { return w.kind == system.Check }
 
 // level is a person's or an attempt's up, or, with command, what comes before a run.
 func (w *world) level(command bool) error {
@@ -276,7 +274,7 @@ func (w *world) down() {
 	w.mustLeaveNothing()
 }
 
-// up makes the system: a check's and postsubmit's by Hold, Image and Up, a person's and an attempt's by Level.
+// up makes the system: a check's by Hold, Image and Up, a person's and an attempt's by Level.
 func (w *world) up() {
 	w.t.Helper()
 	if !w.gate() {

@@ -1,6 +1,6 @@
 // Package github is crate's one login to GitHub: a GitHub App, installed on the operator's account, whose key is on the
 // server. It makes a token for a repo's installation, an hour long, which every call of crate's to GitHub sends: the
-// copy of a green main and its tags, the intake's fetch, a new repo's seed, a commit status, and a version's release.
+// copy of a new main and its tags, the intake's fetch, a new repo's seed, a commit status, and a version's release.
 // So a repo needs no key of its own: the App's installation covers each repo on the account, a new one or a renamed one
 // too.
 package github
@@ -37,8 +37,8 @@ var ErrNoApp = errors.New("no GitHub App login")
 const APIEnv = "CRATE_GITHUB_API"
 
 // Dir is the folder of the App's login: $XDG_CONFIG_HOME/crate, ~/.config when it is unset. It holds github-app.pem,
-// the App's private key, and github-app-id, its id. Only a call to GitHub reads them; no check, postsubmit or
-// workspace mounts them.
+// the App's private key, and github-app-id, its id. Only a call to GitHub reads them; no check and no workspace
+// mounts them.
 func Dir() string {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {

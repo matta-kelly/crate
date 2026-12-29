@@ -85,7 +85,7 @@ func TestAMachineWithoutTheLogsRootTakesNoChangeAndErrsACheck(t *testing.T) {
 	f.git(f.client, "commit", "-qm", "a change")
 	sha := f.git(f.client, "rev-parse", "HEAD")
 	f.git(f.client, "push", "-q", f.repo.Bare, "HEAD:"+queueRef(sha))
-	if _, err := f.repo.enter(sha, false, ""); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "dazoo declares it") {
+	if _, err := f.repo.enter(sha, ""); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "dazoo declares it") {
 		t.Errorf("enter: expected an error that names %s and dazoo's declaration, got %v", missing, err)
 	}
 
@@ -117,11 +117,15 @@ func TestEveryLayersOutputFileHasTheFoldersGroup(t *testing.T) {
 	f := newFixture(t, "")
 	sha := f.change("a change", map[string]string{"x": "1"})
 	files := map[string]string{"land": f.repo.entryLog(sha)}
-	for _, layer := range []string{record.LayerCheck, record.LayerPostsubmit, record.LayerRelease, record.LayerArtifact,
+	for _, layer := range []string{record.LayerCheck, record.LayerRelease, record.LayerArtifact,
 		record.LayerImage, record.LayerMirror, record.LayerIntake, record.LayerCache, record.LayerStatus} {
 		rec := f.repo.begin(layer, "", sha, nil)
 		rec.End(record.Error, record.Detail{FailedCheck: "x", Reason: "a reason"}) // a failed run's file is made with its reason
-		files[layer] = rec.OutputPath()
+		made, _ := filepath.Glob(filepath.Join(logs.Dir(f.repo.Name()), layer+"-*.log"))
+		if len(made) != 1 {
+			t.Fatalf("%s: expected one file of its run, got %v", layer, made)
+		}
+		files[layer] = made[0]
 	}
 	for layer, path := range files {
 		if filepath.Dir(path) != logs.Dir(f.repo.Name()) {

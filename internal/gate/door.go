@@ -80,7 +80,7 @@ func (r *Repo) Received(updates []Update, wait bool, out io.Writer) (bool, error
 			}
 			continue
 		}
-		place, err := r.Enter(sha, false)
+		place, err := r.enter(sha, "")
 		if err != nil {
 			return false, err
 		}
