@@ -182,14 +182,6 @@ type failure struct{ check, reason string }
 // verdictAs is verdict with the verdict a change that does not land records: a fail, or an error when crate could not
 // check it. The land run's log_ref is the change's own log: its output from entering the queue to its verdict.
 func (r *Repo) verdictAs(e Entry, as, why, failed string, f failure) {
-	r.end(e, as, why, failed, "", f)
-}
-
-// landed is the verdict of a change that landed as the main commit as. skipped is why no check ran, "" when one did: the
-// land says so on the record, where a check that did not run has no line.
-func (r *Repo) landed(e Entry, as, skipped string) { r.end(e, as, "", "", skipped, failure{}) }
-
-func (r *Repo) end(e Entry, as, why, failed, skipped string, f failure) {
 	line, verdict, detail := notLandedPrefix+why, failed, record.Detail{
 		FailedCheck: f.check, Reason: f.reason, LogRef: record.Ref(r.entryLog(e.Sha))}
 	if detail.Reason == "" {
@@ -198,9 +190,6 @@ func (r *Repo) end(e Entry, as, why, failed, skipped string, f failure) {
 	if as != "" {
 		_, _ = r.git("update-ref", landedRef(e.Sha), as)
 		line, verdict, detail = landedPrefix+short(e.Sha)+" as "+short(as), record.Pass, record.Detail{Landed: as}
-		if skipped != "" {
-			detail.Reason = "no check ran: " + skipped
-		}
 	}
 	if as == "" && f.reason != "" {
 		appendTo(r.entryLog(e.Sha), failedPrefix+f.check+": "+strings.Join(strings.Fields(f.reason), " "))

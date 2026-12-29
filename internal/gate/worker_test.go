@@ -711,23 +711,3 @@ func TestAStoppedWorkerEndsItsChecksAndLeavesTheirChangesQueued(t *testing.T) {
 		t.Errorf("a stopped check gives no verdict: %q", v)
 	}
 }
-
-// A change that needs no check lands on a machine whose last checks erred, and the count of its errors stays: nothing was
-// tried, so nothing says that the machine is well.
-func TestAChangeThatNeedsNoCheckSaysNothingOfTheMachine(t *testing.T) {
-	f := newFixture(t, "[[changes]]\nname = \"notes\"\nfiles = [\"README.md\"]\nchecks = []\n")
-	t.Setenv("CRATE_LOGS", t.TempDir())
-	if _, err := machine.Erred("podman images did not finish"); err != nil {
-		t.Fatal(err)
-	}
-	note := f.change("a note", map[string]string{"README.md": "x\n"})
-	if err := f.repo.work(1, f.repo.checkRun, &f.out, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(f.verdict(note), landedPrefix) {
-		t.Errorf("verdict: %q", f.verdict(note))
-	}
-	if h, err := machine.ReadHealth(); err != nil || h.Errors != 1 {
-		t.Errorf("expected the one error still counted, got %+v, %v", h, err)
-	}
-}

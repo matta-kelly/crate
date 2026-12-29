@@ -165,8 +165,7 @@ type Line struct {
 }
 
 // Detail is what a run's total line says beyond its base. A run that fails or errs gets its failed_check, reason and
-// log_ref from its failing step and its output file when the caller gives none. A run that passes has a reason only when it
-// did less than everything: what did not run, and why.
+// log_ref from its failing step and its output file when the caller gives none.
 type Detail struct {
 	Landed      string   // a land that passed: main's sha the pushed commit became
 	Changes     []string // a check: the pushed shas its candidate holds
@@ -301,7 +300,6 @@ func (r *Run) End(verdict string, d Detail) {
 	r.mu.Unlock()
 	line := r.line(Total, time.Since(r.start), verdict, d.Reason)
 	line.Landed, line.Changes, line.App, line.Version, line.Ref, line.Branch = d.Landed, d.Changes, d.App, PinVersion(d.Version), d.Ref, d.Branch
-	line.Reason = Clip(d.Reason)
 	if verdict != Pass {
 		pick := firstFailing(failing)
 		line.FailedCheck = first(d.FailedCheck, pick.Step, r.base.Layer)
@@ -417,7 +415,6 @@ func Append(path string, run Line, step string, d time.Duration, verdict string,
 	run.Step, run.Verdict = step, verdict
 	run.DurationS = math.Round(d.Seconds()*10) / 10
 	run.Landed, run.Changes, run.App, run.Version, run.Ref, run.Branch = detail.Landed, detail.Changes, detail.App, PinVersion(detail.Version), detail.Ref, detail.Branch
-	run.Reason = Clip(detail.Reason)
 	if verdict != Pass {
 		run.FailedCheck = first(detail.FailedCheck, run.Layer)
 		run.Reason = Clip(first(detail.Reason, "crate did not say why it ended: "+verdict))

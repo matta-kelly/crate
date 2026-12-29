@@ -145,7 +145,6 @@ type Declaration struct {
 	Apps              []App      `toml:"apps"`
 	Images            []Image    `toml:"images"`
 	Artifacts         []Artifact `toml:"artifacts"`
-	Changes           []Change   `toml:"changes"`
 }
 
 // PackageList is the package folders, "." when packages names none.
@@ -198,9 +197,6 @@ func Parse(data []byte) (Declaration, error) {
 		return Declaration{}, err
 	}
 	if err := checkApps(d.Apps); err != nil {
-		return Declaration{}, err
-	}
-	if err := checkChanges(d.Changes); err != nil {
 		return Declaration{}, err
 	}
 	if d.Batch < 0 {

@@ -36,7 +36,6 @@ type run struct {
 	done    bool
 	err     error   // nil when its check passed
 	failure failure // what the check that failed says of itself, when it says
-	skipped string  // why its changes needed no check, when none ran
 	holds   bool    // the change after it does not apply on its tip, so it waits for this run to land or leave
 }
 
@@ -205,10 +204,8 @@ func (w *worker) settle() bool {
 			}
 			return true
 		}
-		if head.skipped == "" { // a run that did nothing says nothing of the machine
-			if err := machine.Passed(); err != nil {
-				fmt.Fprintf(w.out, "crate: the machine's health: %v\n", err)
-			}
+		if err := machine.Passed(); err != nil {
+			fmt.Fprintf(w.out, "crate: the machine's health: %v\n", err)
 		}
 		landed, err := w.r.land(head)
 		if err != nil {
@@ -220,13 +217,10 @@ func (w *worker) settle() bool {
 		fmt.Fprintf(w.out, "crate: main is %s: %s\n", short(head.tip), strings.Join(shorts(head.shas()), " "))
 		// What follows the move (the copy, the release, postsubmit) is told to the changes' pushers before their verdict.
 		logs, closeLogs := w.r.entryLogs(head.shas())
-		skipped := head.skipped
-		if w.r.after(head, io.MultiWriter(w.out, logs)) {
-			skipped += "; postsubmit did not run either"
-		}
+		w.r.after(head.tip, io.MultiWriter(w.out, logs))
 		closeLogs()
 		for _, e := range landed {
-			w.r.landed(e, head.tip, skipped)
+			w.r.verdict(e, head.tip, "", failure{})
 		}
 		changed = true
 	}
