@@ -128,6 +128,9 @@ func (r *Repo) Images(out io.Writer) error {
 				return false, err
 			}
 		}
+		if len(todo) > 0 { // once, after the last, as for the apps (ship.go)
+			r.event(EventPublished, main)
+		}
 		return len(todo) > 0, nil
 	})
 }
@@ -187,7 +190,6 @@ func (r *Repo) publishDeclared(main string, img declaration.Image, tag string, o
 	}
 	step.End(nil)
 	rec.End(record.Pass, detail)
-	r.event(EventPublished, main)
 	fmt.Fprintf(out, "crate: published %s\n", ref)
 	return nil
 }

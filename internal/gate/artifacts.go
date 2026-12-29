@@ -156,6 +156,9 @@ func (r *Repo) Artifacts(out io.Writer) error {
 				return false, err
 			}
 		}
+		if len(todo) > 0 { // once, after the last, as for the apps (ship.go)
+			r.event(EventPublished, todo[len(todo)-1].commit)
+		}
 		return len(todo) > 0, nil
 	})
 }
@@ -208,7 +211,6 @@ func (r *Repo) publishArtifact(job artifactJob, out io.Writer) error {
 	step.End(nil)
 	pin := ship.Pin(path.Base(job.a.Publish), job.version, job.a.Publish, pushed.Digest)
 	rec.End(record.Pass, record.Detail{App: path.Base(job.a.Publish), Version: job.version, Ref: job.a.Publish + "@" + pushed.Digest})
-	r.event(EventPublished, job.commit)
 	fmt.Fprintf(out, "crate: published %s; a node pins it as:\n%s\n", ref, pin)
 	// this version's builds: the one published, and any of a run the queue split or refused
 	stale, _ := filepath.Glob(filepath.Join(filepath.Dir(kept), "*-"+job.version))

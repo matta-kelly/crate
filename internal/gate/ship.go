@@ -157,8 +157,11 @@ func (r *Repo) StartShip() error {
 // that went green meanwhile is published too. A failed publish ends the run unless a newer main went green meanwhile;
 // the next start tries it again. A main that went green as the run ended found the lock held and started nothing, so
 // the run starts once more after it, when the green main is not the one that failed.
+// The event published is said once all the apps of a green main are out, so an update bot never proposes a part of
+// them. A run that fails says nothing: the start that publishes the rest says it.
 func (r *Repo) Ship(out io.Writer) error {
-	failed := "" // the green main whose publish failed
+	failed := ""    // the green main whose publish failed
+	unsaid := false // an app is published, and the event that says so waits for the others
 	err := r.runJob("ship", func(ctx context.Context) (more bool, err error) {
 		if err := r.migratePublished(); err != nil {
 			return false, err
@@ -176,13 +179,18 @@ func (r *Repo) Ship(out io.Writer) error {
 		}
 		for _, w := range todo {
 			if r.publishApp(ctx, main, w, out) == nil {
+				unsaid = true
 				continue
 			}
 			if r.greenMain() == main {
 				failed = main
 				return false, ErrRefused
 			}
-			break // a newer main went green: its apps are read again
+			return true, nil // a newer main went green: its apps are read again
+		}
+		if unsaid {
+			r.event(EventPublished, main)
+			unsaid = false
 		}
 		return len(todo) > 0, nil
 	})
@@ -261,7 +269,6 @@ func (r *Repo) publishApp(ctx context.Context, main string, w shipped, out io.Wr
 		return fail(step, err)
 	}
 	rec.End(record.Pass, record.Detail{App: a.Name, Version: w.tag, Ref: target.Repository + "@" + pushed.Digest})
-	r.eventLine(EventPublished, fmt.Sprintf("%s %s %s %s", r.Name(), a.Name, w.tag, commit))
 	fmt.Fprintf(out, "crate: published %s from %s; the pin line:\n%s\n", image, short(commit), pin)
 	return nil
 }

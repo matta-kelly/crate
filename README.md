@@ -813,7 +813,9 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
     the repo on GitHub, and its revision and created time the image's
 - the pin line, printed and on the record: `<app> <tag> <publish>-quadlets sha256:<manifest digest>`. A node's releases
   file takes it: monkeydo fetches the manifest by that digest and saves the layer by its title
-- the event: `published`, with the line `<repo> <app> <tag> <commit>`, one for each app ([Events](#events))
+- the event: `published`, once, after the last of the apps a green main had to publish ([Events](#events)). A run in
+  which one fails says nothing, and the start that publishes the rest says it, so an update bot never reads a part of
+  a release
 - the login: `$XDG_CONFIG_HOME/crate/push-auth.json` (`~/.config` when unset), in podman's `auth.json` format, with a
   token that may write the packages. Only the publishes and the dev image cache read it. No check, postsubmit or
   workspace mounts it
@@ -968,7 +970,7 @@ and none is needed: each watcher's timer still runs.
 
 | Event | Means |
 | --- | --- |
-| `published` | An image or an artifact went to its registry (an app's or a declared one's), so an update bot can propose it. An app's line is `<repo> <app> <tag> <commit>`, one for each app |
+| `published` | A release is whole in its registry, so an update bot can propose it. Said once, after the last push: for all the apps a green main publishes, for its declared images, for its declared artifacts, and for crate's own release |
 | `mirrored-<repo>` | The repo's main went to its GitHub copy, so a node that pulls it can sync |
 
 `$CRATE_EVENTS` moves the folder, so a test's runs reach no watcher.

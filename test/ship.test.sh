@@ -152,8 +152,8 @@ else not_ok "the published image is the commit's app" "$note"; fi
 "$engine" image rm "$reg/o/shipped:$tag" >/dev/null 2>&1
 if [ "$(published)" = "$reg/o/shipped:$tag " ] && [ "$(kept_revs)" = "$main " ]; then ok "the publish is noted as its ref, and the image stays for the checks to come"
 else not_ok "the publish is noted as its ref, and the image stays for the checks to come" "published: $(published) kept: $(kept_revs)"; fi
-if [ "$(cat "$tmp/.events/published" 2>/dev/null)" = "repo shipped $tag $main" ]; then ok "the event names the repo, the app, its tag and its commit"
-else not_ok "the event names the repo, the app, its tag and its commit" "$(cat "$tmp/.events/published" 2>&1)"; fi
+if [[ "$(cat "$tmp/.events/published" 2>/dev/null)" == "repo $main "* ]]; then ok "the event names the repo and its green main"
+else not_ok "the event names the repo and its green main" "$(cat "$tmp/.events/published" 2>&1)"; fi
 if grep -q "login seen:" <<<"$out" && ! grep "login seen:" <<<"$out" | grep -q push-auth; then ok "the check sees no push login"
 else not_ok "the check sees no push login" "$(grep 'login seen' <<<"$out")"; fi
 
@@ -246,10 +246,10 @@ $out"; fi
 # the registry is the suite's, so the published file says what this repo pushed
 if in_registry o/other "$tag" &&
   [ "$(published)" = "$(printf '%s\n' "$reg/o/other:$both" "$reg/o/other:$tag" "$reg/o/shipped:$both" | sort | tr '\n' ' ')" ] &&
-  [ "$(cat "$tmp/.events/published" 2>/dev/null)" = "repo other $tag $main" ]; then
+  [[ "$(cat "$tmp/.events/published" 2>/dev/null)" == "repo $main "* ]]; then
   ok "only the app the change touched publishes, as its own build number"
 else not_ok "only the app the change touched publishes, as its own build number" "published: $(published)
-event: $(cat "$tmp/.events/published" 2>&1) want: repo other $tag $main
+event: $(cat "$tmp/.events/published" 2>&1) want: repo $main
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
 pin=$(grep '^other ' "$tmp/repo.git/crate/ship/run.log" | tail -1)
 rm -rf "$tmp/node"
@@ -299,6 +299,54 @@ if grep -Eq "app says $(cat shipped/note) *\$" <<<"$out" && [ "$(published)" = "
   ok "an untouched app with no image is built by one check, and by none after it"
 else not_ok "an untouched app with no image is built by one check, and by none after it" "builds: $before then $(builds) published: $(published) kept: $(kept_refs) $(kept_revs)
 $out"; fi
+
+# a release of three apps says published once, after the last one: an update bot never reads a part of it. The events file
+# is a FIFO here, so each event is a line of its own and none overwrites the one before
+setup
+sed -i '/^inputs = \["."\]$/d' crate.toml
+for app in second third; do
+  printf '\n[[apps]]\nname = "%s"\nfolder = "%s"\npublish = "%s/o/%s"\n' "$app" "$app" "$reg" "$app" >>crate.toml
+done
+app_folder second 9091
+app_folder third 9092
+mkdir -p "$tmp/.events" && mkfifo "$tmp/.events/published"
+exec 8<>"$tmp/.events/published"
+said() { while IFS= read -r -t 1 -u 8 line; do echo "$line"; done; }
+git add -A && git commit -qm "feat: three apps"
+out=$(land)
+settle
+events=$(said)
+main=$(main_of "$tmp/repo.git")
+if [ "$(published | wc -w)" = 3 ] && [ "$(wc -l <<<"$events")" = 1 ] && [[ "$events" == "repo $main "* ]]; then
+  ok "a release of three apps is one event"
+else not_ok "a release of three apps is one event" "published: $(published)
+events: $events
+$out"; fi
+
+# the second app's publish fails, by a web server that is no registry: the first one is out, and nothing says so until
+# a start publishes the rest
+"$engine" run -d --name no-registry -p 127.0.0.1::80 "$busybox" httpd -f -p 80 >/dev/null
+none=localhost:$("$engine" port no-registry 80/tcp | sed 's/.*://')
+sed -i "s|^publish = \"$reg/o/second\"|publish = \"$none/o/second\"|" crate.toml
+git add -A && git commit -qm "fix: a registry that is none"
+out=$(land)
+settle
+events=$(said)
+tag=$(tag_of "$(main_of "$tmp/repo.git")")
+if grep -q "o/shipped:$tag" <<<"$(published)" && ! grep -q "o/third:$tag" <<<"$(published)" && [ -z "$events" ]; then
+  ok "a release whose second app fails is no event"
+else not_ok "a release whose second app fails is no event" "published: $(published)
+events: $events
+$(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
+echo "$none/o/second:$tag" >>"$tmp/repo.git/crate/ship/published" # that registry has it now
+"$root/bin/crate" ship "$tmp/repo.git" >/dev/null 2>&1
+settle
+events=$(said)
+if grep -q "o/third:$tag" <<<"$(published)" && [ "$(wc -l <<<"$events")" = 1 ] && [ -n "$events" ]; then
+  ok "the start that publishes the rest of it is the one event"
+else not_ok "the start that publishes the rest of it is the one event" "published: $(published)
+events: $events"; fi
+exec 8>&-
 
 # A change that is refused leaves nothing in an image, though the run of it and the change behind it passed, and the app copies
 # a file that it does not declare, so no change touches it
