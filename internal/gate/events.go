@@ -15,9 +15,12 @@ import (
 //   - published: a release is whole in its registry, so an update bot can propose it. Said once, after the last push: for
 //     all the apps a new main publishes, for its declared images, for its declared artifacts, and for crate's own release
 //   - mirrored-<repo>: the repo's main went to its GitHub copy, so a node that pulls it can sync
+//   - stale: a head from the intake did not apply on the repo's main, so its update bot can make its branch again from
+//     the new main now, not at its next pass
 const (
 	EventPublished = "published"
 	eventMirrored  = "mirrored-"
+	EventStale     = "stale"
 )
 
 // EventsEnv names another folder for the events, for a test, whose events no watcher may see.

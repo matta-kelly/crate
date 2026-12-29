@@ -11,6 +11,7 @@ type tree struct {
 	tip  string
 	in   []Entry           // the changes on it, in order
 	out  map[string]string // the changes that leave the queue, and why
+	off  map[string]string // the changes that do not apply on main, and where: they leave the queue too (offMain)
 	wait string            // the change the tree stops before, as it waits for the changes ahead of it; "" when none
 	why  string            // why it waits
 }
@@ -18,11 +19,12 @@ type tree struct {
 // build makes a run's tree in its checkout dir: base, then each change on top, in order. A change whose commit is on
 // the tip already moves the tip to it. Any other has its own commits rebased onto the tip, its author kept and crate
 // the committer, and a commit the tip holds already dropped, as git rebase drops one. onMain says base is main, with
-// no run ahead. A change that does not apply on main alone leaves, with why. A change that does not apply on a change
-// ahead of it, in this tree or in a run ahead, may apply once that change lands or leaves, so its verdict waits, as
-// a merge queue reports a conflict only on the branch's own tip: the tree stops before it, and the rest wait too.
+// no run ahead. A change that does not apply on main alone leaves, with where it does not (offMain). A change that
+// does not apply on a change ahead of it, in this tree or in a run ahead, may apply once that change lands or leaves,
+// so its verdict waits, as a merge queue reports a conflict only on the branch's own tip: the tree stops before it,
+// and the rest wait too.
 func (r *Repo) build(dir, base string, onMain bool, changes []Entry) (tree, error) {
-	t := tree{tip: base, out: map[string]string{}}
+	t := tree{tip: base, out: map[string]string{}, off: map[string]string{}}
 	if err := r.worktree(dir); err != nil {
 		return tree{}, err
 	}
@@ -51,7 +53,7 @@ func (r *Repo) build(dir, base string, onMain bool, changes []Entry) (tree, erro
 				where = " (" + strings.ReplaceAll(files, "\n", ", ") + ")"
 			}
 			if onMain && len(t.in) == 0 {
-				t.out[c.Sha] = "it does not apply on main" + where + "; rebase onto server/main and land again"
+				t.off[c.Sha] = where
 				continue
 			}
 			t.wait = c.Sha

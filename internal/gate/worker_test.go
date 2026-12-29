@@ -305,6 +305,79 @@ func TestAChangeThatDoesNotApplyLeaves(t *testing.T) {
 	f.empty()
 }
 
+// An update bot's head that does not apply on main is stale, not wrong: the bot made it from a main before an earlier
+// head of its branch landed (a Renovate pass reads main once, and an earlier head lands during the pass). It leaves
+// with the verdict stale, and crate says the event stale with the repo, so the bot is asked to make the branch again
+// from the new main.
+func TestAnIntakeHeadThatDoesNotApplyOnMainIsStale(t *testing.T) {
+	t.Setenv(EventsEnv, t.TempDir())
+	f := newFixture(t, "batch = 1\n")
+	f.write("pin", "v334\n")
+	f.git(f.client, "add", "-A")
+	f.git(f.client, "commit", "-qm", "v334")
+	f.git(f.client, "push", "-q", f.repo.Bare, "main")
+	h1 := f.changeFrom("v335", map[string]string{"pin": "v335\n"}, "renovate/x")
+	f.work(1)
+	if got := f.landed(); got != "v334,v335" || !strings.HasPrefix(f.verdict(h1), landedPrefix) {
+		t.Fatalf("h1: main %q, %q", got, f.verdict(h1))
+	}
+	h2 := f.changeFrom("v336", map[string]string{"pin": "v336\n"}, "renovate/x") // the same pass: from v334
+	f.work(1)
+	if got := f.landed(); got != "v334,v335" {
+		t.Errorf("main: expected v334,v335, got %q", got)
+	}
+	if v := f.verdict(h2); !strings.HasPrefix(v, notLandedPrefix+"stale: it does not apply on main (pin)") {
+		t.Errorf("h2: %q", v)
+	}
+	if total := landTotal(t, f, h2); total.Verdict != record.Stale || total.Reason == "" || total.LogRef == "" {
+		t.Errorf("h2's land on the record: %+v", total)
+	}
+	data, err := os.ReadFile(filepath.Join(EventsDir(), EventStale))
+	if fields := strings.Fields(string(data)); err != nil || len(fields) != 3 || fields[0] != f.repo.Name() || fields[1] != h2 {
+		t.Errorf("the event stale: %q, %v", data, err)
+	}
+	f.empty()
+}
+
+// A person's change that does not apply on main is wrong: it fails, and no bot is asked for anything.
+func TestAPersonsChangeThatDoesNotApplyOnMainFails(t *testing.T) {
+	t.Setenv(EventsEnv, t.TempDir())
+	f := newFixture(t, "batch = 1\n")
+	f.change("a", map[string]string{"file": "a\n"})
+	f.work(1)
+	b := f.change("b", map[string]string{"file": "b\n"})
+	f.work(1)
+	if v := f.verdict(b); v != notLandedPrefix+"it does not apply on main (file); rebase onto server/main and land again" {
+		t.Errorf("b: %q", v)
+	}
+	if total := landTotal(t, f, b); total.Verdict != record.Fail {
+		t.Errorf("b's land on the record: %+v", total)
+	}
+	if _, err := os.Stat(filepath.Join(EventsDir(), EventStale)); err == nil {
+		t.Error("a person's change said the event stale")
+	}
+}
+
+// landTotal is the total line of sha's land on the record.
+func landTotal(t *testing.T, f *fixture, sha string) record.Line {
+	t.Helper()
+	data, err := os.ReadFile(f.repo.state("log.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total record.Line
+	for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var line record.Line
+		if err := json.Unmarshal([]byte(l), &line); err != nil {
+			t.Fatalf("not a JSON line: %q", l)
+		}
+		if line.Layer == record.LayerLand && line.Step == record.Total && line.Commit == sha {
+			total = line
+		}
+	}
+	return total
+}
+
 // A change that does not apply on a change ahead of it in its batch waits for that change. The change ahead fails and
 // leaves, so the change that waited applies on main, and lands.
 func TestAConflictInABatchWaitsForTheChangeAhead(t *testing.T) {

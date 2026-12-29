@@ -358,6 +358,11 @@ func (w *worker) fill(q []Entry) {
 				w.r.verdict(e, "", why, failure{})
 			}
 		}
+		for sha, where := range t.off {
+			for _, e := range w.take([]string{sha}) {
+				w.r.offMain(e, where)
+			}
+		}
 		if t.wait != "" {
 			appendTo(w.r.entryLog(t.wait), "crate: "+t.why)
 		}

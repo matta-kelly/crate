@@ -78,9 +78,10 @@
       "enum": [
         "pass",
         "fail",
-        "error"
+        "error",
+        "stale"
       ],
-      "description": "fail: the change is wrong; error: the layer could not judge it"
+      "description": "fail: the change is wrong; error: the layer could not judge it; stale: an update bot's change made from an older main, which does not apply on main and which the bot makes again (a land only)"
     },
     "repo": {
       "type": "string",
@@ -138,7 +139,7 @@
     },
     "failed_check": {
       "type": "string",
-      "description": "on a fail or error: the step that failed (e.g. test:tests/e2e/seal.sh)"
+      "description": "on a fail, error or stale total: the step that failed (e.g. test:tests/e2e/seal.sh)"
     },
     "reason": {
       "type": "string",
@@ -157,7 +158,8 @@
           "verdict": {
             "enum": [
               "fail",
-              "error"
+              "error",
+              "stale"
             ]
           },
           "step": {
