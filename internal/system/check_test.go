@@ -442,3 +442,54 @@ func TestWhatAKilledCheckLeftIsEndedByTheNext(t *testing.T) {
 		t.Errorf("the next check of the name has the database of the one before: %q, %v", out, err)
 	}
 }
+
+// sharing is the [[apps]] table of an app that serves what the claim shared holds, under /data, and ok at /ok.
+func sharing(name string) string {
+	return fmt.Sprintf("[[apps]]\nname = %q\nfolder = %[1]q\n", name)
+}
+
+// sharingFiles are the definitions of the apps one and two, which both claim shared, and their builds.
+func sharingFiles() map[string]string {
+	files := map[string]string{}
+	for _, name := range []string{"one", "two"} {
+		files[name+"/app.yaml"] = `apiVersion: v1
+kind: Pod
+metadata:
+  name: ` + name + `
+spec:
+  containers:
+    - name: ` + name + `
+      image: example.test/` + name + `:VERSION
+      command: ["sh", "-c", "mkdir -p /www && ln -sfn /data /www/data && echo ok >/www/ok && trap 'exit 0' TERM && { httpd -f -p 8080 -h /www & wait; }"]
+      ports: [{name: ` + name + `, containerPort: 8080}]
+      livenessProbe: {exec: {command: ["wget", "-qO-", "http://127.0.0.1:8080/ok"]}}
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: shared}}]
+`
+		files[name+"/dev.yaml"] = ""
+		files[name+"/Containerfile"] = "FROM " + busyboxImage + "\n"
+	}
+	return files
+}
+
+// A check begins with its apps' claims empty, though the check before it wrote there: the claim is the check's own, and goes
+// with it. Two apps of one system that name one claim share it, as two units of a node do. The account's own volume of the
+// claim's name is never made.
+func TestACheckBeginsWithEmptyClaimsThatItsAppsShare(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, worldOpts{Kind: system.Check, Busybox: true, Apps: sharing("one") + sharing("two"), AppFiles: sharingFiles(), Built: []string{"one", "two"}})
+	for _, run := range []string{"first", "second"} {
+		w.up()
+		if got := strings.TrimSpace(w.mustRun("sh", "-c", "wget -qO- http://two:8080/data/mark 2>/dev/null || echo none")); got != "none" {
+			t.Errorf("the %s check finds %q in its claim, which the check before it wrote", run, got)
+		}
+		w.podmanOK("exec", w.name+"-one-one", "sh", "-c", "echo "+run+" >/data/mark")
+		if got := strings.TrimSpace(w.mustRun("sh", "-c", "wget -qO- http://two:8080/data/mark 2>/dev/null || echo none")); got != run {
+			t.Errorf("the %s check: two finds %q of what one wrote to the claim they share", run, got)
+		}
+		if _, err := w.podman("volume", "exists", "shared"); err == nil {
+			t.Errorf("the %s check made the account's own volume shared", run)
+		}
+		w.over()
+	}
+}

@@ -1,6 +1,6 @@
 package main_test
 
-// The one path, by the nine cases it was designed for: what a person or an agent sees of a workspace, on real podman and
+// The one path, by the cases it was designed for: what a person or an agent sees of a workspace, on real podman and
 // real git. Each world is a throwaway repo with worktrees, whose names begin with opc and this run's number, and it ends
 // what it made by crate's own down. A round is always for one change. What must not be broken on a real podman, not even
 // once to see a test fail, is asked of a stand-in (onepath_standin_test.go).
@@ -781,6 +781,7 @@ func (w *one) land(dir string, while func()) string {
 func TestCase6ALandedFolderGoesAndOneWithMoreStays(t *testing.T) {
 	t.Parallel()
 	w := newOne(t, nil)
+	w.claims("clone", "landed")
 	w.queue()
 	dir := w.worktree("land")
 	word := w.word(dir)
@@ -813,6 +814,9 @@ func TestCase6ALandedFolderGoesAndOneWithMoreStays(t *testing.T) {
 	said = w.land(dir, func() {})
 	if left := w.all()[folder]; len(left) > 0 || w.crateFile("", "land") != "" {
 		t.Errorf("a landed folder leaves %v\n%s", left, said)
+	}
+	if volume(w.name+"-land.landed") || volume("landed") {
+		t.Errorf("a landed folder leaves its claim: its own %v, the account's %v", volume(w.name+"-land.landed"), volume("landed"))
 	}
 	if got := w.in(w.root, "git", "log", "--format=%s", "-1"); got != "three" {
 		t.Errorf("the main clone is at %q", got)
@@ -1140,5 +1144,86 @@ spec:
 	t.Logf("a run with nothing changed: %v, the middle one of %v", took[2], took)
 	if _, has := w.only(); !slices.Equal(has, was) {
 		t.Errorf("runs with nothing changed made %q of %q", has, was)
+	}
+}
+
+// keeper is the definition of keep, an app whose dev server serves what its claim holds, under /data, and ok at /ok. env is
+// one more entry of its env, or "".
+func keeper(claim, env string) string {
+	return `apiVersion: v1
+kind: Pod
+metadata:
+  name: keep
+spec:
+  containers:
+    - name: keep
+      image: example.invalid/keep:VERSION
+      env: [` + env + `]
+      livenessProbe: {exec: {command: ["wget", "-qO-", "http://127.0.0.1:8000/ok"]}}
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes: [{name: data, persistentVolumeClaim: {claimName: ` + claim + `}}]
+`
+}
+
+// claims gives the folder's repo the app keep, which claims claim, and commits it.
+func (w *one) claims(folder, claim string) {
+	w.t.Helper()
+	w.put(folder, "keep/app.yaml", keeper(claim, ""))
+	w.put(folder, "keep/dev.yaml", "")
+	toml, _ := os.ReadFile(w.at(folder + "/crate.toml"))
+	w.put(folder, "crate.toml", string(toml)+"[[apps]]\nname = \"keep\"\nfolder = \"keep\"\n"+
+		"command = \"mkdir -p /tmp/www; ln -sfn /data /tmp/www/data; echo ok >/tmp/www/ok; trap 'exit 0' TERM; httpd -f -p 8000 -h /tmp/www & wait\"\n")
+	w.commit(folder, "an app that claims "+claim)
+}
+
+// held is what the claim of the workspace's keep holds at path, or none.
+func (w *one) held(dir, path string) string {
+	w.t.Helper()
+	return w.ok(dir, "run", "sh", "-c", "wget -qO- http://keep:8000/data/"+path+" 2>/dev/null || echo none")
+}
+
+// volume says whether podman holds the volume.
+func volume(name string) bool { return exec.Command("podman", "volume", "exists", name).Run() == nil }
+
+// Case 10: an app's claim is its workspace's own. Another workspace of the repo finds it empty, a stop and an app made again
+// keep it, and it goes at its workspace's end, with nothing of another's. The account's own volume of the claim's name is
+// never made.
+func TestCase10AClaimIsTheWorkspacesOwnUntilItsEnd(t *testing.T) {
+	t.Parallel()
+	w := newOne(t, nil)
+	w.claims("clone", "kept")
+	a, b := w.worktree("a"), w.worktree("b")
+	w.ok(a, "up")
+	w.in(w.dir, "podman", "exec", w.name+"-a-keep-keep", "sh", "-c", "echo 41 >/data/n")
+	if got := w.held(b, "n"); got != "none" {
+		t.Errorf("a new workspace finds %q in its claim, which another workspace wrote", got)
+	}
+	if got := w.held(a, "n"); got != "41" {
+		t.Errorf("the workspace finds %q in its claim, not what it wrote", got)
+	}
+	w.ok(b, "down")
+	if volume(w.name+"-b.kept") || !volume(w.name+"-a.kept") {
+		t.Errorf("a down of b: expected its claim gone and a's there, got b's %v, a's %v", volume(w.name+"-b.kept"), volume(w.name+"-a.kept"))
+	}
+
+	w.idle(a, day)
+	w.round(a)
+	if _, has := w.only(); running(has) {
+		t.Fatalf("it still runs: %q", has)
+	}
+	if got := w.held(a, "n"); got != "41" {
+		t.Errorf("after a stop: %q", got)
+	}
+	w.put("a", "keep/app.yaml", keeper("kept", "{name: MORE, value: more}"))
+	if got := w.held(a, "n"); got != "41" {
+		t.Errorf("after its definition changed: %q", got)
+	}
+
+	w.ok(a, "down")
+	if volume(w.name + "-a.kept") {
+		t.Error("its claim is there after its down")
+	}
+	if volume("kept") {
+		t.Error("the account's own volume kept was made")
 	}
 }
