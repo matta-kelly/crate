@@ -799,6 +799,8 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
     main takes the place of one not yet published
   - `<bare>/crate/ship/published` holds each `<publish>:<tag>` pushed, one a line. A file of one commit alone (the form
     before `[[apps]]`) is read as the repo's one app at that commit's build number, so no tag is pushed again
+- an app of main that is not published and has no image to publish: the record says so once, an `error` of layer
+  `release` with the app and its tag, and no start tries it. `<bare>/crate/ship/lost` holds each one said
 - the kept images that go, after each publish and by each `crate apply`: every one but that of main's inputs,
   and those of a commit after it (by the image's revision), which wait their turn
   - so a build a newer one superseded goes, and that of a run that passed and never landed

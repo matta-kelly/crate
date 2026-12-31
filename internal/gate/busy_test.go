@@ -59,7 +59,7 @@ func TestAShipStartThatFindsTheStoreBusyStartsNothingAndRecordsNothing(t *testin
 	if _, err := os.Stat(f.repo.state("ship", "run.log")); err == nil {
 		t.Errorf("expected no run of the ship to have started")
 	}
-	if _, _, err := f.repo.shipWork(process.Once(context.Background())); err == nil || !strings.Contains(err.Error(), "not known yet") {
+	if _, _, _, err := f.repo.shipWork(process.Once(context.Background())); err == nil || !strings.Contains(err.Error(), "not known yet") {
 		t.Errorf("expected the work to be not known yet, got %v", err)
 	}
 }

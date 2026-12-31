@@ -30,8 +30,8 @@ import (
 // inputs keep their tag, so a change elsewhere in the repo publishes nothing. The rule is a node's: main is
 // published. A publish that fails is tried again by the next start (the next main, the worker's start, crate
 // apply), and a newer main takes the place of an older one not yet published.
-// Its state is in <bare>/crate/ship: published (each <publish>:<tag> pushed, one a line), run.log (the runs' output);
-// ship.lock holds one run at a time.
+// Its state is in <bare>/crate/ship: published (each <publish>:<tag> pushed, one a line), lost (each that has no image to
+// push, one a line, once its error is on the record), run.log (the runs' output); ship.lock holds one run at a time.
 
 // keptApp is the local image a check keeps of the app it built from inputs of hash.
 func (r *Repo) keptApp(app, hash string) string { return r.keptApps() + app + ":" + hash }
@@ -64,40 +64,44 @@ type shipped struct {
 }
 
 // shipWork is what main has to publish: each app with publish whose <publish>:<tag> is not published yet and
-// whose image a check kept. An app with no kept image (one that landed before it shipped) has nothing to publish: the
-// next change to its inputs is kept.
-func (r *Repo) shipWork(ctx context.Context) (main string, todo []shipped, err error) {
+// whose image a check kept. lost is each one whose image is not there (one that landed before it shipped, or an image that
+// this machine lost) and that was not said yet: it has nothing to publish until a change to its inputs is kept.
+func (r *Repo) shipWork(ctx context.Context) (main string, todo, lost []shipped, err error) {
 	main = r.main()
 	if main == "" {
-		return "", nil, nil
+		return "", nil, nil, nil
 	}
 	ctx = process.EnsureBudget(ctx, limit.Busy()) // all the apps' lookups wait within one budget
 	decl := r.declarationAt(main)
 	published, _ := r.publishedRefs(decl)
+	said := r.stateLines("ship", "lost")
 	for _, a := range decl.Apps {
 		if a.Publish == "" {
 			continue
 		}
 		tag, err := devimage.BuildNumber(r.Bare, main, a.Inputs())
 		if err != nil {
-			return main, nil, err
+			return main, nil, nil, err
 		}
 		if slices.Contains(published, a.Publish+":"+tag) {
 			continue
 		}
 		hash, err := devimage.InputsHash(r.Bare, main, a.Inputs())
 		if err != nil {
-			return main, nil, err
+			return main, nil, nil, err
 		}
 		held, err := isKept(ctx, r.keptApp(a.Name, hash), r.Bare, main)
 		if err != nil {
-			return main, nil, err
+			return main, nil, nil, err
 		}
+		w := shipped{app: a, tag: tag, hash: hash}
 		if held {
-			todo = append(todo, shipped{app: a, tag: tag, hash: hash})
+			todo = append(todo, w)
+		} else if !slices.Contains(said, a.Publish+":"+tag) {
+			lost = append(lost, w)
 		}
 	}
-	return main, todo, nil
+	return main, todo, lost, nil
 }
 
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
@@ -136,10 +140,24 @@ func (r *Repo) migratePublished() error {
 	return os.WriteFile(r.state("ship", "published"), []byte(text), 0o644)
 }
 
-// StartShip starts crate ship <bare> when main has an app to publish.
+// StartShip starts crate ship <bare> when main has an app to publish, or one to say that it has no image of.
 func (r *Repo) StartShip() error {
-	_, todo, err := r.shipWork(process.Once(context.Background()))
-	return r.startJob("ship", len(todo) > 0, err)
+	_, todo, lost, err := r.shipWork(process.Once(context.Background()))
+	return r.startJob("ship", len(todo)+len(lost) > 0, err)
+}
+
+// sayLost records that an app of main is not published, as this machine has no image of it that a check built: an error,
+// once for each <publish>:<tag> (ship/lost), as no start publishes it.
+func (r *Repo) sayLost(main string, w shipped, out io.Writer) error {
+	ref := w.app.Publish + ":" + w.tag
+	why := "no image that a check kept (it landed before it shipped, or this machine lost it): it is not published; the next change to its inputs publishes it"
+	if err := r.appendState("ship", "lost", ref); err != nil {
+		return err
+	}
+	r.begin(record.LayerRelease, "", main, nil).End(record.Error, record.Detail{App: w.app.Name, Version: w.tag,
+		FailedCheck: record.Push, Reason: ref + " has " + why})
+	fmt.Fprintf(out, "crate: %s has %s\n", ref, why)
+	return nil
 }
 
 // Ship publishes main's apps until none is left, reading main again after each run, so a main
@@ -160,7 +178,10 @@ func (r *Repo) Ship(out io.Writer) error {
 				r.dropKept(out)
 			}
 		}()
-		main, todo, err := r.shipWork(ctx)
+		main, todo, lost, err := r.shipWork(ctx)
+		for _, w := range lost {
+			err = errors.Join(err, r.sayLost(main, w, out))
+		}
 		if err != nil {
 			failed = main
 			fmt.Fprintf(out, "crate: the apps to publish: %v\n", err)

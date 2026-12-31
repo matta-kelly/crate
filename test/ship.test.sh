@@ -275,6 +275,12 @@ if grep -Eq "app says $(cat shipped/note) *\$" <<<"$out" && [ "$(published)" = "
   ok "an image of a run that never landed is neither run nor published"
 else not_ok "an image of a run that never landed is neither run nor published" "published: $(published) was: $was kept: $(kept_revs)
 $out"; fi
+# so main's app is not out, and nothing will publish it as it is: a person reads that in the record, once
+"$root/bin/crate" ship "$tmp/repo.git" >/dev/null 2>&1
+missed=$(jq -r --arg tag "$(tag_of "$main")" 'select(.layer == "release" and .step == "total" and .verdict == "error" and .app == "shipped" and .version == $tag) | .reason' "$tmp/repo.git/crate/log.jsonl")
+if [ "$(grep -c "no image" <<<"$missed")" = 1 ]; then ok "an app of main with no image to publish is an error on the record, said once"
+else not_ok "an app of main with no image to publish is an error on the record, said once" "got: $missed
+$(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
 before=$(builds)
 echo again >word && git commit -qam "docs: again"
 out=$(land)
