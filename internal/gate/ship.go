@@ -143,9 +143,9 @@ func (r *Repo) StartShip() error {
 }
 
 // Ship publishes main's apps until none is left, reading main again after each run, so a main
-// that moved meanwhile is published too. A failed publish ends the run unless a newer main moved meanwhile;
-// the next start tries it again. A main that moved as the run ended found the lock held and started nothing, so
-// the run starts once more after it, when main is not the one that failed.
+// that moved meanwhile is published too. An app whose publish fails holds up no other. It ends the run once each was
+// tried, unless a newer main moved meanwhile; the next start tries it again. A main that moved as the run ended found the
+// lock held and started nothing, so the run starts once more after it, when main is not the one that failed.
 // The event published is said once all the apps of a new main are out, so an update bot never proposes a part of
 // them. A run that fails says nothing: the start that publishes the rest says it.
 func (r *Repo) Ship(out io.Writer) error {
@@ -166,11 +166,15 @@ func (r *Repo) Ship(out io.Writer) error {
 			fmt.Fprintf(out, "crate: the apps to publish: %v\n", err)
 			return false, ErrRefused
 		}
+		unpublished := 0 // the apps of this main that did not go out
 		for _, w := range todo {
 			if r.publishApp(ctx, main, w, out) == nil {
 				unsaid = true
-				continue
+			} else {
+				unpublished++
 			}
+		}
+		if unpublished > 0 {
 			if r.main() == main {
 				failed = main
 				return false, ErrRefused

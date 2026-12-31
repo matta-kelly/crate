@@ -793,7 +793,8 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
   token that may write the packages. Only the publishes and the dev image cache read it. No check or
   workspace mounts it
 - a failed publish: the rule is a node's, so main is published
-  - a publish that fails (no login, a registry that is down) is recorded, and main and the queue go on
+  - a publish that fails (no login, a registry that is down) is recorded, and main, the queue and the repo's other
+    apps go on
   - the next push, the next main and `crate apply` try it again, with the same kept image. A newer
     main takes the place of one not yet published
   - `<bare>/crate/ship/published` holds each `<publish>:<tag>` pushed, one a line. A file of one commit alone (the form

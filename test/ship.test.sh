@@ -307,7 +307,7 @@ else not_ok "a release of three apps is one event" "published: $(published)
 events: $events
 $out"; fi
 
-# the second app's publish fails, by a web server that is no registry: the first one is out, and nothing says so until
+# the second app's publish fails, by a web server that is no registry: the others are out, and nothing says so until
 # a start publishes the rest
 "$engine" run -d --name no-registry -p 127.0.0.1::80 "$busybox" httpd -f -p 80 >/dev/null
 none=localhost:$("$engine" port no-registry 80/tcp | sed 's/.*://')
@@ -317,16 +317,19 @@ out=$(land)
 settle
 events=$(said)
 tag=$(tag_of "$(main_of "$tmp/repo.git")")
-if grep -q "o/shipped:$tag" <<<"$(published)" && ! grep -q "o/third:$tag" <<<"$(published)" && [ -z "$events" ]; then
-  ok "a release whose second app fails is no event"
-else not_ok "a release whose second app fails is no event" "published: $(published)
+if grep -q "o/shipped:$tag" <<<"$(published)" && grep -q "o/third:$tag" <<<"$(published)" &&
+  ! grep -q "o/second:$tag" <<<"$(published)" && [ -z "$events" ]; then
+  ok "a release whose second app fails publishes the first and the third, and is no event"
+else not_ok "a release whose second app fails publishes the first and the third, and is no event" "published: $(published)
 events: $events
 $(tail -5 "$tmp/repo.git/crate/ship/run.log")"; fi
-echo "$none/o/second:$tag" >>"$tmp/repo.git/crate/ship/published" # that registry has it now
+"$engine" rm -f -t 0 no-registry >/dev/null # a registry is there now
+"$engine" run -d --name second-registry -p "127.0.0.1:${none#*:}:5000" "$registry" >/dev/null
+for _ in $(seq 1 50); do curl -fs "http://$none/v2/" >/dev/null && break; sleep 0.2; done
 "$root/bin/crate" ship "$tmp/repo.git" >/dev/null 2>&1
 settle
 events=$(said)
-if grep -q "o/third:$tag" <<<"$(published)" && [ "$(wc -l <<<"$events")" = 1 ] && [ -n "$events" ]; then
+if grep -q "o/second:$tag" <<<"$(published)" && [ "$(wc -l <<<"$events")" = 1 ] && [ -n "$events" ]; then
   ok "the start that publishes the rest of it is the one event"
 else not_ok "the start that publishes the rest of it is the one event" "published: $(published)
 events: $events"; fi

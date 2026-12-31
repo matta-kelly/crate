@@ -75,10 +75,10 @@ settle() {
   echo "# settle: crate's worker, publish or cache still runs after a minute: $(pgrep -fa "crate (queue|ship|cache|images|artifacts|npm) $tmp/repo.git" | head -3)"
 }
 
+registry=docker.io/library/registry@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278
 # serve_registry: a registry over plain HTTP on the suite's engine, at $reg.
 serve_registry() {
-  "$engine" run -d --name registry -p 127.0.0.1::5000 \
-    docker.io/library/registry@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278 >/dev/null
+  "$engine" run -d --name registry -p 127.0.0.1::5000 "$registry" >/dev/null
   reg=localhost:$("$engine" port registry 5000/tcp | sed 's/.*://')
   for _ in $(seq 1 50); do curl -fs "http://$reg/v2/" >/dev/null && break; sleep 0.2; done
 }
