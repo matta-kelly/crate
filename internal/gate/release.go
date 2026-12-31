@@ -137,14 +137,7 @@ func (r *Repo) Release(commit string, out io.Writer) {
 	if !r.hasGithub() {
 		return
 	}
-	for _, pkg := range packages {
-		prefix := tagPrefix(pkg)
-		if err := r.copyTags(prefix); err != nil {
-			r.begin(record.LayerRelease, "", main, nil).End(record.Error, record.Detail{App: r.packageApp(pkg), FailedCheck: "copy tags",
-				Reason: "the copy of the " + prefix + " tags to github failed: " + err.Error() + "; the next main copies again"})
-			fmt.Fprintln(out, "crate: the copy of the version tags to github failed; the next main copies again")
-		}
-	}
+	r.copyVersions(main, packages, out)
 	// An npm version publishes from its GitHub release, which carries the package its check packed (npm.go).
 	if decl.Ship == ShipNpm {
 		if err := r.StartNpm(); err != nil {

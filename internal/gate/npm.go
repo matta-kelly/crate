@@ -161,7 +161,7 @@ func (r *Repo) Npm(out io.Writer) error {
 	})
 }
 
-// errNotOnGitHub: the tag's copy to GitHub has not happened yet; the next main copies it, and starts the attach.
+// errNotOnGitHub: the tag's copy to GitHub has not happened yet; the next main or crate apply copies it, and starts the attach.
 var errNotOnGitHub = errors.New("the tag is not on GitHub yet")
 
 // attach puts the kept tarball of job's version on the tag's GitHub release and publishes the release, which starts

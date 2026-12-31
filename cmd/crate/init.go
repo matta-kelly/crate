@@ -155,7 +155,7 @@ func initRepo(bare, github string, out io.Writer, say bool) error {
 // applyVerb makes this server match its declaration, KEY=value lines: GIT_HOME, where the bare repos live;
 // GITHUB_BASE, the url each repo's copy goes to, before /<repo>.git; REPOS, the repos; INTAKE, the branches on each
 // copy whose heads enter the queue (gate.Intake), none when unset. Safe to run again: it inits each repo, seeds a new
-// one's main from GitHub, takes in the intake's new heads, and starts the worker of a repo whose queue holds changes,
+// one's main from GitHub, takes in the intake's new heads, copies to GitHub what it missed (gate.CatchUp), and starts the worker of a repo whose queue holds changes,
 // so a worker that stopped is started again, and the publish of a new main not yet published, so a failed one is
 // tried again. For a repo whose queue holds changes it prints one line, crate: queue repo=<repo> depth=<changes>
 // oldest=<seconds the oldest has waited>, so a queue that stops moving shows in the server's log. The binary's own
@@ -242,6 +242,7 @@ func applyVerb(args []string) error {
 					fmt.Printf("crate: %s: %d run outputs older than %d days removed\n", repo, n, int(gate.OutputKeep.Hours()/24))
 				}
 				r.DropKept(os.Stdout)
+				r.CatchUp(os.Stdout) // before the worker's start, whose npm release needs the tag on GitHub
 				state, side, err := r.StartWorker()
 				if err = errors.Join(err, side); err != nil {
 					fmt.Fprintf(os.Stderr, "crate: %s: %v\n", repo, err)

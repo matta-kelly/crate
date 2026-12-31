@@ -61,5 +61,42 @@ if out=$("$root/bin/crate" apply - <<<"$conf" 2>&1); then
 elif grep -q "missing has no main" <<<"$out"; then ok "a repo GitHub cannot give fails the apply, and says why"
 else not_ok "a repo GitHub cannot give fails the apply, and says why" "$out"; fi
 
+# GitHub was down as main moved, and nothing lands after: crate apply copies main and its version, each once
+git init -q -b main "$tmp/client" && cd "$tmp/client" || exit 1
+printf 'crate = "5"\nship = "source"\n' >crate.toml
+git add -A && git commit -qm "feat: one"
+one=$(git rev-parse HEAD)
+git commit -q --allow-empty -m "docs: two"
+two=$(git rev-parse HEAD)
+git init -q --bare -b main "$tmp/late/github/c.git"
+git push -q "$tmp/late/github/c.git" "$one:refs/heads/main"
+late="GIT_HOME=$tmp/late/git
+GITHUB_BASE=$tmp/late/github
+REPOS=c"
+"$root/bin/crate" apply - <<<"$late" >/dev/null 2>&1
+bare=$tmp/late/git/c.git
+git -C "$bare" fetch -q "$tmp/client" "$two" && git -C "$bare" update-ref refs/heads/main "$two" && git -C "$bare" tag v0.1.0 "$one"
+mv "$tmp/late/github" "$tmp/late/down"
+down=$("$root/bin/crate" apply - <<<"$late" 2>&1)
+mv "$tmp/late/down" "$tmp/late/github"
+out=$("$root/bin/crate" apply - <<<"$late" 2>&1)
+again=$("$root/bin/crate" apply - <<<"$late" 2>&1)
+copies() { jq -r 'select(.layer == "mirror" and .step == "total") | .verdict' "$bare/crate/log.jsonl" | tr '\n' ' '; }
+if [ "$(main_of "$tmp/late/github/c.git")" = "$two" ] && [ "$(git -C "$tmp/late/github/c.git" rev-parse -q --verify v0.1.0)" = "$one" ] &&
+  [ "$(copies)" = "pass " ] && grep -q "c: GitHub does not say what it has" <<<"$down" && [ -z "$again" ]; then
+  ok "crate apply copies the main and the version that GitHub missed, and copies nothing it has"
+else not_ok "crate apply copies the main and the version that GitHub missed, and copies nothing it has" "copies: $(copies)
+down: $down
+back: $out
+again: $again"; fi
+
+# a commit that only GitHub's main has is a person's: crate says so, and writes over nothing
+git checkout -q --detach "$one" && git commit -q --allow-empty -m "fix: on GitHub alone"
+git push -q -f "$tmp/late/github/c.git" HEAD:refs/heads/main
+out=$("$root/bin/crate" apply - <<<"$late" 2>&1)
+if [ "$(main_of "$tmp/late/github/c.git")" = "$(git rev-parse HEAD)" ] && grep -q "c: GitHub's main .* is not on main here" <<<"$out" && [ "$(copies)" = "pass " ]; then
+  ok "a GitHub main with a commit of its own is left as it is, and crate apply says so"
+else not_ok "a GitHub main with a commit of its own is left as it is, and crate apply says so" "$out"; fi
+
 echo "1..$n"
 exit "$failed"

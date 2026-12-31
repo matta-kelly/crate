@@ -660,6 +660,8 @@ A run ends in pass, fail or error (`internal/fault`). A land ends in stale too.
 ### The release
 
 - each main is copied to GitHub and released as it lands
+  - GitHub down at that moment: main is on the server, and each `crate apply` asks GitHub what it has, and copies the main
+    and the version tags that it missed. A GitHub main with a commit of its own is left as it is, and crate says so
 - the release: each new main tags a version of each of `packages` whose files changed since its last version and
   whose commits ask for one
   - Conventional Commits as semver. Before 1.0.0, each bump moves down a place

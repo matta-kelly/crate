@@ -9,7 +9,7 @@
 //	worker.lock        held by the repo's one worker while it runs
 //	worker.log         the worker's own output
 //	runs/<n>/          run n's checkout: a worktree of the bare repo, kept warm
-//	release.lock       one release at a time, so two moves of main are released in order
+//	release.lock       one release or copy to GitHub at a time, so two moves of main go out in order
 //	output/            each run's own output, <layer>-<run id>.log: a failed run's record names it (log_ref); kept OutputKeep
 //	ship/              published (the last main whose image was published), run.log, ship.lock
 //	log.jsonl          the record: one JSON line per step of each run: check, land, mirror, release
@@ -216,11 +216,21 @@ func (r *Repo) FirstVersionCommand(tag string) string {
 }
 
 // CopyMain pushes commit to github's main, when the bare repo has the remote, logs the copy, and says so (the event
-// mirrored-<repo>).
+// mirrored-<repo>). It holds the release lock, so it and crate apply's (CatchUp) are one after the other.
 func (r *Repo) CopyMain(commit string) error {
 	if !r.hasGithub() {
 		return nil
 	}
+	unlock, err := r.lock("release.lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return r.copyMain(commit)
+}
+
+// copyMain is CopyMain for a holder of the release lock.
+func (r *Repo) copyMain(commit string) error {
 	rec := r.begin(record.LayerMirror, "", commit, nil)
 	if _, err := r.git("push", "-q", "github", commit+":refs/heads/main"); err != nil {
 		rec.End(record.VerdictOf(err), record.Detail{FailedCheck: "push", Reason: err.Error()})
