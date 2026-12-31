@@ -791,7 +791,7 @@ node runs what crate tested. Nothing on GitHub builds it again. It is the mechan
   workspace mounts it
 - a failed publish: the rule is a node's, so main is published
   - a publish that fails (no login, a registry that is down) is recorded, and main and the queue go on
-  - the next main, the worker's next start and `crate apply` try it again, with the same kept image. A newer
+  - the next push, the next main and `crate apply` try it again, with the same kept image. A newer
     main takes the place of one not yet published
   - `<bare>/crate/ship/published` holds each `<publish>:<tag>` pushed, one a line. A file of one commit alone (the form
     before `[[apps]]`) is read as the repo's one app at that commit's build number, so no tag is pushed again

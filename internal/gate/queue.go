@@ -220,7 +220,8 @@ func (r *Repo) verdictAs(e Entry, as, why, failed string, f failure) {
 }
 
 // Wait prints the change's output as it comes, until its verdict, and says whether it landed. While it waits, it
-// starts the repo's worker when none runs, so a worker that stopped does not leave it waiting.
+// starts the repo's worker when none runs, so a worker that stopped does not leave it waiting. It starts the worker alone: a
+// publish that failed is tried again by the next push, main or crate apply, and not every few seconds by each who waits.
 func (r *Repo) Wait(sha string, out io.Writer) (bool, error) {
 	f, err := os.Open(r.entryLog(sha))
 	if err != nil {
@@ -230,8 +231,7 @@ func (r *Repo) Wait(sha string, out io.Writer) (bool, error) {
 	read := bufio.NewReader(f)
 	var partial strings.Builder
 	checked := time.Now()
-	var told time.Time  // the pause Wait last told of
-	var toldSide string // the side jobs' error Wait last told of
+	var told time.Time // the pause Wait last told of
 	for {
 		chunk, err := read.ReadString('\n')
 		partial.WriteString(chunk)
@@ -252,9 +252,9 @@ func (r *Repo) Wait(sha string, out io.Writer) (bool, error) {
 		}
 		if time.Since(checked) > 5*time.Second {
 			checked = time.Now()
-			state, err := r.startWorkerFor(out, &toldSide)
+			state, err := r.startWorker()
 			if err != nil {
-				return false, err
+				return false, fmt.Errorf("its worker did not start: %w", err)
 			}
 			if state == WorkerPaused {
 				if h, err := machine.ReadHealth(); err == nil && h.Paused != "" && !h.Since.Equal(told) {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/matta-kelly/crate/internal/devimage"
 )
@@ -149,5 +150,32 @@ containerfile = "file"
 		if _, err := os.Stat(f.repo.state(job.name, "run.log")); err == nil {
 			t.Errorf("%s: expected no second run beside the one that holds its lock", job.name)
 		}
+	}
+}
+
+// Who waits for a land starts the worker when none runs, and no publish: one that fails would be tried every five seconds.
+func TestAWaitForALandTriesNoPublish(t *testing.T) {
+	f, _ := busyShipFixture(t)
+	asked := filepath.Join(t.TempDir(), "asked")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte("#!/bin/sh\necho \"$*\" >>"+asked+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	sha := f.change("a", map[string]string{"a": "a\n"})
+	unlock, err := f.repo.lock("worker.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	go func() {
+		time.Sleep(6 * time.Second)
+		appendTo(f.repo.entryLog(sha), notLandedPrefix+"the test ends it")
+	}()
+	if _, err := f.repo.Wait(sha, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls, err := os.ReadFile(asked); err == nil {
+		t.Errorf("expected the wait to look for no publish, got\n%s", calls)
 	}
 }

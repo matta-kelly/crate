@@ -53,15 +53,14 @@ func (r *Repo) StartWorker() (state string, side, err error) {
 	return state, errors.Join(failed...), err
 }
 
-// startWorkerFor starts the worker for a pusher who waits. A side job that did not start is told to the pusher once,
-// as that and not as a failed land, and the land goes on; only the worker's own failure is an error.
-func (r *Repo) startWorkerFor(out io.Writer, told *string) (string, error) {
-	state, side, err := r.StartWorker()
-	if side != nil && side.Error() != *told {
-		*told = side.Error()
+// startWorkerFor starts the worker for a push. A side job that did not start is told to the pusher, as that and not as a
+// failed land, and the land goes on; only the worker's own failure is an error.
+func (r *Repo) startWorkerFor(out io.Writer) error {
+	_, side, err := r.StartWorker()
+	if side != nil {
 		fmt.Fprintf(out, "crate: not a failed land, a job beside it did not start: %v\ncrate: your change is in the queue and the land goes on\n", side)
 	}
-	return state, err
+	return err
 }
 
 func (r *Repo) startWorker() (string, error) {
