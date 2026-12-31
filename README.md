@@ -616,6 +616,9 @@ the merge queue: main moves only to a tree that passed, and only the queue moves
 - `crate queue <bare> jump <sha>`: the change goes first, checked alone, and every run starts again behind it
 - `crate queue <bare> run`: runs the repo's worker
 - a worker that stopped starts again with the next push, the next wait, or `crate apply`
+  - a stop in the middle of a land (a power cut, a kill) leaves a change on main with no answer, or a push that is not in
+    the queue. The next start finds each by its `refs/queue/<sha>`: what main has gets its copy, its version and its
+    answer with no second check, and what main has not goes into the queue
 - a worker follows the current release. crate's install is a folder for each version beside a link named `current`
   (`/usr/local/lib/crate/<version>`, `/usr/local/lib/crate/current`)
   - the worker looks at that link while it works. Once it names another version, the worker takes no more runs, ends

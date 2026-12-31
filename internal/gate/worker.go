@@ -84,6 +84,7 @@ func (r *Repo) workUntil(ctx context.Context, window int, check checker, out io.
 	}
 	w := &worker{r: r, window: max(window, 1), check: check, busy: make([]bool, max(window, 1)),
 		results: make(chan *run), out: out, newer: newer, ctx: ctx}
+	r.resume(out)
 	for {
 		w.loop()
 		unlock()
@@ -229,7 +230,8 @@ func (w *worker) settle() bool {
 
 // land moves main from the run's base to its tip and takes its changes out of the queue, as one step under the
 // queue's lock, so a change that left meanwhile never lands. Main is moved by compare-and-swap: a main that is not
-// the run's base is not moved.
+// the run's base is not moved. Each change's refs/landed is written in the same git transaction, so a crate that is stopped
+// right after knows what landed, and as what (resume).
 func (r *Repo) land(rn *run) ([]Entry, error) {
 	var gone []Entry
 	err := r.changeQueue(func(q []Entry) ([]Entry, error) {
@@ -238,8 +240,12 @@ func (r *Repo) land(rn *run) ([]Entry, error) {
 				return nil, fmt.Errorf("%s left the queue", short(sha))
 			}
 		}
-		if _, err := r.git("update-ref", "refs/heads/main", rn.tip, rn.base); err != nil {
-			return nil, fmt.Errorf("main is not %s", short(rn.base))
+		moves := "update refs/heads/main " + rn.tip + " " + rn.base + "\n"
+		for _, sha := range rn.shas() {
+			moves += "update " + landedRef(sha) + " " + rn.tip + "\n"
+		}
+		if err := r.gitIn(moves, "update-ref", "--stdin"); err != nil {
+			return nil, fmt.Errorf("main is not moved from %s: %w", short(rn.base), err)
 		}
 		return slices.DeleteFunc(q, func(e Entry) bool {
 			if slices.Contains(rn.shas(), e.Sha) {

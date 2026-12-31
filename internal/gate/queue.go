@@ -107,6 +107,11 @@ func position(q []Entry, sha string) int {
 // enter puts sha at the back of the queue, and says its place, from 1. Its ref must hold it already. A change in the
 // queue already keeps its place. branch is the one on the repo's GitHub copy that it is from, "" for none.
 func (r *Repo) enter(sha, branch string) (int, error) {
+	return r.put(Entry{Sha: sha, At: time.Now().UTC(), Branch: branch}, logs.Create)
+}
+
+// put is enter for the entry e, whose log makeLog makes.
+func (r *Repo) put(e Entry, makeLog func(path string) error) (int, error) {
 	if err := os.MkdirAll(r.state("queue"), 0o755); err != nil {
 		return 0, err
 	}
@@ -116,14 +121,13 @@ func (r *Repo) enter(sha, branch string) (int, error) {
 	}
 	place := 0
 	err := r.changeQueue(func(q []Entry) ([]Entry, error) {
-		if i := position(q, sha); i >= 0 {
+		if i := position(q, e.Sha); i >= 0 {
 			place = i + 1
 			return q, nil
 		}
-		if err := logs.Create(r.entryLog(sha)); err != nil {
+		if err := makeLog(r.entryLog(e.Sha)); err != nil {
 			return nil, err
 		}
-		e := Entry{Sha: sha, At: time.Now().UTC(), Branch: branch}
 		place = len(q) + 1
 		return append(q, e), nil
 	})

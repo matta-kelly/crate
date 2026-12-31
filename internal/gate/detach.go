@@ -24,7 +24,7 @@ const (
 	WorkerPaused  = "paused"  // the machine is paused: none starts until crate apply finds it well
 )
 
-// StartWorker starts the repo's worker, crate queue run <bare>, when changes wait, none runs and the machine is not
+// StartWorker starts the repo's worker, crate queue run <bare>, when changes wait or a stop left one with no answer (resume), none runs and the machine is not
 // paused, and says which it found. Its output goes to worker.log. It also starts the publish of main's apps
 // not yet published (StartShip), the dev image cache's pending work (StartCache), the declared images not yet published
 // (StartImages), the declared artifacts not yet published (StartArtifacts), and the npm versions whose packed
@@ -69,7 +69,9 @@ func (r *Repo) startWorker() (string, error) {
 		return "", err
 	}
 	if len(q) == 0 {
-		return WorkerIdle, nil
+		if left, err := r.stopped(q); err != nil || !left {
+			return WorkerIdle, err
+		}
 	}
 	h, err := machine.ReadHealth()
 	if err != nil {

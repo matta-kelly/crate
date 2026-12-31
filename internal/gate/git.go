@@ -76,6 +76,13 @@ func (r *Repo) git(args ...string) (string, error) {
 		Args: append([]string{"-C", r.Bare}, args...), Env: r.bareEnv, Limit: within})
 }
 
+// gitIn is git with in as its stdin.
+func (r *Repo) gitIn(in string, args ...string) error {
+	_, err := process.Output(context.Background(), process.Call{Name: "git " + args[0], Prog: "git",
+		Args: append([]string{"-C", r.Bare}, args...), Env: r.bareEnv, Limit: limit.Git(), Stdin: strings.NewReader(in)})
+	return err
+}
+
 // main is main's commit, or "" when there is none.
 func (r *Repo) main() string {
 	out, err := r.git("rev-parse", "--verify", "-q", "refs/heads/main")

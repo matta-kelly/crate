@@ -139,6 +139,31 @@ if [ "$landed" = "second first " ] && grep -q "crate: landed" "$tmp/a.out" && gr
 else not_ok "two lands at once both land, checked side by side, with no rebase" "main: $landed overlap: $overlap
 $(cat "$tmp/a.out" "$tmp/b.out")"; fi
 
+# the worker is killed just after main moved, at the copy to a GitHub that hangs: who waits for the land still gets its answer,
+# with no second check, and the copy and the version go out
+setup
+sed -i '1a ship = "source"' crate.toml && git commit -qam ships && git push -q "$tmp/repo.git" HEAD:refs/heads/x &&
+  git -C "$tmp/repo.git" update-ref refs/heads/main "$(git rev-parse HEAD)" && git -C "$tmp/repo.git" tag v0.1.0 main
+printf '#!/bin/sh\ntouch "%s/copying"\nuntil [ -e "%s/answers" ]; do sleep 0.1; done\n' "$tmp" "$tmp" >"$tmp/github.git/hooks/pre-receive"
+chmod +x "$tmp/github.git/hooks/pre-receive"
+echo k >k && git add k && git commit -qm "fix: k"
+sha=$(git rev-parse HEAD)
+timeout 90 git push "$tmp/repo.git" "HEAD:refs/queue/$sha" >"$tmp/k.out" 2>&1 &
+k=$!
+until [ -e "$tmp/copying" ] || ! kill -0 $k 2>/dev/null; do sleep 0.1; done
+moved=$(main_of "$tmp/repo.git")
+pkill -KILL -f "crate queue $tmp/repo.git run"
+touch "$tmp/answers"
+wait $k
+settle
+checks=$(jq -s '[.[] | select(.layer == "check" and .step == "total")] | length' "$tmp/repo.git/crate/log.jsonl")
+if [ "$moved" = "$sha" ] && grep -q "crate: landed ${sha:0:12} as ${sha:0:12}" "$tmp/k.out" && [ "$checks" = 1 ] &&
+  [ "$(main_of "$tmp/github.git")" = "$sha" ] && [ "$(git -C "$tmp/github.git" rev-parse -q --verify v0.1.1)" = "$sha" ]; then
+  ok "a worker killed just after main moved: the land still gets its answer, its copy and its version"
+else not_ok "a worker killed just after main moved: the land still gets its answer, its copy and its version" "moved: $moved want: $sha checks: $checks
+github: $(main_of "$tmp/github.git") $(git -C "$tmp/github.git" tag | tr '\n' ' ')
+$(cat "$tmp/k.out")"; fi
+
 # -o crate.wait=no: the push returns once the change is in the queue, and the change lands after
 setup
 echo c >c && git add c && git commit -qm c
