@@ -71,7 +71,7 @@ func TestAChangeThatEnteredBeforeKeepsItsLogWhereItBegan(t *testing.T) {
 	}
 }
 
-// A machine without the logs' root: the queue takes no change (the pusher is told which folder and whose declaration),
+// A machine without the logs' root: the door refuses a change (the pusher is told which folder and whose declaration),
 // a check records an error and not a fail, and crate makes no folder of its own for the logs: not the root, and not one
 // in the bare repo's home.
 func TestAMachineWithoutTheLogsRootTakesNoChangeAndErrsACheck(t *testing.T) {
@@ -84,7 +84,11 @@ func TestAMachineWithoutTheLogsRootTakesNoChangeAndErrsACheck(t *testing.T) {
 	f.git(f.client, "add", "-A")
 	f.git(f.client, "commit", "-qm", "a change")
 	sha := f.git(f.client, "rev-parse", "HEAD")
-	f.git(f.client, "push", "-q", f.repo.Bare, "HEAD:"+queueRef(sha))
+	f.git(f.client, "push", "-q", f.repo.Bare, "HEAD:refs/heads/a-change")
+	refused := f.repo.Admit([]Update{{Old: strings.Repeat("0", 40), New: sha, Ref: queueRef(sha)}})
+	if len(refused) != 1 || !strings.Contains(refused[0], missing) || !strings.Contains(refused[0], "dazoo declares it") {
+		t.Errorf("the door: expected the push refused, with %s and dazoo's declaration, got %q", missing, refused)
+	}
 	if _, err := f.repo.enter(sha, ""); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "dazoo declares it") {
 		t.Errorf("enter: expected an error that names %s and dazoo's declaration, got %v", missing, err)
 	}
@@ -137,5 +141,35 @@ func TestEveryLayersOutputFileHasTheFoldersGroup(t *testing.T) {
 		if got := modeOf(t, path); got != logs.FileMode {
 			t.Errorf("%s: expected %v, got %v", layer, logs.FileMode, got)
 		}
+	}
+}
+
+// A repo's folder of logs that takes no file refuses a push at the door too, and the door leaves nothing in one that does.
+func TestTheDoorRefusesAChangeWhoseLogCannotBeMade(t *testing.T) {
+	f := newFixture(t, "")
+	f.git(f.client, "checkout", "-q", "--detach", "main")
+	f.write("y", "2")
+	f.git(f.client, "add", "-A")
+	f.git(f.client, "commit", "-qm", "a change")
+	sha := f.git(f.client, "rev-parse", "HEAD")
+	f.git(f.client, "push", "-q", f.repo.Bare, "HEAD:refs/heads/a-change")
+	push := []Update{{Old: strings.Repeat("0", 40), New: sha, Ref: queueRef(sha)}}
+
+	root := t.TempDir()
+	t.Setenv(logs.RootEnv, root)
+	if refused := f.repo.Admit(push); len(refused) != 0 {
+		t.Errorf("a folder that takes a log: expected the push admitted, got %q", refused)
+	}
+	if left, _ := os.ReadDir(f.repo.outputDir()); len(left) != 0 {
+		t.Errorf("the door: expected nothing left in the logs' folder, got %v", left)
+	}
+	if err := os.RemoveAll(f.repo.outputDir()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.repo.outputDir(), nil, 0o644); err != nil { // a file where the repo's folder goes
+		t.Fatal(err)
+	}
+	if refused := f.repo.Admit(push); len(refused) != 1 || !strings.Contains(refused[0], f.repo.outputDir()) {
+		t.Errorf("expected the push refused, with the folder named, got %q", refused)
 	}
 }

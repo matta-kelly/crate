@@ -1069,7 +1069,7 @@ The logs' folder:
 - crate never makes the root, and never writes a log into its account's home
 - a machine without the root is not as dazoo declares. A check there records an `error` (`failed_check`
   `logs`, and the reason names the folder and dazoo's declaration). Its changes wait and are checked again. A push that
-  would enter the queue is refused with the same reason
+  would enter the queue is refused at the door with the same reason, as is one to a folder that takes no file
 - `CRATE_LOGS` moves the root, for a test
 - no run's output holds a value crate holds as a secret (the GitHub App's key, its installation tokens, the push login)
   or a Secret it mounts into a check or a workspace (an app's `dev.yaml`). The file is written through a

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/matta-kelly/crate/internal/logs"
 )
 
 // The door: what a push to the bare repo may do. A change enters the queue as its own ref, refs/queue/<sha>, and
@@ -59,6 +61,10 @@ func (r *Repo) admit(u Update) string {
 	}
 	if _, err := r.git("merge-base", "--is-ancestor", u.New, main); err == nil {
 		return fmt.Sprintf("%s is on main already", short(u.New))
+	}
+	// git keeps the ref of a push that post-receive then cannot queue, so what the queue needs is asked for here
+	if err := logs.Takes(r.Name()); err != nil {
+		return fmt.Sprintf("%s has no place for its log: %v", short(u.New), err)
 	}
 	return ""
 }

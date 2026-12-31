@@ -51,6 +51,19 @@ func Ready(repo string) error {
 	return mkdir(Dir(repo))
 }
 
+// Takes says that a log can be made in the repo's folder, by making a file there and removing it: nil, or why not.
+func Takes(repo string) error {
+	if err := Ready(repo); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(Dir(repo), "door-*")
+	if err != nil {
+		return err
+	}
+	f.Close()
+	return os.Remove(f.Name())
+}
+
 // mkdir makes dir, one folder under the root, and mends its mode. It never sets the group or setgid itself: a folder made
 // under the setgid root has both from it (that is how a file made in it has the group), and chmod(2) takes setgid off a
 // folder when the process is not in the folder's group, as crate's workers are not until their user manager restarts.

@@ -110,7 +110,7 @@ func (r *Repo) enter(sha, branch string) (int, error) {
 	if err := os.MkdirAll(r.state("queue"), 0o755); err != nil {
 		return 0, err
 	}
-	// the change's log is in the logs' folder: a machine without it takes no change (the pusher is told why)
+	// the change's log is in the logs' folder: the door refused a push that has no place for one (Admit)
 	if err := logs.Ready(r.Name()); err != nil {
 		return 0, err
 	}
